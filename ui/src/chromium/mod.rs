@@ -28,6 +28,9 @@ use std::time::Duration;
 type Events = Arc<Mutex<Option<mpsc::UnboundedSender<(ViewId, Event)>>>>;
 
 static CHROMIUM: OnceLock<Chromium> = OnceLock::new();
+
+/// Browsers (CEF's) that exist: ours and Chromium's own. CEF must not shut down before all are gone.
+static ALIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static FAILURE: OnceLock<String> = OnceLock::new();
 
 /// Why there is no Chromium, if there is none.
@@ -119,7 +122,7 @@ impl Shared {
 // ---------------------------------------------------------------- process start
 
 /// Features of Chromium that are off.
-const OFF: [&str; 13] = [
+const OFF: [&str; 14] = [
     // Replaced by ours: this turn to https ends on a question that CEF cannot show (see `privacy.rs`).
     "HttpsUpgrades",
     "HttpsFirstBalancedMode",
@@ -136,6 +139,8 @@ const OFF: [&str; 13] = [
     "AimServerRequestOnIdentityChangeEnabled",
     "OptimizationHints",
     "MediaRouter",
+    // A page process kept ready for the next tab outlives the tabs at shutdown, and CEF then waits.
+    "SpareRendererForSitePerProcess",
 ];
 
 /// Switches against what else Chromium does behind the user's back. Without all this a fresh browser
@@ -305,29 +310,6 @@ pub fn start(clear: bool) -> Result<Started, String> {
     Ok(Started::Here)
 }
 
-/// In Chrome style, CEF's shutdown can wait forever for Chromium's zygote (the process that starts
-/// page processes), which waits for the browser to hang up first. By then every page is closed and
-/// the zygote has nothing left to do: if shutdown has not ended after a few seconds, it is ended, and
-/// Chromium's shutdown (saving cookies and settings) goes on.
-fn unblock_shutdown(done: Arc<std::sync::atomic::AtomicBool>) {
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(4));
-        if done.load(std::sync::atomic::Ordering::Relaxed) {
-            return;
-        }
-        let me = std::process::id().to_string();
-        for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
-            let pid = entry.file_name().to_string_lossy().into_owned();
-            let parent = std::fs::read_to_string(entry.path().join("stat")).ok().and_then(|s| s.rsplit_once(") ").and_then(|(_, r)| r.split(' ').nth(1).map(str::to_owned)));
-            let zygote = std::fs::read(entry.path().join("cmdline")).is_ok_and(|c| String::from_utf8_lossy(&c).contains("--type=zygote"));
-            if parent.as_deref() == Some(me.as_str()) && zygote && let Ok(pid) = pid.parse::<i32>() {
-                // SAFETY: a signal to a child process of ours.
-                unsafe { libc::kill(pid, libc::SIGTERM) };
-            }
-        }
-    });
-}
-
 /// Runs GLib's main loop. Parts of Chromium (screen sharing, for one) wait for their D-Bus answers
 /// there; Chromium's own browser runs it on its main thread, which here belongs to our UI.
 fn run_glib() {
@@ -353,6 +335,15 @@ pub fn shutdown(clear: bool) {
         lock.closing();
     }
     extensions::stop();
+    // Cookies are written now: Chromium's shutdown, which would, may not get that far (below).
+    let (flushed, wait) = std::sync::mpsc::channel();
+    on_ui(move || {
+        let manager = request_context_get_global_context().and_then(|c| c.cookie_manager(None));
+        if manager.is_none_or(|m| m.flush_store(Some(&mut Flushed::new(flushed.clone()))) == 0) {
+            let _ = flushed.send(());
+        }
+    });
+    let _ = wait.recv_timeout(Duration::from_secs(3));
     let browsers: Vec<Browser> = c.shared.views.lock().unwrap().values().filter_map(|v| v.browser.clone()).collect();
     for b in browsers {
         on_ui(move || {
@@ -361,20 +352,61 @@ pub fn shutdown(clear: bool) {
             }
         });
     }
-    std::thread::sleep(Duration::from_millis(300));
-    // CEF first: its windows still talk to our compositor while they close.
-    devtools::hang_up();
-    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    unblock_shutdown(done.clone());
-    cef::shutdown();
-    done.store(true, std::sync::atomic::Ordering::Relaxed);
-    c.shared.drop_downloads();
-    c.compositor.quit();
-    if clear && lock.is_some() {
-        for dir in data_dirs() {
-            if let Err(e) = profile::clear(&dir) {
-                eprintln!("not all data could be deleted (the next start tries again): {e}");
+    // Every browser gone first: CEF requires it.
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    while ALIVE.load(std::sync::atomic::Ordering::SeqCst) > 0 && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // The lock goes with the process (it is a file lock): only whether it was ours matters here.
+    let ours = lock.is_some();
+    std::mem::forget(lock);
+    let finish = Arc::new(std::sync::Once::new());
+    let last = {
+        let finish = finish.clone();
+        move || {
+            finish.call_once(|| {
+                c.shared.drop_downloads();
+                c.compositor.quit();
+                if clear && ours {
+                    for dir in data_dirs() {
+                        if let Err(e) = profile::clear(&dir) {
+                            eprintln!("not all data could be deleted (the next start tries again): {e}");
+                        }
+                    }
+                }
+            })
+        }
+    };
+    // In Chrome style CEF's shutdown can wait forever at its very end, for Chromium's zygote (with
+    // CEF on a thread of its own; not found further without Chromium's symbols). By then every page
+    // is closed and cookies are on disk: the process ends, and Chromium's helper processes end on
+    // their own once it is gone. Not by a signal to them: Chromium would see a crash.
+    let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        let (ended, last) = (ended.clone(), last.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(3));
+            if !ended.load(std::sync::atomic::Ordering::SeqCst) {
+                last();
+                // SAFETY: ends the process at once, without running anything more of it.
+                unsafe { libc::_exit(0) };
             }
+        });
+    }
+    // CEF first: its windows still talk to our compositor while they close.
+    cef::shutdown();
+    ended.store(true, std::sync::atomic::Ordering::SeqCst);
+    last();
+}
+
+wrap_completion_callback! {
+    struct Flushed {
+        done: std::sync::mpsc::Sender<()>,
+    }
+
+    impl CompletionCallback {
+        fn on_complete(&self) {
+            let _ = self.done.send(());
         }
     }
 }
@@ -829,8 +861,13 @@ wrap_life_span_handler! {
     }
 
     impl LifeSpanHandler {
+        fn on_before_close(&self, _browser: Option<&mut Browser>) {
+            ALIVE.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        }
+
         fn on_after_created(&self, browser: Option<&mut Browser>) {
             let Some(browser) = browser else { return };
+            ALIVE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let pending = {
                 let mut views = self.shared.views.lock().unwrap();
                 // One that Chromium opened itself: see `on_before_browse`.
@@ -1016,6 +1053,11 @@ impl Chromium {
     /// Where the page area begins in the window, in pixels.
     pub fn place(&self, x: i32, y: i32) {
         self.compositor.send(ToCompositor::Place(x, y));
+    }
+
+    /// Where the desktop blurs behind our window (logical pixels), for "True glass".
+    pub fn blur(&self, rects: Vec<[i32; 4]>) {
+        self.compositor.send(ToCompositor::Blur(rects));
     }
 
     /// Whether the UI shows something of its own over the page area. Takes effect together with the

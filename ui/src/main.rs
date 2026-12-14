@@ -63,6 +63,7 @@ fn run() -> iced::Result {
     iced::application(Browser::new, Browser::update, Browser::view)
         .title(Browser::title)
         .theme(Browser::theme)
+        .style(Browser::style)
         .subscription(Browser::subscription)
         .decorations(false)
         // Pages show through from beneath the window.
@@ -274,6 +275,9 @@ pub struct Browser {
     page_clipboard: Option<Arc<String>>,
     /// Logical size of the window, for laying out tabs.
     pub size: Size,
+    /// The page's box in the window (logical pixels), and what was last asked to be blurred.
+    page_rect: [i32; 4],
+    blurred: Option<Vec<[i32; 4]>>,
     /// The page area shows our own window, not (or not only) the page.
     covered: bool,
     next_tab: u64,
@@ -415,6 +419,7 @@ pub enum SettingChange {
     ClearOnExit(bool),
     Theme(ThemeChoice),
     Compact(bool),
+    Glass(bool),
     SideTabs(bool),
     SearchSuggestions(bool),
     RestoreTabs(bool),
@@ -495,6 +500,8 @@ impl Browser {
             page_clipboard: None,
             size: Size::new(1440.0, 900.0),
             covered: true,
+            page_rect: [0; 4],
+            blurred: None,
             next_tab: 1,
         };
         browser.configure_engines();
@@ -529,7 +536,14 @@ impl Browser {
             ThemeChoice::Dark => true,
             ThemeChoice::Light => false,
         };
-        if dark { Look::DARK } else { Look::LIGHT }
+        if dark { Look::DARK } else { Look::LIGHT }.glassed(self.settings.glass)
+    }
+
+    /// The window's own background, beneath everything: none for True glass (the desktop shows through).
+    fn style(&self, theme: &iced::Theme) -> iced::theme::Style {
+        let look = self.look();
+        let background_color = if look.glass { iced::Color::TRANSPARENT } else { iced::theme::Base::base(theme).background_color };
+        iced::theme::Style { background_color, text_color: look.text }
     }
 
     fn theme(&self) -> iced::Theme {
@@ -894,6 +908,24 @@ impl Browser {
         let front = tab.asks.first().map(|a| a.id).filter(|_| tab.page == Page::Web);
         if self.asking.map(|a| a.0) != front {
             self.asking = front.map(|id| (id, std::time::Instant::now()));
+        }
+        // True glass: the desktop is blurred behind all of our window but the page.
+        let blur = if self.settings.glass {
+            let (w, h) = (self.size.width as i32, self.size.height as i32);
+            let [x, y, pw, ph] = self.page_rect;
+            if page.is_some() && pw > 0 {
+                vec![[0, 0, w, y], [0, y, x, ph], [x + pw, y, w - x - pw, ph], [0, y + ph, w, h - y - ph]].into_iter().filter(|r| r[2] > 0 && r[3] > 0).collect()
+            } else {
+                vec![[0, 0, w, h]]
+            }
+        } else {
+            vec![]
+        };
+        if self.blurred.as_ref() != Some(&blur) {
+            if let Some(c) = chromium::get() {
+                c.blur(blur.clone());
+            }
+            self.blurred = Some(blur);
         }
         if covered != self.covered {
             self.covered = covered;
@@ -1332,6 +1364,7 @@ impl Browser {
             }
             Message::PagePlace(view, size) => {
                 direct::page_corner(size.x as f32, size.y as f32);
+                self.page_rect = [size.x as i32, size.y as i32, size.width as i32, size.height as i32];
                 self.page_size = (size.width as f32, size.height as f32);
                 if let Some(c) = chromium::get() {
                     let [x, y] = [size.x, size.y].map(|v| (v as f32 * self.scale).round() as i32);
@@ -1564,6 +1597,7 @@ impl Browser {
                     SettingChange::ClearOnExit(on) => s.clear_on_exit = on,
                     SettingChange::Theme(t) => s.theme = t,
                     SettingChange::Compact(on) => s.compact = on,
+                    SettingChange::Glass(on) => s.glass = on,
                     SettingChange::SideTabs(on) => s.side_tabs = on,
                     SettingChange::SearchSuggestions(on) => s.search_suggestions = on,
                     SettingChange::RestoreTabs(on) => s.restore_tabs = on,

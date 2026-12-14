@@ -33,6 +33,7 @@ use wayland_protocols::wp::linux_drm_syncobj::v1::client::{
 };
 use wayland_protocols::wp::presentation_time::client::{wp_presentation, wp_presentation_feedback};
 use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
+use wayland_protocols::ext::background_effect::v1::client::{ext_background_effect_manager_v1 as blur_manager, ext_background_effect_surface_v1 as blur_surface};
 use wayland_protocols::xdg::foreign::zv2::client::{zxdg_exported_v2 as exported, zxdg_exporter_v2 as exporter};
 
 // ---------------------------------------------------------------- what the desktop can show
@@ -188,6 +189,8 @@ pub struct Desktop {
     known: HashMap<(u64, u64), Known>,
     /// Makes our window known to other programs, for dialogs that belong to it.
     exported: Option<exported::ZxdgExportedV2>,
+    /// The desktop blurs what lies behind our window, where asked ("True glass").
+    blur: Option<blur_surface::ExtBackgroundEffectSurfaceV1>,
 }
 
 /// A frame on its way to the desktop.
@@ -240,6 +243,11 @@ impl Desktop {
         all.add(0, 0, i32::MAX, i32::MAX);
         page.surface.set_opaque_region(Some(&all));
         all.destroy();
+        let blur = globals.bind::<blur_manager::ExtBackgroundEffectManagerV1, _, _>(&qh, 1..=1, ()).ok().map(|m| {
+            let blur = m.get_background_effect(&window, &qh, ());
+            m.destroy();
+            blur
+        });
         let exported = globals.bind::<exporter::ZxdgExporterV2, _, _>(&qh, 1..=1, ()).ok().map(|e| {
             let exported = e.export_toplevel(&window, &qh, ());
             e.destroy();
@@ -248,6 +256,7 @@ impl Desktop {
         let _ = conn.flush();
         Ok(Self {
             exported,
+            blur,
             conn, qh, source, handle, compositor, subcompositor, dmabuf, viewporter, presentation, sync,
             popups: HashMap::new(),
             page,
@@ -259,6 +268,23 @@ impl Desktop {
     /// Where the page area begins in the window. Takes effect with the UI's next frame.
     pub fn place(&self, x: i32, y: i32) {
         self.page.subsurface.set_position(x, y);
+    }
+
+    /// Where the desktop blurs what is behind our window (logical pixels; none: nowhere). Takes effect
+    /// with the UI's next frame.
+    pub fn blur(&self, rects: &[[i32; 4]]) {
+        let Some(blur) = &self.blur else { return };
+        if rects.is_empty() {
+            blur.set_blur_region(None);
+        } else {
+            let region = self.compositor.create_region(&self.qh, ());
+            for [x, y, w, h] in rects {
+                region.add(*x, *y, *w, *h);
+            }
+            blur.set_blur_region(Some(&region));
+            region.destroy();
+        }
+        let _ = self.conn.flush();
     }
 
     /// Puts the page beneath the window, or back on top. Takes effect with the UI's next frame.
@@ -392,6 +418,9 @@ impl Desktop {
 
     /// Takes everything off the desktop; the UI's connection may close after this.
     pub fn detach(mut self) {
+        if let Some(b) = self.blur.take() {
+            b.destroy();
+        }
         crate::pick::set_window(None);
         if let Some(e) = self.exported.take() {
             e.destroy();
@@ -453,7 +482,7 @@ ignore!(State:
     params::ZwpLinuxBufferParamsV1 => (), wp_viewporter::WpViewporter => (), wp_viewport::WpViewport => (),
     wp_presentation::WpPresentation => (), sync_manager::WpLinuxDrmSyncobjManagerV1 => (),
     sync_surface::WpLinuxDrmSyncobjSurfaceV1 => (), sync_timeline::WpLinuxDrmSyncobjTimelineV1 => (),
-    exporter::ZxdgExporterV2 => (),
+    exporter::ZxdgExporterV2 => (), blur_manager::ExtBackgroundEffectManagerV1 => (), blur_surface::ExtBackgroundEffectSurfaceV1 => (),
 );
 
 impl Dispatch<exported::ZxdgExportedV2, ()> for State {

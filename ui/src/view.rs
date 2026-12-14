@@ -23,7 +23,9 @@ const MIN_TAB_WIDTH: f32 = 64.0;
 impl Browser {
     pub fn view(&self) -> Element<'_, Message> {
         let look = self.look();
-        let page = container(self.page(look)).width(Fill).height(Fill).style(look.page());
+        // True glass: the page floats inside the frame.
+        let inset = if look.glass && !self.fullscreen { Padding { top: 2.0, right: 8.0, bottom: 8.0, left: if self.settings.side_tabs { 2.0 } else { 8.0 } } } else { Padding::ZERO };
+        let page = container(self.page(look)).width(Fill).height(Fill).padding(inset).style(look.page());
         let body: Element<'_, Message> = if self.fullscreen {
             page.boxed()
         } else if self.settings.side_tabs {
@@ -33,6 +35,7 @@ impl Browser {
             let chrome = container(column![self.tab_strip(look), self.toolbar(look), self.progress(look)]).style(look.chrome());
             column![chrome, page].boxed()
         };
+        let body = container(body).width(Fill).height(Fill).style(look.frame()).boxed();
         let body = match &self.tab_menu {
             Some(menu) => stack![body, self.tab_menu(look, menu)].boxed(),
             None => body,
@@ -1025,6 +1028,8 @@ impl Browser {
                 toggler(s.search_suggestions).on_toggle(|on| Message::Set(SettingChange::SearchSuggestions(on))).boxed()),
             line("Tabs on the side", "A column on the left. Drag its edge to make it wider, or narrow down to icons.",
                 toggler(s.side_tabs).on_toggle(|on| Message::Set(SettingChange::SideTabs(on))).boxed()),
+            line("True glass", "The browser's frame turns to glass over your desktop, blurred where the desktop can do it.",
+                toggler(s.glass).on_toggle(|on| Message::Set(SettingChange::Glass(on))).boxed()),
             line("Compact", "A lower tab strip.",
                 toggler(s.compact).on_toggle(|on| Message::Set(SettingChange::Compact(on))).boxed()),
         ]

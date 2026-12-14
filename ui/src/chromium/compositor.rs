@@ -73,6 +73,8 @@ pub enum ToCompositor {
     Beneath(bool, std::sync::mpsc::Sender<()>),
     /// The UI's window is about to go: leave it alone, then answer.
     Detach(std::sync::mpsc::Sender<()>),
+    /// Where the desktop blurs behind our window.
+    Blur(Vec<[i32; 4]>),
     /// Close the page's dropdowns and menus.
     Dismiss(ViewId),
     /// Text the page can paste.
@@ -190,6 +192,8 @@ pub struct State {
     device: Option<DrmDeviceFd>,
     desktop: Option<Desktop>,
     place: (i32, i32),
+    /// What is blurred behind our window, again after the window is attached anew.
+    blurred: Vec<[i32; 4]>,
     /// See `ToCompositor::Corner`.
     corner: Option<(ViewId, Instant)>,
     beneath: bool,
@@ -372,6 +376,7 @@ impl State {
                 match desktop {
                     Ok(d) => {
                         d.place(self.place.0, self.place.1);
+                        d.blur(&self.blurred);
                         if self.beneath {
                             d.beneath(true);
                         }
@@ -410,6 +415,12 @@ impl State {
                         }
                     });
                 }
+            }
+            ToCompositor::Blur(rects) => {
+                if let Some(d) = &self.desktop {
+                    d.blur(&rects);
+                }
+                self.blurred = rects;
             }
             ToCompositor::Clipboard(text) => {
                 let types = TEXT_TYPES.iter().map(|t| t.to_string()).collect();
@@ -1115,6 +1126,7 @@ pub fn start(
                     desktop: None,
                     place: (0, 0),
                     corner: None,
+                    blurred: vec![],
                     ours: vec![],
                     beneath: true,
                     awaiting: HashMap::new(),

@@ -96,9 +96,16 @@ per site. Chromium (CEF) and Servo show real pages; Ladybird is not connected ye
   beneath our window, else the desktop stops giving our window frames), zoom kept per site and Ctrl+wheel,
   page source (Ctrl+U), tabs back after a restart (`session.rs`, off by default), making it the default
   browser (`desktop_file.rs`, writes `~/.local/share/applications/browser.desktop`).
-- Quitting: `devtools::hang_up` first (with `--no-startup-window`, Chromium stays alive while a debugging
-  client is connected), and `unblock_shutdown` ends Chromium's zygotes if CEF's shutdown is still waiting
-  for them after 4 s (Chrome style; cause inside Chromium not found without its symbols).
+- Quitting (`chromium::shutdown`): cookies are flushed first, every browser is closed and waited for
+  (`ALIVE`), Chrome's spare page process is off. In Chrome style CEF's shutdown can still wait forever at
+  its very end for Chromium's zygote (with CEF on its own thread; cause not found without Chromium's
+  symbols): after 3 s the process ends with `_exit`, and Chromium's helpers end on their own. Never stop
+  the zygote by a signal (Chromium then crashes on a failed check), never hang up the DevTools pipe
+  first (Chrome style then closes all windows itself during shutdown and crashes).
+- **True glass** (`Look::glassed`, setting `glass`): the window's own background is transparent
+  (`Browser::style`), one tint for the whole frame (`Look::frame`), panes with a light gradient and a
+  bright rim, the page inset. The desktop blurs behind all but the page (ext-background-effect-v1,
+  `Desktop::blur`); without that protocol it is plain translucency. KWin needs its blur effect on.
 - `ui/src/downloads.rs`, `ui/src/chromium/download.rs`: downloads into the user's download folder without
   asking, as `name.part` until complete, never over an existing file. CEF stops reporting a download when
   its page closes, so a closed tab's page stays, emptied, until its downloads end.

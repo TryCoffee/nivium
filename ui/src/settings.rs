@@ -26,6 +26,8 @@ pub struct Settings {
     pub clear_on_exit: bool,
     pub theme: ThemeChoice,
     pub compact: bool,
+    /// "True glass": translucent, over the blurred desktop.
+    pub glass: bool,
     /// The tabs of the last session come back at the start.
     pub restore_tabs: bool,
     /// Zoom per site, where it is not 100 %.
@@ -54,6 +56,7 @@ impl Default for Settings {
             clear_on_exit: false,
             theme: ThemeChoice::System,
             compact: false,
+            glass: false,
             restore_tabs: false,
             site_zoom: BTreeMap::new(),
             side_tabs: false,
