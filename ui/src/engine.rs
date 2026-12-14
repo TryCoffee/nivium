@@ -141,9 +141,20 @@ pub enum DialogKind {
     Prompt(String),
 }
 
+/// An extension of Chromium's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Extension {
+    pub id: String,
+    pub name: String,
+    pub icon: Option<std::path::PathBuf>,
+    /// It has something to do when its button is pressed.
+    pub button: bool,
+    /// Switched on.
+    pub on: bool,
+}
+
 /// What the UI asks of a view.
 #[derive(Debug, Clone)]
-
 pub enum Command {
     /// Creates the view. `private`: no disk storage, nothing kept after the view closes.
     Open { private: bool },
@@ -155,6 +166,8 @@ pub enum Command {
     /// Size in physical pixels.
     Resize { width: u32, height: u32 },
     Zoom(f32),
+    /// The button of the extension with this id was pressed.
+    Extension(String),
     Input(Input),
     Find { query: String, forward: bool },
     StopFind,
@@ -227,6 +240,8 @@ pub enum Event {
     Ask(Ask),
     /// That question is settled or has become pointless.
     AskOver(u64),
+    /// Which extensions there are (not from a view).
+    Extensions(Vec<Extension>),
     /// The browser was started once more, with this address (not from a view).
     OpenedAgain(Option<String>),
     /// The page uses the camera, the microphone or the screen right now, or has stopped.

@@ -8,7 +8,9 @@
 mod asks;
 pub mod compositor;
 mod desktop;
+mod devtools;
 mod download;
+mod extensions;
 mod hide;
 pub mod privacy;
 
@@ -90,6 +92,12 @@ impl Shared {
         }
     }
 
+    /// Whether this is the tab's own page (or will be, before it is there).
+    fn owns(&self, view: ViewId, browser: &Browser) -> bool {
+        let own = self.views.lock().unwrap().get(&view).map(|v| v.browser.as_ref().map(|b| b.identifier()));
+        own.is_some_and(|own| own.is_none_or(|id| id == browser.identifier()))
+    }
+
     /// The tab has another page (`new`: certainly, even at the same address): its count of blocked
     /// trackers starts over.
     fn page_changed(&self, id: ViewId, view: &mut View, url: String, new: bool) {
@@ -131,11 +139,9 @@ const OFF: [&str; 13] = [
 /// made about 50 requests to Google in 100 seconds; check with `--log-net-log=FILE` after updates of
 /// CEF, for some minutes and with a form on the page. Component updates also brought the list of revoked certificates (it comes with CEF now),
 /// spelling dictionaries and Widevine.
-const QUIET: [&str; 7] = [
+const QUIET: [&str; 6] = [
     "disable-background-networking",
     "disable-component-update",
-    // Also some that other programs install for every Chromium on the computer.
-    "disable-extensions",
     "disable-default-apps",
     "disable-sync",
     "disable-domain-reliability",
@@ -154,6 +160,11 @@ wrap_app! {
             cl.append_switch_with_value(Some(&"ozone-platform".into()), Some(&"wayland".into()));
             // No desktop keyring prompts; the browser will keep its own password store.
             cl.append_switch_with_value(Some(&"password-store".into()), Some(&"basic".into()));
+            if devtools::ready() && _process_type.is_none_or(|t| t.to_string().is_empty()) {
+                cl.append_switch(Some(&"remote-debugging-pipe".into()));
+            }
+            // Pages are not told that a program drives the browser, which is what that usually means.
+            cl.append_switch_with_value(Some(&"disable-blink-features".into()), Some(&"AutomationControlled".into()));
             for switch in QUIET {
                 cl.append_switch(Some(&switch.into()));
             }
@@ -179,6 +190,11 @@ wrap_browser_process_handler! {
     }
 
     impl BrowserProcessHandler {
+        // For windows that Chromium opens on its own, for an extension: they become tabs of ours.
+        fn default_client(&self) -> Option<Client> {
+            get().map(|c| PageClient::new(ViewId(0), c.shared.clone()))
+        }
+
         fn on_context_initialized(&self) {
             let _ = self.tx.send(());
         }
@@ -239,6 +255,9 @@ pub fn start(clear: bool) -> Result<Started, String> {
     }
     privacy::prepare(&root);
     let events: Events = Arc::new(Mutex::new(None));
+    if let Err(e) = devtools::prepare() {
+        eprintln!("extension buttons will not work: {e}");
+    }
     let compositor = compositor::start(info, events.clone())?;
 
     let (ready_tx, ready) = std::sync::mpsc::channel();
@@ -273,6 +292,7 @@ pub fn start(clear: bool) -> Result<Started, String> {
         lock = profile::Lock::take(&root.with_file_name("lock")).ok().flatten();
     }
     let shared = Arc::new(Shared { events, views: Default::default(), downloads: Default::default(), next_download: Default::default(), asks: Default::default(), next_ask: Default::default() });
+    extensions::watch(shared.clone());
     let _ = CHROMIUM.set(Chromium { compositor, shared, lock: Mutex::new(lock) });
     run_glib();
     blocker::start(root.with_file_name("filters"), fetch);
@@ -303,6 +323,7 @@ pub fn shutdown(clear: bool) {
     if let Some(lock) = &mut lock {
         lock.closing();
     }
+    extensions::stop();
     let browsers: Vec<Browser> = c.shared.views.lock().unwrap().values().filter_map(|v| v.browser.clone()).collect();
     for b in browsers {
         on_ui(move || {
@@ -595,8 +616,9 @@ wrap_display_handler! {
     }
 
     impl DisplayHandler {
-        fn on_address_change(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, url: Option<&CefString>) {
+        fn on_address_change(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, url: Option<&CefString>) {
             if let (Some(frame), Some(url)) = (frame, url)
+                && browser.is_some_and(|b| self.shared.owns(self.view, b))
                 && frame.is_main() == 1
             {
                 let url = url.to_string();
@@ -614,14 +636,16 @@ wrap_display_handler! {
             self.shared.send(self.view, Event::Recording(has_video_access == 1 || has_audio_access == 1));
         }
 
-        fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
-            if let Some(title) = title {
+        fn on_title_change(&self, browser: Option<&mut Browser>, title: Option<&CefString>) {
+            if let Some(title) = title
+                && browser.is_some_and(|b| self.shared.owns(self.view, b))
+            {
                 self.shared.send(self.view, Event::Title(title.to_string()));
             }
         }
 
-        fn on_loading_progress_change(&self, _browser: Option<&mut Browser>, progress: f64) {
-            if progress < 1.0 {
+        fn on_loading_progress_change(&self, browser: Option<&mut Browser>, progress: f64) {
+            if progress < 1.0 && browser.is_some_and(|b| self.shared.owns(self.view, b)) {
                 self.shared.send(self.view, Event::Progress(Some(progress as f32)));
             }
         }
@@ -643,7 +667,10 @@ wrap_load_handler! {
             }
         }
 
-        fn on_loading_state_change(&self, _browser: Option<&mut Browser>, is_loading: ::std::os::raw::c_int, can_go_back: ::std::os::raw::c_int, can_go_forward: ::std::os::raw::c_int) {
+        fn on_loading_state_change(&self, browser: Option<&mut Browser>, is_loading: ::std::os::raw::c_int, can_go_back: ::std::os::raw::c_int, can_go_forward: ::std::os::raw::c_int) {
+            if browser.is_none_or(|b| !self.shared.owns(self.view, b)) {
+                return;
+            }
             self.shared.send(self.view, Event::History { back: can_go_back == 1, forward: can_go_forward == 1 });
             if is_loading == 0 {
                 self.shared.send(self.view, Event::Progress(None));
@@ -659,6 +686,35 @@ wrap_request_handler! {
     }
 
     impl RequestHandler {
+        // A page Chromium opened next to ours, for an extension: a tab of ours takes over.
+        fn on_before_browse(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, request: Option<&mut Request>, _user_gesture: ::std::os::raw::c_int, _is_redirect: ::std::os::raw::c_int) -> ::std::os::raw::c_int {
+            let (Some(browser), Some(frame), Some(request)) = (browser, frame, request) else { return 0 };
+            if self.shared.owns(self.view, browser) || frame.is_main() != 1 {
+                return 0;
+            }
+            let url = CefString::from(&request.url()).to_string();
+            let browser = browser.clone();
+            // Chrome's empty new tab, on the way to where the extension sends it next.
+            if url.starts_with("chrome://newtab") || url.starts_with("chrome://new-tab-page") || url == "about:blank" {
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(5));
+                    on_ui(move || {
+                        if let Some(host) = browser.host() {
+                            host.close_browser(1);
+                        }
+                    });
+                });
+                return 0;
+            }
+            self.shared.send(self.view, Event::NewTab { url, behind: false });
+            on_ui(move || {
+                if let Some(host) = browser.host() {
+                    host.close_browser(1);
+                }
+            });
+            1
+        }
+
         // A link clicked with the middle button, Ctrl, Shift or Alt.
         fn on_open_urlfrom_tab(
             &self,
@@ -698,6 +754,10 @@ wrap_life_span_handler! {
             let Some(browser) = browser else { return };
             let pending = {
                 let mut views = self.shared.views.lock().unwrap();
+                // One that Chromium opened itself: see `on_before_browse`.
+                if self.view == ViewId(0) || views.get(&self.view).is_some_and(|v| v.browser.is_some()) {
+                    return;
+                }
                 let Some(v) = views.get_mut(&self.view) else {
                     // Its tab was closed or given another engine meanwhile.
                     drop(views);
@@ -783,6 +843,11 @@ wrap_browser_view_delegate! {
         fn browser_runtime_style(&self) -> RuntimeStyle {
             self.style
         }
+
+        // Never shown: our own is. But extensions' popups belong to their buttons in it.
+        fn chrome_toolbar_type(&self, _browser_view: Option<&mut BrowserView>) -> ChromeToolbarType {
+            ChromeToolbarType::NORMAL
+        }
     }
 }
 
@@ -812,7 +877,7 @@ wrap_window_delegate! {
         }
 
         fn window_runtime_style(&self) -> RuntimeStyle {
-            RuntimeStyle::ALLOY
+            RuntimeStyle::CHROME
         }
 
         // Our compositor knows which tab a window belongs to by its app id.
@@ -845,7 +910,7 @@ fn create_page(view: ViewId, url: String, private: bool, shared: Arc<Shared>) {
             Some(&BrowserSettings::default()),
             None,
             context.as_mut(),
-            Some(&mut PageViewStyle::new(RuntimeStyle::ALLOY)),
+            Some(&mut PageViewStyle::new(RuntimeStyle::CHROME)),
         );
         window_create_top_level(Some(&mut PageWindow::new(view, Arc::new(Mutex::new(page)))));
     });
@@ -870,8 +935,8 @@ impl Chromium {
     }
 
     /// Where the page area begins in the window, in pixels.
-    pub fn place(&self, y: i32) {
-        self.compositor.send(ToCompositor::Place(y));
+    pub fn place(&self, x: i32, y: i32) {
+        self.compositor.send(ToCompositor::Place(x, y));
     }
 
     /// Whether the UI shows something of its own over the page area. Takes effect together with the
@@ -1010,6 +1075,10 @@ impl Chromium {
             Command::Stay => {
                 let shared = self.shared.clone();
                 on_ui(move || shared.still_here(view, Some(browser)));
+            }
+            Command::Extension(id) => {
+                comp(ToCompositor::Corner(view));
+                extensions::press(browser, id);
             }
             Command::Zoom(z) => on_ui(move || {
                 if let Some(host) = browser.host() {

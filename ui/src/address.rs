@@ -11,7 +11,7 @@ pub fn resolve(input: &str, search: SearchEngine) -> String {
         return String::new();
     }
     if let Ok(url) = url::Url::parse(text)
-        && matches!(url.scheme(), "http" | "https" | "file" | "about" | "data" | "browser")
+        && matches!(url.scheme(), "http" | "https" | "file" | "about" | "data" | "browser" | "chrome" | "chrome-extension" | "view-source")
     {
         return url.into();
     }
@@ -39,7 +39,7 @@ pub fn display(url: &str) -> String {
 
 /// Whether a page comes from this very computer, over no network.
 pub fn is_here(url: &str) -> bool {
-    url.starts_with("browser:")
+    ["browser:", "chrome:", "chrome-extension:"].iter().any(|s| url.starts_with(s))
         || url.starts_with("file://")
         || match url::Url::parse(url).ok().as_ref().and_then(|u| u.host()) {
             Some(url::Host::Domain(d)) => d == "localhost" || d.ends_with(".localhost"),

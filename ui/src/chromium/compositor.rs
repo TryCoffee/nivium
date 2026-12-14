@@ -22,7 +22,7 @@ use smithay::reexports::wayland_server::{Client, Display, DisplayHandle, Resourc
 use smithay::utils::{DeviceFd, Logical, Point, Rectangle, SERIAL_COUNTER, Serial, Size, Transform};
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::{
-    BufferAssignment, CompositorClientState, Damage, CompositorHandler, CompositorState, SurfaceAttributes, add_blocker,
+    BufferAssignment, CompositorClientState, Damage, CompositorHandler, CompositorState, SubsurfaceCachedState, SurfaceAttributes, add_blocker,
     add_pre_commit_hook, get_parent, with_states,
 };
 use smithay::wayland::cursor_shape::CursorShapeManagerState;
@@ -65,7 +65,9 @@ pub enum ToCompositor {
     /// The UI's window exists: its `wl_display` and `wl_surface`.
     Attach(usize, usize),
     /// Where the page area begins in the window.
-    Place(i32),
+    Place(i32, i32),
+    /// The next bubble of this page is an extension's popup: it goes under the toolbar's buttons.
+    Corner(ViewId),
     /// The UI's own window shows in the page area (or no longer does). Answered once the
     /// request is on its way, so that it precedes the UI's next frame.
     Beneath(bool, std::sync::mpsc::Sender<()>),
@@ -128,9 +130,30 @@ impl Layer {
     }
 }
 
+/// What Chromium made something over the page from.
+enum Shell {
+    Popup(PopupSurface),
+    /// A subsurface of the window: extensions' popups, and questions of Chromium's own. `corner`: it
+    /// hangs in the page's top right corner, whatever place it asks for.
+    Bubble { surface: WlSurface, corner: bool },
+    /// A window of its own, that belongs to the page's: "Add this extension?" and the like. In the
+    /// middle, and it has the keyboard.
+    Dialog(ToplevelSurface),
+}
+
+impl Shell {
+    fn wl_surface(&self) -> &WlSurface {
+        match self {
+            Shell::Popup(p) => p.wl_surface(),
+            Shell::Bubble { surface, .. } => surface,
+            Shell::Dialog(d) => d.wl_surface(),
+        }
+    }
+}
+
 struct PagePopup {
     id: u64,
-    surface: PopupSurface,
+    surface: Shell,
     layer: Layer,
     /// Where the surface's top left corner lies on the page, and its size.
     place: Rectangle<i32, Logical>,
@@ -166,7 +189,9 @@ pub struct State {
     refresh: Duration,
     device: Option<DrmDeviceFd>,
     desktop: Option<Desktop>,
-    place: i32,
+    place: (i32, i32),
+    /// See `ToCompositor::Corner`.
+    corner: Option<(ViewId, Instant)>,
     beneath: bool,
     /// Chromium's requests for display times, by the frame they ask about.
     awaiting: HashMap<FrameId, Vec<PresentationFeedbackCallback>>,
@@ -174,6 +199,8 @@ pub struct State {
     windows: HashMap<ViewId, Window>,
     /// Toplevels whose view we do not know yet.
     unmapped: Vec<ToplevelSurface>,
+    /// Toplevels that Chromium made, in this process, not matched yet.
+    ours: Vec<smithay::reexports::wayland_server::backend::ObjectId>,
     /// Views whose window is on its way, oldest first.
     expected: std::collections::VecDeque<ViewId>,
     sizes: HashMap<ViewId, (i32, i32)>,
@@ -329,6 +356,12 @@ impl State {
             }
             ToCompositor::Expect(view) => self.expected.push_back(view),
             ToCompositor::Active(view) => {
+                // The questions and bubbles of the tab before wait for it, out of sight.
+                if let (Some(before), Some(d)) = (self.active.filter(|v| *v != view), &mut self.desktop)
+                    && let Some(win) = self.windows.get(&before)
+                {
+                    win.popups.iter().filter(|p| !matches!(p.surface, Shell::Popup(_))).for_each(|p| d.close_popup(p.id));
+                }
                 self.active = Some(view);
                 self.show_page();
                 self.focus();
@@ -338,7 +371,7 @@ impl State {
                 let desktop = unsafe { Desktop::new(display as _, window as _, self.device.clone(), self.handle.clone()) };
                 match desktop {
                     Ok(d) => {
-                        d.place(self.place);
+                        d.place(self.place.0, self.place.1);
                         if self.beneath {
                             d.beneath(true);
                         }
@@ -348,10 +381,11 @@ impl State {
                     Err(e) => eprintln!("pages cannot be shown: {e}"),
                 }
             }
-            ToCompositor::Place(y) => {
-                self.place = y;
+            ToCompositor::Corner(view) => self.corner = Some((view, Instant::now())),
+            ToCompositor::Place(x, y) => {
+                self.place = (x, y);
                 if let Some(d) = &self.desktop {
-                    d.place(y);
+                    d.place(x, y);
                 }
             }
             ToCompositor::Beneath(beneath, answer) => {
@@ -370,7 +404,11 @@ impl State {
             ToCompositor::Dismiss(view) => {
                 if let Some(win) = self.windows.get(&view) {
                     // The protocol wants the topmost closed first.
-                    win.popups.iter().rev().for_each(|p| p.surface.send_popup_done());
+                    win.popups.iter().rev().for_each(|p| {
+                        if let Shell::Popup(p) = &p.surface {
+                            p.send_popup_done();
+                        }
+                    });
                 }
             }
             ToCompositor::Clipboard(text) => {
@@ -378,11 +416,22 @@ impl State {
                 set_data_device_selection(&self.dh, &self.seat, types, Arc::new(text));
             }
             ToCompositor::Forget(view) => {
-                self.windows.remove(&view);
+                if let (Some(win), Some(d)) = (self.windows.remove(&view), &mut self.desktop) {
+                    win.popups.iter().for_each(|p| d.close_popup(p.id));
+                }
                 self.sizes.remove(&view);
             }
             ToCompositor::Quit => self.quit = true,
         }
+    }
+
+    fn dialog(&mut self, view: ViewId, dialog: ToplevelSurface) {
+        let id = self.next_popup;
+        self.next_popup += 1;
+        dialog.with_pending_state(|s| s.states.set(xdg_toplevel::State::Activated));
+        let popup = PagePopup { id, surface: Shell::Dialog(dialog), layer: Layer::new(), place: Rectangle::default(), grabbed: true };
+        self.windows.get_mut(&view).unwrap().popups.push(popup);
+        self.focus();
     }
 
     /// The surface under a point of the page, and its corner: the topmost popup there, or the page.
@@ -425,8 +474,11 @@ impl State {
         positioner.get_unconstrained_geometry(Rectangle::new(Point::from((-corner.x, -corner.y)), page.into()))
     }
 
-    fn close_popup(&mut self, surface: &PopupSurface) {
-        let Some((view, id)) = self.layer_of(surface.wl_surface()) else { return };
+    fn close_popup(&mut self, surface: &WlSurface) {
+        let Some((view, id)) = self.layer_of(surface) else { return };
+        if id == 0 {
+            return;
+        }
         if let Some(win) = self.windows.get_mut(&view) {
             win.popups.retain(|p| p.id != id);
         }
@@ -442,7 +494,11 @@ impl State {
         let Some(view) = self.active else { return };
         if let Some(win) = self.windows.get_mut(&view) {
             win.layer.damage.clear();
+            let kept: Vec<u64> = win.popups.iter().filter(|p| !matches!(p.surface, Shell::Popup(_))).map(|p| p.id).collect();
             self.show(view, 0, true);
+            for id in kept {
+                self.show(view, id, true);
+            }
         }
     }
 
@@ -621,16 +677,61 @@ impl CompositorHandler for State {
         });
     }
 
+    fn destroyed(&mut self, surface: &WlSurface) {
+        self.close_popup(surface);
+    }
+
     fn commit(&mut self, surface: &WlSurface) {
-        if get_parent(surface).is_some() {
-            return; // subsurfaces: not handled yet
+        if let Some(parent) = get_parent(surface)
+            && self.layer_of(surface).is_none()
+        {
+            let Some((view, _)) = self.layer_of(&parent) else { return };
+            let filled = with_states(surface, |s| matches!(s.cached_state.get::<SurfaceAttributes>().current().buffer, Some(BufferAssignment::NewBuffer(_))));
+            if !filled {
+                return;
+            }
+            let corner = self.corner.take_if(|(v, since)| *v == view || since.elapsed() > Duration::from_secs(5)).is_some_and(|(_, since)| since.elapsed() <= Duration::from_secs(5));
+            let id = self.next_popup;
+            self.next_popup += 1;
+            let bubble = PagePopup { id, surface: Shell::Bubble { surface: surface.clone(), corner }, layer: Layer::new(), place: Rectangle::default(), grabbed: false };
+            self.windows.get_mut(&view).unwrap().popups.push(bubble);
         }
         // A window we could not match yet: by its app id, if the client sets one.
         if let Some(i) = self.unmapped.iter().position(|t| t.wl_surface() == surface) {
+            let ours = self.ours.contains(&surface.id());
+            let (app, title) = with_states(surface, |s| {
+                let d = s.data_map.get::<XdgToplevelSurfaceData>().unwrap().lock().unwrap();
+                (d.app_id.clone().unwrap_or_default(), d.title.clone().unwrap_or_default())
+            });
             match view_of(surface) {
+                // A tab's page: Chromium names them nothing, and makes them in the order asked for.
+                None if ours && app.is_empty() && title.is_empty() && let Some(view) = self.expected.pop_front() => {
+                    self.ours.retain(|o| *o != surface.id());
+                    let toplevel = self.unmapped.remove(i);
+                    self.map(view, toplevel);
+                }
+                // A window of its own for an extension's page: a tab of ours takes over (see
+                // `PageNavigation::on_before_browse`); never shown.
+                None if ours && app == "chromium-browser" && !title.is_empty() => {
+                    if !self.unmapped[i].is_initial_configure_sent() {
+                        self.unmapped[i].send_configure();
+                    }
+                    return;
+                }
+                // A question of Chromium's own, such as "Add this extension?". It goes over the tab
+                // on screen, which it nearly always belongs to.
+                None if ours && let Some(view) = self.active.filter(|v| self.windows.contains_key(v)) => {
+                    self.ours.retain(|o| *o != surface.id());
+                    let dialog = self.unmapped.remove(i);
+                    self.dialog(view, dialog);
+                }
                 Some(view) => {
                     let toplevel = self.unmapped.remove(i);
                     self.map(view, toplevel);
+                }
+                None if let Some((view, _)) = self.unmapped[i].parent().and_then(|p| self.layer_of(&p)) => {
+                    let dialog = self.unmapped.remove(i);
+                    self.dialog(view, dialog);
                 }
                 None => {
                     // Unknown window: configure it anyway, or it waits for us forever.
@@ -647,10 +748,14 @@ impl CompositorHandler for State {
             if !win.toplevel.is_initial_configure_sent() {
                 win.toplevel.send_configure();
             }
-        } else if let Some(p) = win.popups.iter().find(|p| p.id == popup)
-            && !p.surface.is_initial_configure_sent()
+        } else if let Some(Shell::Dialog(d)) = win.popups.iter().find(|p| p.id == popup).map(|p| &p.surface) {
+            if !d.is_initial_configure_sent() {
+                d.send_configure();
+            }
+        } else if let Some(Shell::Popup(p)) = win.popups.iter().find(|p| p.id == popup).map(|p| &p.surface)
+            && !p.is_initial_configure_sent()
         {
-            let _ = p.surface.send_configure();
+            let _ = p.send_configure();
         }
         let release = with_states(surface, |s| s.cached_state.get::<DrmSyncobjCachedState>().current().release_point.take());
         let (buffer, callbacks, feedback, damage) = with_states(surface, |s| {
@@ -670,10 +775,15 @@ impl CompositorHandler for State {
         });
         let Some(BufferAssignment::NewBuffer(buffer)) = buffer else {
             if popup != 0 && matches!(buffer, Some(BufferAssignment::Removed)) {
-                if let Some(d) = &mut self.desktop {
-                    d.close_popup(popup);
+                let bubble = self.windows[&view].popups.iter().any(|p| p.id == popup && !matches!(p.surface, Shell::Popup(_)));
+                if bubble {
+                    self.close_popup(surface);
+                } else {
+                    if let Some(d) = &mut self.desktop {
+                        d.close_popup(popup);
+                    }
+                    self.send(view, Event::PopupClosed(popup));
                 }
-                self.send(view, Event::PopupClosed(popup));
             }
             let now = self.start.elapsed().as_millis() as u32;
             for cb in callbacks {
@@ -693,8 +803,24 @@ impl CompositorHandler for State {
         // A popup's corner: its parent's, plus where it was placed, minus its own shadow.
         let corner = (popup != 0).then(|| {
             let p = self.windows[&view].popups.iter().find(|p| p.id == popup).unwrap();
-            let placed = p.surface.with_committed_state(|s| s.map(|s| s.geometry.loc)).unwrap_or_default();
-            let parent = p.surface.get_parent_surface().map(|s| self.window_corner(view, &s)).unwrap_or_default();
+            let shell = match &p.surface {
+                Shell::Popup(p) => p,
+                Shell::Dialog(_) => {
+                    let area = self.sizes.get(&view).copied().unwrap_or((1280, 800));
+                    return Point::from(((area.0 - size.w).max(0) / 2, (area.1 - size.h).max(0) / 3));
+                }
+                Shell::Bubble { corner, .. } => {
+                    let area = self.sizes.get(&view).copied().unwrap_or((1280, 800));
+                    if *corner {
+                        return Point::from(((area.0 - size.w).max(0), 0));
+                    }
+                    let parent = get_parent(surface).and_then(|s| self.windows[&view].popups.iter().find(|p| *p.surface.wl_surface() == s)).map(|p| p.place.loc).unwrap_or_default();
+                    let at = with_states(surface, |s| s.cached_state.get::<SubsurfaceCachedState>().current().location) + parent;
+                    return Point::from((at.x.min(area.0 - size.w).max(0), at.y.min(area.1 - size.h).max(0)));
+                }
+            };
+            let placed = shell.with_committed_state(|s| s.map(|s| s.geometry.loc)).unwrap_or_default();
+            let parent = shell.get_parent_surface().map(|s| self.window_corner(view, &s)).unwrap_or_default();
             parent + placed - window_geometry(surface)
         });
         let win = self.windows.get_mut(&view).unwrap();
@@ -758,14 +884,17 @@ impl XdgShellHandler for State {
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         // CEF is in our own process. Engines in helpers name their windows (see `commit`).
         let ours = surface.wl_surface().client().and_then(|c| c.get_credentials(&self.dh).ok()).is_some_and(|c| c.pid as u32 == std::process::id());
-        match ours.then(|| self.expected.pop_front()).flatten() {
-            Some(view) => self.map(view, surface),
-            None => self.unmapped.push(surface),
+        if ours {
+            self.ours.push(surface.wl_surface().id());
         }
+        // Which it is shows at its first commit, by its name.
+        self.unmapped.push(surface);
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
         self.unmapped.retain(|t| t != &surface);
+        self.ours.retain(|o| *o != surface.wl_surface().id());
+        self.close_popup(surface.wl_surface());
         self.windows.retain(|_, w| w.toplevel != surface);
     }
 
@@ -782,12 +911,12 @@ impl XdgShellHandler for State {
         });
         let id = self.next_popup;
         self.next_popup += 1;
-        let popup = PagePopup { id, surface, layer: Layer::new(), place: Rectangle::default(), grabbed: false };
+        let popup = PagePopup { id, surface: Shell::Popup(surface), layer: Layer::new(), place: Rectangle::default(), grabbed: false };
         self.windows.get_mut(&view).unwrap().popups.push(popup);
     }
 
     fn popup_destroyed(&mut self, surface: PopupSurface) {
-        self.close_popup(&surface);
+        self.close_popup(surface.wl_surface());
     }
 
     fn grab(&mut self, surface: PopupSurface, _seat: wl_seat::WlSeat, _serial: Serial) {
@@ -984,7 +1113,9 @@ pub fn start(
                     refresh: Duration::from_secs_f64(1000.0 / desktop.refresh_mhz.max(1000) as f64),
                     device,
                     desktop: None,
-                    place: 0,
+                    place: (0, 0),
+                    corner: None,
+                    ours: vec![],
                     beneath: true,
                     awaiting: HashMap::new(),
                     windows: HashMap::new(),

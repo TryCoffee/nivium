@@ -24,6 +24,8 @@ pub struct Settings {
     pub clear_on_exit: bool,
     pub theme: ThemeChoice,
     pub compact: bool,
+    /// Extensions without a button of their own in the toolbar (they are in its menu).
+    pub unpinned: Vec<String>,
 }
 
 impl Default for Settings {
@@ -41,6 +43,7 @@ impl Default for Settings {
             clear_on_exit: false,
             theme: ThemeChoice::System,
             compact: false,
+            unpinned: vec![],
         }
     }
 }

@@ -155,6 +155,7 @@ pub enum Popup {
     Site,
     Shield,
     Downloads,
+    Extensions,
     Menu,
 }
 
@@ -173,6 +174,7 @@ pub struct Browser {
     asking: Option<(u64, std::time::Instant)>,
     /// Newest first; gone when the browser closes.
     pub downloads: Vec<downloads::Download>,
+    pub extensions: Vec<engine::Extension>,
     /// Downloads ended since the list was last open.
     pub downloads_news: bool,
     /// Closing was asked for while downloads run; asking again closes.
@@ -268,6 +270,11 @@ pub enum Message {
     FindNext(bool),
     FindClose,
 
+    PressExtension(String),
+    PinExtension(String, bool),
+    /// A page of Chromium's own, or any other in a new tab.
+    OpenNew(&'static str),
+
     OpenSettings,
     Set(SettingChange),
     ForgetSite(String),
@@ -331,6 +338,7 @@ impl Browser {
             page_size: (0.0, 0.0),
             asking: None,
             downloads: vec![],
+            extensions: vec![],
             downloads_news: false,
             quit_asked: false,
             engines: Engines::start(tx),
@@ -677,6 +685,8 @@ impl Browser {
                 let attention = self.window.map_or_else(Task::none, |w| window::request_user_attention(w, Some(window::UserAttention::Informational)));
                 return Task::batch([self.new_tab(false, url), attention]);
             }
+            Message::Engine(_, EngineEvent::Extensions(list)) => self.extensions = list,
+            Message::Engine(ViewId(0), EngineEvent::NewTab { url, .. }) => return self.open_like(url, false, Some(EngineKind::Chromium)),
             Message::Engine(_, EngineEvent::Download(new)) => {
                 self.downloads_news |= new.state != downloads::State::Running && self.popup != Some(Popup::Downloads);
                 match self.downloads.iter_mut().find(|d| d.id == new.id) {
@@ -734,7 +744,7 @@ impl Browser {
                     EngineEvent::AskOver(id) => tab.asks.retain(|a| a.id != id),
                     EngineEvent::Recording(on) => tab.recording = on,
                     EngineEvent::Permissions(list) => tab.permissions = list,
-                    EngineEvent::Download(_) | EngineEvent::OpenedAgain(_) => {}
+                    EngineEvent::Download(_) | EngineEvent::OpenedAgain(_) | EngineEvent::Extensions(_) => {}
                     EngineEvent::NothingToShow => {
                         // Back to the tab it was opened from, which is the one before.
                         tab.page = Page::NewTab;
@@ -909,7 +919,8 @@ impl Browser {
                 direct::page_top(size.y as f32);
                 self.page_size = (size.width as f32, size.height as f32);
                 if let Some(c) = chromium::get() {
-                    c.place((size.y as f32 * self.scale).round() as i32);
+                    let [x, y] = [size.x, size.y].map(|v| (v as f32 * self.scale).round() as i32);
+                    c.place(x, y);
                 }
                 let scale = self.scale;
                 self.engines.send(view, Command::Resize {
@@ -1057,6 +1068,22 @@ impl Browser {
             Message::FindClose => {
                 self.find = None;
                 self.send_active(Command::StopFind);
+            }
+
+            Message::PressExtension(id) => {
+                self.popup = None;
+                self.send_active(Command::Extension(id));
+            }
+            Message::PinExtension(id, pin) => {
+                toggle_site(&mut self.settings.unpinned, id, !pin);
+                self.save();
+            }
+            Message::OpenNew(url) => {
+                if let Some(i) = self.tabs.iter().position(|t| t.page == Page::Web && t.url == url) {
+                    self.select(i);
+                } else {
+                    return self.open_like(url.into(), false, Some(EngineKind::Chromium));
+                }
             }
 
             Message::OpenSettings => {

@@ -39,6 +39,11 @@ wrap_download_handler! {
             callback: Option<&mut BeforeDownloadCallback>,
         ) -> ::std::os::raw::c_int {
             let (Some(item), Some(callback)) = (item, callback) else { return 0 };
+            // An extension being installed: Chromium's own installer takes it from here.
+            let mime = CefString::from(&item.mime_type()).to_string();
+            if mime == "application/x-chrome-extension" || CefString::from(&item.original_url()).to_string().contains("/service/update2/crx") {
+                return 0;
+            }
             // Chromium tries a lost connection again by itself: the same download goes on.
             let again = self.shared.downloads.lock().unwrap().iter().find(|a| a.item == item.id() && a.view == self.view).map(|a| a.path.clone());
             if let Some(path) = again {

@@ -67,6 +67,18 @@ per site. Chromium (CEF) and Servo show real pages; Ladybird is not connected ye
   `privacy::prepare` for the spelling dictionary of a new profile. After each update of CEF, check with a
   fresh `XDG_DATA_HOME` and `--log-net-log=FILE`, for some minutes, with a form on the page. The price:
   revoked certificates are updated only with CEF, a new profile has no spelling check, no Widevine.
+- **Chrome style** (`RuntimeStyle::CHROME`, both places in `chromium/mod.rs`): Chromium's own browser
+  machinery runs underneath, so extensions work as in Chrome. `chromium/extensions.rs` reads them from
+  the `extensions.settings` preference (installing, removing, switching off is Chromium's, in its store
+  and chrome://extensions) and presses their buttons. CEF has no call for that: `chromium/devtools.rs`
+  speaks Chromium's DevTools protocol over two socket pairs that never leave the process
+  (`--remote-debugging-pipe` on fds 3 and 4) and calls `Extensions.triggerAction`. Pages are not told
+  (`AutomationControlled` off). Chromium's own windows: an extension's popup is a subsurface of the
+  page window (`Shell::Bubble`, put under our toolbar's buttons); dialogs ("Add this extension?") are
+  toplevels with no name (`Shell::Dialog`, centred over the tab on screen); a window named
+  `chromium-browser` is a tab an extension opens and becomes a tab of ours (`on_before_browse`). Our tab
+  windows are also nameless: they are matched in the order asked for, at their first commit.
+  Downloads of `.crx` files are left to Chromium's installer.
 - `ui/src/downloads.rs`, `ui/src/chromium/download.rs`: downloads into the user's download folder without
   asking, as `name.part` until complete, never over an existing file. CEF stops reporting a download when
   its page closes, so a closed tab's page stays, emptied, until its downloads end.

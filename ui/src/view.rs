@@ -2,16 +2,19 @@
 
 use crate::content::{Hole, Page as PageProgram};
 use crate::downloads::State;
-use crate::engine::{Answer, Ask, DialogKind, EngineKind, MenuItem, Permission};
+use crate::engine::{Answer, Ask, DialogKind, EngineKind, Extension, MenuItem, Permission};
 use crate::icons::Icon;
 use crate::settings::{Drm, SearchEngine, ThemeChoice};
 use crate::style::Look;
 use crate::{ADDRESS, Browser, DIALOG, FIND, Message, NEW_TAB_SEARCH, Page, PageDialog, PageMenu, Popup, SettingChange, Tab, address, blocker};
 use iced::widget::{
-    button, center, column, container, mouse_area, pick_list, popover, row, rule, scrollable, shader, space,
+    button, center, column, container, image, mouse_area, pick_list, popover, row, rule, scrollable, shader, space,
     stack, svg, text, text_input, toggler,
 };
 use iced::{Alignment, Element, Fill, Length, Padding, Widget, mouse, window};
+
+const EXTENSIONS: &str = "chrome://extensions/";
+const STORE: &str = "https://chromewebstore.google.com/";
 
 const TAB_WIDTH: f32 = 220.0;
 const MIN_TAB_WIDTH: f32 = 64.0;
@@ -131,10 +134,69 @@ impl Browser {
                 .on_close(Message::ClosePopup)
                 .boxed()
         };
-        container(row![nav, self.address_field(look), downloads, menu].spacing(8).align_y(Alignment::Center))
+        container(row![nav, self.address_field(look), self.extension_buttons(look), downloads, menu].spacing(8).align_y(Alignment::Center))
             .padding(Padding { top: 6.0, right: 8.0, bottom: 6.0, left: 8.0 })
             .style(look.page())
             .boxed()
+    }
+
+    fn extension_buttons(&self, look: Look) -> Element<'_, Message> {
+        let here = self.tab().page == Page::Web && self.tab().engine == EngineKind::Chromium;
+        if self.extensions.is_empty() {
+            return space().boxed();
+        }
+        let mut buttons = row![].spacing(2).align_y(Alignment::Center);
+        for e in self.extensions.iter().filter(|e| e.on && e.button && !self.settings.unpinned.contains(&e.id)) {
+            buttons = buttons.push(
+                button(container(extension_icon(look, e, 18.0, here)).center(30.0))
+                    .padding(0)
+                    .style(look.plain())
+                    .on_press_maybe(here.then(|| Message::PressExtension(e.id.clone())))
+                    .boxed(),
+            );
+        }
+        let all = popover(
+            icon_button(look, Icon::Puzzle, 18.0).on_press(Message::Toggle(Popup::Extensions)),
+            (self.popup == Some(Popup::Extensions)).then(|| self.extensions_popup(look)),
+        )
+        .position(popover::Position::Bottom)
+        .gap(6)
+        .on_close(Message::ClosePopup);
+        buttons.push(all.boxed()).boxed()
+    }
+
+    fn extensions_popup(&self, look: Look) -> Element<'_, Message> {
+        let here = self.tab().page == Page::Web && self.tab().engine == EngineKind::Chromium;
+        let mut list = column![].spacing(2);
+        for e in self.extensions.iter().filter(|e| e.on) {
+            let pinned = !self.settings.unpinned.contains(&e.id);
+            let name = text(&e.name).size(13).wrapping(text::Wrapping::None).ellipsis(text::Ellipsis::End);
+            let press = button(row![extension_icon(look, e, 16.0, here), container(name).width(Fill)].spacing(10).align_y(Alignment::Center))
+                .padding(Padding { top: 7.0, right: 8.0, bottom: 7.0, left: 8.0 })
+                .width(Fill)
+                .style(look.row(false))
+                .on_press_maybe((here && e.button).then(|| Message::PressExtension(e.id.clone())));
+            let pin: Element<'_, Message> = if e.button {
+                button(icon(Icon::Pin, if pinned { look.accent } else { look.muted }, 15.0))
+                    .padding(6)
+                    .style(look.plain())
+                    .on_press(Message::PinExtension(e.id.clone(), !pinned))
+                    .boxed()
+            } else {
+                space().boxed()
+            };
+            list = list.push(row![press, pin].spacing(2).align_y(Alignment::Center).boxed());
+        }
+        let note: Element<'_, Message> = if here {
+            space().boxed()
+        } else {
+            text("Extensions work on pages shown with Chromium.").size(11).color(look.muted).boxed()
+        };
+        let link = |label: &'static str, url: &'static str| {
+            button(text(label).size(13)).padding(Padding { top: 7.0, right: 8.0, bottom: 7.0, left: 8.0 }).width(Fill).style(look.row(false)).on_press(Message::OpenNew(url))
+        };
+        let list = container(scrollable(list).spacing(4)).height(iced::Shrink.max(420));
+        popup_box(look, column![list, note, rule::horizontal(1), link("Manage extensions", EXTENSIONS), link("Get more from the Chrome Web Store", STORE)].spacing(6), 300.0)
     }
 
     fn address_field(&self, look: Look) -> Element<'_, Message> {
@@ -581,6 +643,7 @@ impl Browser {
                 item("Downloads", "Ctrl+J", Message::Toggle(Popup::Downloads)),
                 item("Find in page", "Ctrl+F", Message::FindOpen),
                 zoom_row,
+                item("Extensions", "", Message::OpenNew(EXTENSIONS)),
                 rule::horizontal(1),
                 item("Settings", "Ctrl+,", Message::OpenSettings),
                 item("Quit", "Ctrl+Q", Message::Quit),
@@ -722,6 +785,15 @@ impl Browser {
 
 fn icon<'a>(icon: Icon, color: iced::Color, size: f32) -> Element<'a, Message> {
     svg(icon.handle()).width(size).height(size).style(Look::icon(color)).boxed()
+}
+
+fn extension_icon<'a>(look: Look, e: &Extension, size: f32, lit: bool) -> Element<'a, Message> {
+    let opacity = if lit { 1.0 } else { 0.4_f32 };
+    match &e.icon {
+        Some(path) if path.extension().is_some_and(|e| e == "svg") => svg(svg::Handle::from_path(path)).width(size).height(size).opacity(opacity).boxed(),
+        Some(path) => image(path.clone()).width(size).height(size).opacity(opacity).boxed(),
+        None => icon(Icon::Puzzle, look.muted, size),
+    }
 }
 
 fn icon_button<'a>(look: Look, which: Icon, size: f32) -> button::Button<'a, Message> {

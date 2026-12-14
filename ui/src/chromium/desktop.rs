@@ -257,8 +257,8 @@ impl Desktop {
     }
 
     /// Where the page area begins in the window. Takes effect with the UI's next frame.
-    pub fn place(&self, y: i32) {
-        self.page.subsurface.set_position(0, y);
+    pub fn place(&self, x: i32, y: i32) {
+        self.page.subsurface.set_position(x, y);
     }
 
     /// Puts the page beneath the window, or back on top. Takes effect with the UI's next frame.

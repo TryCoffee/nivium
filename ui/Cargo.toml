@@ -8,7 +8,7 @@ publish = false
 [dependencies]
 # iced's development branch, pinned.
 iced = { git = "https://github.com/iced-rs/iced", rev = "1778a675d3183f40c2e7cc2ab3234fe03cdba734", default-features = false, features = [
-    "wgpu", "crisp", "thread-pool", "linux-theme-detection", "x11", "wayland", "wayland-dlopen", "svg", "advanced",
+    "wgpu", "crisp", "thread-pool", "linux-theme-detection", "x11", "wayland", "wayland-dlopen", "svg", "image", "advanced",
 ] }
 bytemuck = "1"
 serde = { version = "1", features = ["derive"] }
