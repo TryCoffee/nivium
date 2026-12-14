@@ -214,8 +214,13 @@ pub fn suggest(typed: &str, most: usize) -> Vec<Suggestion> {
         if found.iter().any(|(_, f)| f.url == v.url) {
             continue;
         }
-        // A site's front page before its deep pages.
-        let short = if bare(&v.url).trim_end_matches('/').contains('/') { 0 } else { 500 };
+        // A site's front page before its deep pages, above all when its name is being typed.
+        let front = !bare(&v.url).trim_end_matches('/').contains('/');
+        let short = match (front, begins(&v.url)) {
+            (true, true) => 20_000,
+            (true, false) => 500,
+            _ => 0,
+        };
         let rank = score(v, t) + short + if begins(&v.url) { 50_000 } else { 0 };
         found.push((rank, Suggestion { url: v.url.clone(), title: v.title.clone(), bookmark: false, begins: begins(&v.url) }));
     }
