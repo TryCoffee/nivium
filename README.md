@@ -91,6 +91,14 @@ per site. Chromium (CEF) and Servo show real pages; Ladybird is not connected ye
   written every few seconds off the UI thread. Private tabs record nothing; "clear data on exit" clears
   history (not bookmarks) on quit and again at the next start. The address bar's list (`Offer`): open
   tabs, bookmarks, history, and the search engine's suggestions only if the user switches them on.
+- Everyday things: site icons in tabs, a tab menu (reload, duplicate, pin, mute, close others/right),
+  tabs move by dragging (`direct::DRAGGING`), fullscreen (F11 and pages'; while fullscreen the page lies
+  beneath our window, else the desktop stops giving our window frames), zoom kept per site and Ctrl+wheel,
+  page source (Ctrl+U), tabs back after a restart (`session.rs`, off by default), making it the default
+  browser (`desktop_file.rs`, writes `~/.local/share/applications/browser.desktop`).
+- Quitting: `devtools::hang_up` first (with `--no-startup-window`, Chromium stays alive while a debugging
+  client is connected), and `unblock_shutdown` ends Chromium's zygotes if CEF's shutdown is still waiting
+  for them after 4 s (Chrome style; cause inside Chromium not found without its symbols).
 - `ui/src/downloads.rs`, `ui/src/chromium/download.rs`: downloads into the user's download folder without
   asking, as `name.part` until complete, never over an existing file. CEF stops reporting a download when
   its page closes, so a closed tab's page stays, emptied, until its downloads end.

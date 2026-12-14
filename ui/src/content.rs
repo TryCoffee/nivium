@@ -14,6 +14,8 @@ pub struct Page<Message> {
     pub on_input: fn(ViewId, Input) -> Message,
     /// Place in the window, in whole logical pixels.
     pub on_place: fn(ViewId, Rectangle<u32>) -> Message,
+    /// Ctrl and the wheel: in (`true`) or out.
+    pub on_zoom: fn(bool) -> Message,
 }
 
 #[derive(Default)]
@@ -51,6 +53,12 @@ impl<Message: Clone> shader::Program<Message> for Page<Message> {
             (Mouse(mouse::Event::CursorLeft), _) => Input::MouseLeave,
             (Mouse(mouse::Event::ButtonPressed(b)), Some(p)) => button(*b, p, true)?,
             (Mouse(mouse::Event::ButtonReleased(b)), Some(p)) => button(*b, p, false)?,
+            (Mouse(mouse::Event::WheelScrolled { delta }), Some(_)) if crate::direct::CTRL.load(std::sync::atomic::Ordering::Relaxed) => {
+                let up = match delta {
+                    mouse::ScrollDelta::Lines { y, .. } | mouse::ScrollDelta::Pixels { y, .. } => *y > 0.0,
+                };
+                return Some(Action::publish((self.on_zoom)(up)).and_capture());
+            }
             (Mouse(mouse::Event::WheelScrolled { delta }), Some(p)) => {
                 let (dx, dy) = match delta {
                     mouse::ScrollDelta::Lines { x, y } => (x * 40.0, y * 40.0),

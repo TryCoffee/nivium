@@ -9,7 +9,9 @@ mod direct;
 mod downloads;
 mod engine;
 mod icons;
+mod desktop_file;
 mod keys;
+mod session;
 mod passwords;
 mod places;
 mod pick;
@@ -168,6 +170,10 @@ pub struct Tab {
     pub cursor: iced::mouse::Interaction,
     pub blocked: u32,
     pub zoom: f32,
+    /// The site's icon.
+    pub icon: Option<iced::widget::image::Handle>,
+    pub pinned: bool,
+    pub muted: bool,
 }
 
 impl Tab {
@@ -198,6 +204,12 @@ pub enum Popup {
     Menu,
 }
 
+/// A tab's own menu (right click), where the pointer was.
+pub struct TabMenu {
+    pub id: TabId,
+    pub at: iced::Point,
+}
+
 pub struct Find {
     pub query: String,
     pub matches: u32,
@@ -221,6 +233,15 @@ pub struct Browser {
     suggested: (String, Vec<String>),
     /// The history and bookmarks pages: their search.
     pub places_query: String,
+    /// The window is fullscreen: for a page (a video), or by F11.
+    pub fullscreen: bool,
+    pub tab_menu: Option<TabMenu>,
+    /// A tab being dragged to another place.
+    dragging: Option<TabId>,
+    /// The width tabs had in the strip, for dragging.
+    pub tab_width: std::cell::Cell<f32>,
+    /// What making it the default browser came to.
+    pub default_note: Option<String>,
     /// The passwords page: its search, and the login whose password shows.
     pub passwords_query: String,
     pub password_shown: Option<(String, String)>,
@@ -320,6 +341,18 @@ pub enum Message {
     FindClose,
 
     PressExtension(String),
+    /// A right click on a tab.
+    TabMenu(TabId),
+    /// A press on a tab: it is selected, and may be dragged.
+    TabPress(TabId),
+    TabAction(TabId, TabAction),
+    TabDragStart(TabId),
+    /// Where the pointer is while a tab is dragged.
+    TabDragTo(f32, f32),
+    TabDragEnd,
+    ToggleFullscreen,
+    ViewSource,
+    MakeDefault,
     /// The search engine's suggestions for this text.
     Suggested(String, Vec<String>),
     /// The arrows in the address bar's list: down, or up.
@@ -359,6 +392,17 @@ pub enum Message {
     Quit,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TabAction {
+    Reload,
+    Duplicate,
+    Pin,
+    Mute,
+    CloseOthers,
+    CloseRight,
+    Close,
+}
+
 #[derive(Debug, Clone)]
 pub enum SettingChange {
     DefaultEngine(EngineKind),
@@ -373,6 +417,7 @@ pub enum SettingChange {
     Compact(bool),
     SideTabs(bool),
     SearchSuggestions(bool),
+    RestoreTabs(bool),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -399,6 +444,8 @@ pub enum Shortcut {
     Bookmark,
     History,
     Bookmarks,
+    Fullscreen,
+    ViewSource,
     Quit,
 }
 
@@ -419,6 +466,11 @@ impl Browser {
             extensions: vec![],
             downloads_news: false,
             passwords_query: String::new(),
+            fullscreen: false,
+            default_note: None,
+            tab_menu: None,
+            dragging: None,
+            tab_width: std::cell::Cell::new(220.0),
             offers: vec![],
             offer: None,
             suggested: (String::new(), vec![]),
@@ -452,7 +504,13 @@ impl Browser {
             places::forget_history();
         }
         let url = std::env::args().nth(1).map(|a| address::resolve(&a, browser.settings.search));
-        let focus = browser.new_tab(false, url);
+        let kept = if browser.settings.restore_tabs && !browser.settings.clear_on_exit { session::take() } else { session::forget(); vec![] };
+        for saved in kept {
+            let _ = browser.new_tab(false, None);
+            browser.tab_mut().pinned = saved.pinned;
+            browser.load(browser.active, saved.url, saved.engine);
+        }
+        let focus = if browser.tabs.is_empty() || url.is_some() { browser.new_tab(false, url) } else { Task::none() };
         let window = window::latest().and_then(|id| Task::done(Message::Window(id)));
         let theme = iced::system::theme().map(|mode| Message::SystemDark(mode == iced::theme::Mode::Dark));
         (browser, Task::batch([focus, window, theme]))
@@ -555,6 +613,9 @@ impl Browser {
             cursor: iced::mouse::Interaction::Idle,
             blocked: 0,
             zoom: 1.0,
+            icon: None,
+            pinned: false,
+            muted: false,
         }
     }
 
@@ -604,6 +665,30 @@ impl Browser {
             let _ = tx.send(list.unwrap_or_default());
         });
         Task::future(async move { Message::Suggested(text, rx.await.unwrap_or_default()) })
+    }
+
+    /// The id of the tab that was at `active` before the tab at `removed` was taken out.
+    fn tab_id_at(&self, removed: usize, active: usize) -> Option<TabId> {
+        let i = if active > removed { active - 1 } else if active == removed { return None } else { active };
+        self.tabs.get(i).map(|t| t.id)
+    }
+
+    /// Remembers the zoom for the active tab's site (not for private tabs).
+    fn keep_zoom(&mut self, zoom: f32) {
+        let tab = self.tab();
+        let Some(site) = tab.site().filter(|_| !tab.private) else { return };
+        if zoom == 1.0 {
+            self.settings.site_zoom.remove(&site);
+        } else {
+            self.settings.site_zoom.insert(site, zoom);
+        }
+        self.save();
+    }
+
+    fn set_fullscreen(&mut self, on: bool) -> Task<Message> {
+        self.fullscreen = on;
+        let mode = if on { window::Mode::Fullscreen } else { window::Mode::Windowed };
+        self.window.map_or_else(Task::none, |w| window::set_mode(w, mode))
     }
 
     fn select(&mut self, index: usize) {
@@ -803,7 +888,9 @@ impl Browser {
         let offering = self.editing.is_some() && !self.offers.is_empty() && tab.page == Page::Web;
         direct::aim(ready.filter(|_| !drawn), ready.filter(|_| self.page_focused && !ours));
         // The page lies on top of our window only while it is there and nothing of ours is over it.
-        let covered = page.is_none_or(|_| tab.painted.is_none()) || drawn || offering || tab.login_menu.is_some() || tab.save_login.is_some() || self.popup.is_some() || self.find.is_some() || !tab.asks.is_empty();
+        // Fullscreen: a page over all of our window would leave it unseen, and the desktop then stops
+        // giving it frames (seen with sway): beneath it, the page still shows through the hole.
+        let covered = page.is_none_or(|_| tab.painted.is_none()) || drawn || offering || self.tab_menu.is_some() || self.fullscreen || tab.login_menu.is_some() || tab.save_login.is_some() || self.popup.is_some() || self.find.is_some() || !tab.asks.is_empty();
         let front = tab.asks.first().map(|a| a.id).filter(|_| tab.page == Page::Web);
         if self.asking.map(|a| a.0) != front {
             self.asking = front.map(|id| (id, std::time::Instant::now()));
@@ -845,12 +932,28 @@ impl Browser {
                     }
                     EngineEvent::Url(url) => {
                         tab.login_menu = None;
+                        if address::site(&url) != address::site(&tab.url) {
+                            tab.icon = None;
+                            // The zoom kept for the site, as other browsers do.
+                            let zoom = address::site(&url).and_then(|s| self.settings.site_zoom.get(&s).copied()).filter(|_| !tab.private).unwrap_or(1.0);
+                            if zoom != tab.zoom {
+                                tab.zoom = zoom;
+                                self.engines.send(view, Command::Zoom(zoom));
+                            }
+                        }
                         if !tab.private && url != tab.recorded {
                             places::visited(&url);
                             tab.recorded.clone_from(&url);
                         }
                         tab.shown = address::display(&url);
                         tab.url = url;
+                    }
+                    EngineEvent::Icon(png) => tab.icon = Some(iced::widget::image::Handle::from_bytes(png)),
+                    EngineEvent::Fullscreen(on) => {
+                        let is_active = self.tabs.get(self.active).is_some_and(|t| t.view == Some(view));
+                        if is_active && on != self.fullscreen {
+                            return self.set_fullscreen(on);
+                        }
                     }
                     EngineEvent::Title(title) => {
                         if !tab.private {
@@ -997,6 +1100,102 @@ impl Browser {
             }
 
             Message::NewTab { private } => return self.new_tab(private, None),
+            Message::TabMenu(id) => self.tab_menu = Some(TabMenu { id, at: direct::pointer_place() }),
+            Message::TabPress(id) => {
+                self.tab_menu = None;
+                if let Some(i) = self.tabs.iter().position(|t| t.id == id) {
+                    self.select(i);
+                }
+                return self.handle(Message::TabDragStart(id));
+            }
+            Message::TabAction(id, action) => {
+                self.tab_menu = None;
+                let Some(i) = self.tabs.iter().position(|t| t.id == id) else { return Task::none() };
+                match action {
+                    TabAction::Reload => {
+                        if let Some(view) = self.tabs[i].view {
+                            self.engines.send(view, Command::Reload);
+                        }
+                    }
+                    TabAction::Duplicate => {
+                        let (url, private, engine) = (self.tabs[i].url.clone(), self.tabs[i].private, self.tabs[i].engine);
+                        if self.tabs[i].page == Page::Web {
+                            self.select(i);
+                            return self.open_like(url, private, Some(engine));
+                        }
+                    }
+                    TabAction::Pin => {
+                        let mut tab = self.tabs.remove(i);
+                        tab.pinned = !tab.pinned;
+                        let at = self.tabs.iter().take_while(|t| t.pinned).count();
+                        let active = self.tab_id_at(i, self.active);
+                        self.tabs.insert(at, tab);
+                        self.active = active.and_then(|a| self.tabs.iter().position(|t| t.id == a)).unwrap_or(at);
+                    }
+                    TabAction::Mute => {
+                        let tab = &mut self.tabs[i];
+                        tab.muted = !tab.muted;
+                        let (view, muted) = (tab.view, tab.muted);
+                        if let Some(view) = view {
+                            self.engines.send(view, Command::Mute(muted));
+                        }
+                    }
+                    TabAction::CloseOthers => {
+                        let others: Vec<TabId> = self.tabs.iter().filter(|t| t.id != id && !t.pinned).map(|t| t.id).collect();
+                        let tasks: Vec<_> = others.into_iter().map(|o| self.close_tab(o)).collect();
+                        return Task::batch(tasks);
+                    }
+                    TabAction::CloseRight => {
+                        let right: Vec<TabId> = self.tabs[i + 1..].iter().map(|t| t.id).collect();
+                        let tasks: Vec<_> = right.into_iter().map(|o| self.close_tab(o)).collect();
+                        return Task::batch(tasks);
+                    }
+                    TabAction::Close => return self.close_tab(id),
+                }
+            }
+            Message::TabDragStart(id) => {
+                self.dragging = Some(id);
+                direct::DRAGGING.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            Message::TabDragTo(x, y) => {
+                let Some(id) = self.dragging else { return Task::none() };
+                let Some(from) = self.tabs.iter().position(|t| t.id == id) else { return Task::none() };
+                let at = if self.settings.side_tabs { ((y - 6.0) / 36.0) as usize } else { ((x - 8.0) / (self.tab_width.get() + 2.0)) as usize };
+                // Pinned tabs stay among themselves.
+                let pinned = self.tabs.iter().filter(|t| t.pinned).count();
+                let range = if self.tabs[from].pinned { 0..pinned } else { pinned..self.tabs.len() };
+                let to = at.clamp(range.start, range.end.saturating_sub(1));
+                if to != from {
+                    let active = self.tabs[self.active].id;
+                    let tab = self.tabs.remove(from);
+                    self.tabs.insert(to, tab);
+                    self.active = self.tabs.iter().position(|t| t.id == active).unwrap_or(0);
+                }
+            }
+            Message::TabDragEnd => {
+                self.dragging = None;
+                direct::DRAGGING.store(false, std::sync::atomic::Ordering::Relaxed);
+            }
+            Message::ToggleFullscreen => {
+                let on = !self.fullscreen;
+                if !on && let Some(view) = self.tab().view {
+                    self.engines.send(view, Command::ExitFullscreen);
+                }
+                return self.set_fullscreen(on);
+            }
+            Message::ViewSource => {
+                let tab = self.tab();
+                if tab.page == Page::Web && tab.engine == EngineKind::Chromium && !tab.url.starts_with("view-source:") {
+                    let (url, private) = (format!("view-source:{}", tab.url), tab.private);
+                    return self.open_like(url, private, Some(EngineKind::Chromium));
+                }
+            }
+            Message::MakeDefault => {
+                self.default_note = Some(match desktop_file::make_default() {
+                    Ok(()) => "This is your default browser now.".into(),
+                    Err(e) => format!("Could not make it the default browser: {e}"),
+                });
+            }
             Message::SelectTab(id) => {
                 if let Some(i) = self.tabs.iter().position(|t| t.id == id) {
                     self.select(i);
@@ -1146,12 +1345,14 @@ impl Browser {
             }
             Message::ZoomBy(step) => {
                 let tab = self.tab_mut();
-                tab.zoom = (tab.zoom + step).clamp(0.3, 3.0);
+                tab.zoom = ((tab.zoom + step) * 10.0).round().clamp(3.0, 30.0) / 10.0;
                 let zoom = tab.zoom;
+                self.keep_zoom(zoom);
                 self.send_active(Command::Zoom(zoom));
             }
             Message::ZoomReset => {
                 self.tab_mut().zoom = 1.0;
+                self.keep_zoom(1.0);
                 self.send_active(Command::Zoom(1.0));
             }
 
@@ -1365,6 +1566,7 @@ impl Browser {
                     SettingChange::Compact(on) => s.compact = on,
                     SettingChange::SideTabs(on) => s.side_tabs = on,
                     SettingChange::SearchSuggestions(on) => s.search_suggestions = on,
+                    SettingChange::RestoreTabs(on) => s.restore_tabs = on,
                 }
                 self.save();
             }
@@ -1395,6 +1597,12 @@ impl Browser {
                     return Task::none();
                 }
                 places::flush();
+                if self.settings.restore_tabs && !self.settings.clear_on_exit {
+                    let open = self.tabs.iter().filter(|t| t.page == Page::Web && !t.private).map(|t| session::Saved { url: t.url.clone(), engine: t.engine, pinned: t.pinned });
+                    session::save(&open.collect::<Vec<_>>());
+                } else {
+                    session::forget();
+                }
                 if self.settings.clear_on_exit {
                     places::forget_history();
                     places::flush();
@@ -1430,7 +1638,12 @@ impl Browser {
             Shortcut::Forward => Some(Message::Forward),
             Shortcut::Reload => Some(Message::Reload),
             Shortcut::Escape => {
-                if self.popup.is_some() {
+                if self.tab_menu.is_some() {
+                    self.tab_menu = None;
+                    None
+                } else if self.fullscreen {
+                    Some(Message::ToggleFullscreen)
+                } else if self.popup.is_some() {
                     Some(Message::ClosePopup)
                 } else if let Some(menu) = &self.tab().menu {
                     Some(Message::MenuPick(menu.id, None))
@@ -1460,6 +1673,8 @@ impl Browser {
             Shortcut::ZoomReset => Some(Message::ZoomReset),
             Shortcut::Downloads => Some(Message::Toggle(Popup::Downloads)),
             Shortcut::Bookmark => Some(Message::ToggleBookmark),
+            Shortcut::Fullscreen => Some(Message::ToggleFullscreen),
+            Shortcut::ViewSource => Some(Message::ViewSource),
             Shortcut::History => Some(Message::OpenPage(Page::History)),
             Shortcut::Bookmarks => Some(Message::OpenPage(Page::Bookmarks)),
             Shortcut::Quit => Some(Message::Quit),
@@ -1505,9 +1720,18 @@ fn shortcuts(event: iced::Event, status: iced::event::Status, _window: window::I
             if direct::RESIZING.load(std::sync::atomic::Ordering::Relaxed) {
                 return Some(Message::SideResize(position.x));
             }
+            if direct::DRAGGING.load(std::sync::atomic::Ordering::Relaxed) {
+                return Some(Message::TabDragTo(position.x, position.y));
+            }
         }
         iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) if direct::RESIZING.load(std::sync::atomic::Ordering::Relaxed) => {
             return Some(Message::SideResizeEnd);
+        }
+        iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) if direct::DRAGGING.load(std::sync::atomic::Ordering::Relaxed) => {
+            return Some(Message::TabDragEnd);
+        }
+        iced::Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => {
+            direct::CTRL.store(m.command(), std::sync::atomic::Ordering::Relaxed);
         }
         iced::Event::Mouse(iced::mouse::Event::ButtonPressed(_)) if direct::over_controls() => {
             return Some(Message::ControlsPressed);
@@ -1560,6 +1784,7 @@ fn shortcut_for(key: &Key, m: keyboard::Modifiers) -> Option<Shortcut> {
             ("f", _) => S::Find,
             ("j", _) => S::Downloads,
             ("d", false) => S::Bookmark,
+            ("u", false) => S::ViewSource,
             ("h", false) => S::History,
             ("o", true) => S::Bookmarks,
             (",", _) => S::Settings,
@@ -1578,6 +1803,7 @@ fn shortcut_for(key: &Key, m: keyboard::Modifiers) -> Option<Shortcut> {
         Key::Named(Named::ArrowLeft) if m.alt() => S::Back,
         Key::Named(Named::ArrowRight) if m.alt() => S::Forward,
         Key::Named(Named::F5) => S::Reload,
+        Key::Named(Named::F11) => S::Fullscreen,
         Key::Named(Named::F6) => S::FocusAddress,
         Key::Named(Named::Escape) => S::Escape,
         _ => return None,

@@ -305,6 +305,29 @@ pub fn start(clear: bool) -> Result<Started, String> {
     Ok(Started::Here)
 }
 
+/// In Chrome style, CEF's shutdown can wait forever for Chromium's zygote (the process that starts
+/// page processes), which waits for the browser to hang up first. By then every page is closed and
+/// the zygote has nothing left to do: if shutdown has not ended after a few seconds, it is ended, and
+/// Chromium's shutdown (saving cookies and settings) goes on.
+fn unblock_shutdown(done: Arc<std::sync::atomic::AtomicBool>) {
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(4));
+        if done.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let me = std::process::id().to_string();
+        for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+            let pid = entry.file_name().to_string_lossy().into_owned();
+            let parent = std::fs::read_to_string(entry.path().join("stat")).ok().and_then(|s| s.rsplit_once(") ").and_then(|(_, r)| r.split(' ').nth(1).map(str::to_owned)));
+            let zygote = std::fs::read(entry.path().join("cmdline")).is_ok_and(|c| String::from_utf8_lossy(&c).contains("--type=zygote"));
+            if parent.as_deref() == Some(me.as_str()) && zygote && let Ok(pid) = pid.parse::<i32>() {
+                // SAFETY: a signal to a child process of ours.
+                unsafe { libc::kill(pid, libc::SIGTERM) };
+            }
+        }
+    });
+}
+
 /// Runs GLib's main loop. Parts of Chromium (screen sharing, for one) wait for their D-Bus answers
 /// there; Chromium's own browser runs it on its main thread, which here belongs to our UI.
 fn run_glib() {
@@ -340,7 +363,11 @@ pub fn shutdown(clear: bool) {
     }
     std::thread::sleep(Duration::from_millis(300));
     // CEF first: its windows still talk to our compositor while they close.
+    devtools::hang_up();
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    unblock_shutdown(done.clone());
     cef::shutdown();
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
     c.shared.drop_downloads();
     c.compositor.quit();
     if clear && lock.is_some() {
@@ -653,6 +680,24 @@ wrap_display_handler! {
             self.shared.send(self.view, Event::Recording(has_video_access == 1 || has_audio_access == 1));
         }
 
+        fn on_favicon_urlchange(&self, browser: Option<&mut Browser>, icon_urls: Option<&mut CefStringList>) {
+            let (Some(browser), Some(urls)) = (browser, icon_urls) else { return };
+            if !self.shared.owns(self.view, browser) {
+                return;
+            }
+            let Some(url) = std::mem::replace(urls, CefStringList::new()).into_iter().next() else { return };
+            let (view, shared) = (self.view, self.shared.clone());
+            if let Some(host) = browser.host() {
+                host.download_image(Some(&url.as_str().into()), 1, 64, 0, Some(&mut IconArrived::new(view, shared)));
+            }
+        }
+
+        fn on_fullscreen_mode_change(&self, browser: Option<&mut Browser>, fullscreen: ::std::os::raw::c_int) {
+            if browser.is_some_and(|b| self.shared.owns(self.view, b)) {
+                self.shared.send(self.view, Event::Fullscreen(fullscreen == 1));
+            }
+        }
+
         fn on_title_change(&self, browser: Option<&mut Browser>, title: Option<&CefString>) {
             if let Some(title) = title
                 && browser.is_some_and(|b| self.shared.owns(self.view, b))
@@ -665,6 +710,23 @@ wrap_display_handler! {
             if progress < 1.0 && browser.is_some_and(|b| self.shared.owns(self.view, b)) {
                 self.shared.send(self.view, Event::Progress(Some(progress as f32)));
             }
+        }
+    }
+}
+
+wrap_download_image_callback! {
+    struct IconArrived {
+        view: ViewId,
+        shared: Arc<Shared>,
+    }
+
+    impl DownloadImageCallback {
+        fn on_download_image_finished(&self, _image_url: Option<&CefString>, _http_status_code: ::std::os::raw::c_int, image: Option<&mut Image>) {
+            let (mut w, mut h) = (0, 0);
+            let Some(png) = image.and_then(|i| i.as_png(2.0, 1, Some(&mut w), Some(&mut h))) else { return };
+            let mut bytes = vec![0; png.size()];
+            png.data(Some(&mut bytes), 0);
+            self.shared.send(self.view, Event::Icon(bytes));
         }
     }
 }
@@ -1105,6 +1167,16 @@ impl Chromium {
                     None => logins::send_fill(frame, None, crate::passwords::generate()),
                 }
             }
+            Command::ExitFullscreen => on_ui(move || {
+                if let Some(host) = browser.host() {
+                    host.exit_fullscreen(1);
+                }
+            }),
+            Command::Mute(on) => on_ui(move || {
+                if let Some(host) = browser.host() {
+                    host.set_audio_muted(on as _);
+                }
+            }),
             Command::Extension(id) => {
                 comp(ToCompositor::Corner(view));
                 extensions::press(browser, id);

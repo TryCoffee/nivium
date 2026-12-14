@@ -42,6 +42,7 @@ icons! {
     Star => r#"<path d="M12 4l2.4 5 5.6.6-4.2 3.8 1.2 5.6L12 16.2 7 19l1.2-5.6L4 9.6l5.6-.6z"/>"#,
     Clock => r#"<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>"#,
     Tabs => r#"<rect x="4" y="7" width="16" height="12" rx="2"/><path d="M8 4h12v12"/>"#,
+    Muted => r#"<path d="M4 10v4h3l5 4V6L7 10z"/><path d="M16 10l4 4M20 10l-4 4"/>"#,
     Check => r#"<path d="M5 12l5 5 9-10"/>"#,
     Settings => r#"<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/>"#,
 }

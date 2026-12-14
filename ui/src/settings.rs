@@ -26,6 +26,10 @@ pub struct Settings {
     pub clear_on_exit: bool,
     pub theme: ThemeChoice,
     pub compact: bool,
+    /// The tabs of the last session come back at the start.
+    pub restore_tabs: bool,
+    /// Zoom per site, where it is not 100 %.
+    pub site_zoom: BTreeMap<String, f32>,
     /// Tabs in a column on the left, not along the top.
     pub side_tabs: bool,
     /// Its width; narrow ones show only the tabs' marks.
@@ -50,6 +54,8 @@ impl Default for Settings {
             clear_on_exit: false,
             theme: ThemeChoice::System,
             compact: false,
+            restore_tabs: false,
+            site_zoom: BTreeMap::new(),
             side_tabs: false,
             side_width: 240.0,
             unpinned: vec![],

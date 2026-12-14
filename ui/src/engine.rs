@@ -169,6 +169,9 @@ pub enum Command {
     /// Fills the saved login with this name into the login field that had the keyboard; `None`: a new
     /// password, made up, into the new-password fields.
     FillLogin(Option<String>),
+    /// Leaves the page's fullscreen (a video's, say).
+    ExitFullscreen,
+    Mute(bool),
     /// The button of the extension with this id was pressed.
     Extension(String),
     Input(Input),
@@ -250,6 +253,10 @@ pub enum Event {
     /// A login form sent something the password manager does not know; `update`: a new password for a
     /// saved name.
     LoginSent { origin: String, username: String, password: String, update: bool },
+    /// The site's icon, as PNG.
+    Icon(Vec<u8>),
+    /// The page went fullscreen (a video), or left it.
+    Fullscreen(bool),
     /// Which extensions there are (not from a view).
     Extensions(Vec<Extension>),
     /// The browser was started once more, with this address (not from a view).

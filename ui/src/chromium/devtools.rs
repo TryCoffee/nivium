@@ -48,6 +48,14 @@ pub fn prepare() -> std::io::Result<()> {
     Ok(())
 }
 
+/// Hangs up before Chromium shuts down: while a client is connected, it waits for that client to
+/// close it (`--remote-debugging-pipe` with `--no-startup-window` keeps it alive).
+pub fn hang_up() {
+    if let Some(line) = LINE.get() {
+        let _ = line.to.lock().unwrap().shutdown(std::net::Shutdown::Both);
+    }
+}
+
 /// Whether Chromium is to use the sockets.
 pub fn ready() -> bool {
     LINE.get().is_some()

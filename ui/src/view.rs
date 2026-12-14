@@ -6,7 +6,7 @@ use crate::engine::{Answer, Ask, DialogKind, EngineKind, Extension, MenuItem, Pe
 use crate::icons::Icon;
 use crate::settings::{self, Drm, SearchEngine, ThemeChoice};
 use crate::style::Look;
-use crate::{LoginMenu, Offer, SaveLogin, passwords, places};
+use crate::{LoginMenu, Offer, SaveLogin, TabAction, TabMenu, passwords, places};
 use crate::{ADDRESS, Browser, DIALOG, FIND, Message, NEW_TAB_SEARCH, Page, PageDialog, PageMenu, Popup, SettingChange, Tab, address, blocker};
 use iced::widget::{
     button, center, column, container, image, mouse_area, pick_list, popover, row, rule, scrollable, shader, space,
@@ -24,14 +24,20 @@ impl Browser {
     pub fn view(&self) -> Element<'_, Message> {
         let look = self.look();
         let page = container(self.page(look)).width(Fill).height(Fill).style(look.page());
-        let body: Element<'_, Message> = if self.settings.side_tabs {
+        let body: Element<'_, Message> = if self.fullscreen {
+            page.boxed()
+        } else if self.settings.side_tabs {
             let top = container(column![self.toolbar(look), self.progress(look)]).style(look.chrome());
             column![top, row![self.side_tabs(look), page]].boxed()
         } else {
             let chrome = container(column![self.tab_strip(look), self.toolbar(look), self.progress(look)]).style(look.chrome());
             column![chrome, page].boxed()
         };
-        if self.maximized {
+        let body = match &self.tab_menu {
+            Some(menu) => stack![body, self.tab_menu(look, menu)].boxed(),
+            None => body,
+        };
+        if self.maximized || self.fullscreen {
             body
         } else {
             stack![body, resize_edges()].boxed()
@@ -67,6 +73,29 @@ impl Browser {
         .boxed()
     }
 
+    /// A tab's own menu, where it was right-clicked.
+    fn tab_menu<'a>(&'a self, look: Look, menu: &'a TabMenu) -> Element<'a, Message> {
+        let Some(tab) = self.tabs.iter().find(|t| t.id == menu.id) else { return space().boxed() };
+        let item = |label: &'static str, action: TabAction| {
+            button(text(label).size(13)).padding(Padding { top: 6.0, right: 10.0, bottom: 6.0, left: 10.0 }).width(Fill).style(look.row(false)).on_press(Message::TabAction(menu.id, action))
+        };
+        let list = column![
+            item("Reload", TabAction::Reload),
+            item("Duplicate", TabAction::Duplicate),
+            item(if tab.pinned { "Unpin" } else { "Pin" }, TabAction::Pin),
+            item(if tab.muted { "Unmute site" } else { "Mute site" }, TabAction::Mute),
+            rule::horizontal(1),
+            item("Close other tabs", TabAction::CloseOthers),
+            item("Close tabs to the right", TabAction::CloseRight),
+            item("Close", TabAction::Close),
+        ]
+        .spacing(1);
+        let width = 220.0;
+        let left = menu.at.x.min(self.size.width - width - 4.0).max(0.0);
+        let outside = mouse_area(space().width(Fill).height(Fill)).on_press(Message::ClosePopup).on_right_press(Message::ClosePopup);
+        stack![outside, container(container(list).padding(4).width(width).style(look.popup())).padding(Padding { top: menu.at.y + 4.0, right: 0.0, bottom: 0.0, left })].boxed()
+    }
+
     /// The tabs in a column on the left, with an edge that changes its width.
     fn side_tabs(&self, look: Look) -> Element<'_, Message> {
         let narrow = self.settings.side_width <= settings::NARROW;
@@ -95,8 +124,7 @@ impl Browser {
             let close = button(icon(Icon::Close, look.muted, 12.0)).padding(3).style(look.plain()).on_press(Message::CloseTab(tab.id));
             row![marker, container(label).width(Fill), close].spacing(8).align_y(Alignment::Center).boxed()
         };
-        let b = button(content).padding(Padding { top: 6.0, right: 6.0, bottom: 6.0, left: 10.0 }).width(Fill).height(34).style(look.tab(active)).on_press(Message::SelectTab(tab.id));
-        mouse_area(b).on_middle_press(Message::CloseTab(tab.id)).boxed()
+        tab_area(look, tab, active, content, Fill, Length::Fixed(34.0))
     }
 
     fn tab_button<'a>(&'a self, look: Look, tab: &'a Tab, active: bool, width: f32) -> Element<'a, Message> {
@@ -107,20 +135,29 @@ impl Browser {
             .on_press(Message::CloseTab(tab.id));
         let label = text(tab.label()).size(13).wrapping(text::Wrapping::None).ellipsis(text::Ellipsis::End);
         let content = row![marker, container(label).width(Fill), close].spacing(8).align_y(Alignment::Center);
-        let tab_button = button(content)
-            .padding(Padding { top: 6.0, right: 6.0, bottom: 6.0, left: 10.0 })
-            .width(width)
-            .style(look.tab(active))
-            .on_press(Message::SelectTab(tab.id));
-        mouse_area(tab_button).on_middle_press(Message::CloseTab(tab.id)).boxed()
+        self.tab_width.set(width);
+        // Pinned tabs: their mark only.
+        let (content, width): (Element<'a, Message>, f32) = if tab.pinned { (container(self.tab_marker(look, tab)).center_x(Fill).boxed(), 40.0) } else { (content.boxed(), width) };
+        tab_area(look, tab, active, content, Length::Fixed(width), Length::Shrink)
     }
 
     /// What a tab shows before its title: private, recording, or its engine's colour.
     fn tab_marker<'a>(&'a self, look: Look, tab: &'a Tab) -> Element<'a, Message> {
+        let marker = self.tab_mark(look, tab);
+        if tab.muted {
+            row![marker, icon(Icon::Muted, look.muted, 12.0)].spacing(3).align_y(Alignment::Center).boxed()
+        } else {
+            marker
+        }
+    }
+
+    fn tab_mark<'a>(&'a self, look: Look, tab: &'a Tab) -> Element<'a, Message> {
         if tab.recording {
             icon(Icon::Record, look.danger, 14.0)
         } else if tab.private {
             icon(Icon::Mask, look.private, 14.0)
+        } else if let (Some(icon), None) = (&tab.icon, tab.progress) {
+            image(icon.clone()).width(16).height(16).boxed()
         } else if tab.page == Page::Web {
             // The engine's colour, dimmed while loading.
             let c = look.engine(tab.engine);
@@ -422,6 +459,7 @@ impl Browser {
                     cursor: tab.cursor,
                     on_input: |_, input| Message::Page(input),
                     on_place: Message::PagePlace,
+                    on_zoom: |up| Message::ZoomBy(if up { 0.1 } else { -0.1 }),
                 })
                 .width(Fill)
                 .height(Fill);
@@ -853,6 +891,8 @@ impl Browser {
                 rule::horizontal(1),
                 item("Downloads", "Ctrl+J", Message::Toggle(Popup::Downloads)),
                 item("Find in page", "Ctrl+F", Message::FindOpen),
+                item("Full screen", "F11", Message::ToggleFullscreen),
+                item("Page source", "Ctrl+U", Message::ViewSource),
                 zoom_row,
                 item("History", "Ctrl+H", Message::OpenPage(Page::History)),
                 item("Bookmarks", "Ctrl+Shift+O", Message::OpenPage(Page::Bookmarks)),
@@ -979,6 +1019,8 @@ impl Browser {
                     .on_select(|t| Message::Set(SettingChange::Theme(t)))
                     .text_size(13)
                     .boxed()),
+            line("Bring tabs back", "The tabs open when the browser closed come back when it starts. Never private tabs, and not with \"Clear data on exit\".",
+                toggler(s.restore_tabs).on_toggle(|on| Message::Set(SettingChange::RestoreTabs(on))).boxed()),
             line("Search suggestions", "Your search engine suggests searches while you type. It then hears everything typed in the address bar.",
                 toggler(s.search_suggestions).on_toggle(|on| Message::Set(SettingChange::SearchSuggestions(on))).boxed()),
             line("Tabs on the side", "A column on the left. Drag its edge to make it wider, or narrow down to icons.",
@@ -988,8 +1030,12 @@ impl Browser {
         ]
         .spacing(14);
 
+        let note = self.default_note.clone().unwrap_or_else(|| "Opens web links from other programs.".into());
+        let default = line_owned(look, "Default browser", note,
+            button(text("Make default").size(13)).padding(Padding::from([6, 12])).style(look.row(false)).on_press(Message::MakeDefault).boxed());
         let content = column![
             text("Settings").size(24),
+            section("General", default),
             section("Engines", engines.boxed()),
             section("Search", search),
             section("Privacy", privacy.boxed()),
@@ -1045,6 +1091,29 @@ fn days_ago(when: u64) -> String {
         n if n < 60 => format!("{} weeks ago", n / 7),
         n => format!("{} months ago", n / 30),
     }
+}
+
+/// A tab: selects on a press (and may be dragged from there), closes on a middle click, has a menu.
+fn tab_area<'a>(look: Look, tab: &Tab, active: bool, content: Element<'a, Message>, width: Length, height: Length) -> Element<'a, Message> {
+    let style = look.tab(active);
+    let body = container(content)
+        .padding(Padding { top: 6.0, right: 6.0, bottom: 6.0, left: 10.0 })
+        .width(width)
+        .height(height)
+        .style(move |theme| {
+            let b = style(theme, button::Status::Active);
+            container::Style { background: b.background, text_color: Some(b.text_color), border: b.border, ..Default::default() }
+        });
+    mouse_area(body)
+        .on_press(Message::TabPress(tab.id))
+        .on_middle_press(Message::CloseTab(tab.id))
+        .on_right_press(Message::TabMenu(tab.id))
+        .boxed()
+}
+
+/// A settings line whose words are made at run time.
+fn line_owned<'a>(look: Look, label: &'static str, hint: String, control: Element<'a, Message>) -> Element<'a, Message> {
+    row![column![text(label).size(14), text(hint).size(12).color(look.muted)].spacing(2).width(Fill), control].spacing(16).align_y(Alignment::Center).boxed()
 }
 
 fn icon_button<'a>(look: Look, which: Icon, size: f32) -> button::Button<'a, Message> {

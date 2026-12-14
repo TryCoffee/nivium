@@ -26,6 +26,10 @@ static PAGE: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 
 /// The side tab bar is being dragged wider or narrower: pointer movement goes to the UI.
 pub static RESIZING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// A tab is being dragged to another place.
+pub static DRAGGING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Ctrl is held: the wheel zooms.
+pub static CTRL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// From the UI, after everything that happens: which page may be reached directly.
 pub fn aim(pointer: Option<ViewId>, focus: Option<ViewId>) {
@@ -41,6 +45,12 @@ pub fn page_corner(x: f32, y: f32) {
 pub fn pointer_at(x: f32, y: f32) {
     POINTER[0].store(x.to_bits(), Ordering::Relaxed);
     POINTER[1].store(y.to_bits(), Ordering::Relaxed);
+}
+
+/// The pointer's last place in the window.
+pub fn pointer_place() -> iced::Point {
+    let get = |a: &AtomicU32| f32::from_bits(a.load(Ordering::Relaxed));
+    iced::Point::new(get(&POINTER[0]), get(&POINTER[1]))
 }
 
 /// Whether the pointer is over the browser's own controls.
