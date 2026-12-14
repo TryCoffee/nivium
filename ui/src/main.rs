@@ -10,6 +10,7 @@ mod downloads;
 mod engine;
 mod icons;
 mod keys;
+mod passwords;
 mod pick;
 mod profile;
 mod remote;
@@ -76,6 +77,7 @@ pub struct TabId(u64);
 pub enum Page {
     NewTab,
     Settings,
+    Passwords,
     Web,
 }
 
@@ -97,7 +99,26 @@ pub struct PageDialog {
     pub text: String,
 }
 
+/// The saved logins offered under a login field.
+pub struct LoginMenu {
+    pub origin: String,
+    pub at: [i32; 4],
+    pub names: Vec<String>,
+    /// It wants a new password: one can be made up.
+    pub fresh: bool,
+}
+
+/// A login form sent something new: keep it?
+pub struct SaveLogin {
+    pub origin: String,
+    pub username: String,
+    pub password: String,
+    pub update: bool,
+}
+
 pub struct Tab {
+    pub login_menu: Option<LoginMenu>,
+    pub save_login: Option<SaveLogin>,
     /// The engine the user picked for this tab.
     pub picked: Option<EngineKind>,
     pub menu: Option<PageMenu>,
@@ -139,6 +160,7 @@ impl Tab {
         match self.page {
             Page::NewTab => "New tab",
             Page::Settings => "Settings",
+            Page::Passwords => "Passwords",
             Page::Web if !self.title.is_empty() => &self.title,
             Page::Web => &self.url,
         }
@@ -175,6 +197,9 @@ pub struct Browser {
     /// Newest first; gone when the browser closes.
     pub downloads: Vec<downloads::Download>,
     pub extensions: Vec<engine::Extension>,
+    /// The passwords page: its search, and the login whose password shows.
+    pub passwords_query: String,
+    pub password_shown: Option<(String, String)>,
     /// Downloads ended since the list was last open.
     pub downloads_news: bool,
     /// Closing was asked for while downloads run; asking again closes.
@@ -271,6 +296,15 @@ pub enum Message {
     FindClose,
 
     PressExtension(String),
+    /// A saved login picked under a login field; `None`: a new password.
+    PickLogin(Option<String>),
+    /// Keep the login a form sent (`Some(true)`), not now (`Some(false)`), never for this site (`None`).
+    SaveLogin(Option<bool>),
+    OpenPasswords,
+    PasswordsQuery(String),
+    ShowPassword(String, String),
+    CopyPassword(String, String),
+    ForgetPassword(String, String),
     PinExtension(String, bool),
     /// A page of Chromium's own, or any other in a new tab.
     OpenNew(&'static str),
@@ -340,6 +374,8 @@ impl Browser {
             downloads: vec![],
             extensions: vec![],
             downloads_news: false,
+            passwords_query: String::new(),
+            password_shown: None,
             quit_asked: false,
             engines: Engines::start(tx),
             tabs: vec![],
@@ -362,6 +398,7 @@ impl Browser {
             next_tab: 1,
         };
         browser.configure_engines();
+        passwords::open(|| {});
         let url = std::env::args().nth(1).map(|a| address::resolve(&a, browser.settings.search));
         let focus = browser.new_tab(false, url);
         let window = window::latest().and_then(|id| Task::done(Message::Window(id)));
@@ -439,6 +476,8 @@ impl Browser {
         let id = TabId(self.next_tab);
         self.next_tab += 1;
         Tab {
+            login_menu: None,
+            save_login: None,
             picked: None,
             menu: None,
             dialog: None,
@@ -518,6 +557,9 @@ impl Browser {
     fn navigate(&mut self, url: String) -> Task<Message> {
         if url == "browser://settings" {
             return self.handle(Message::OpenSettings);
+        }
+        if url == "browser://passwords" {
+            return self.handle(Message::OpenPasswords);
         }
         let site = address::site(&url);
         // A rule for the site, else what was picked for this tab, else the default.
@@ -664,7 +706,7 @@ impl Browser {
         let ours = drawn || self.popup.is_some() || self.editing.is_some() || self.address_pending.is_some();
         direct::aim(ready.filter(|_| !drawn), ready.filter(|_| self.page_focused && !ours));
         // The page lies on top of our window only while it is there and nothing of ours is over it.
-        let covered = page.is_none_or(|_| tab.painted.is_none()) || drawn || self.popup.is_some() || self.find.is_some() || !tab.asks.is_empty();
+        let covered = page.is_none_or(|_| tab.painted.is_none()) || drawn || tab.login_menu.is_some() || tab.save_login.is_some() || self.popup.is_some() || self.find.is_some() || !tab.asks.is_empty();
         let front = tab.asks.first().map(|a| a.id).filter(|_| tab.page == Page::Web);
         if self.asking.map(|a| a.0) != front {
             self.asking = front.map(|id| (id, std::time::Instant::now()));
@@ -697,7 +739,15 @@ impl Browser {
             Message::Engine(view, event) => {
                 let Some(tab) = self.tabs.iter_mut().find(|t| t.view == Some(view)) else { return Task::none() };
                 match event {
+                    EngineEvent::LoginField { origin, at, names, fresh } => {
+                        tab.login_menu = (!names.is_empty() || fresh).then_some(LoginMenu { origin, at, names, fresh });
+                    }
+                    EngineEvent::LoginFieldGone => tab.login_menu = None,
+                    EngineEvent::LoginSent { origin, username, password, update } => {
+                        tab.save_login = Some(SaveLogin { origin, username, password, update });
+                    }
                     EngineEvent::Url(url) => {
+                        tab.login_menu = None;
                         tab.shown = address::display(&url);
                         tab.url = url;
                     }
@@ -883,6 +933,7 @@ impl Browser {
             Message::Page(input) => {
                 if let engine::Input::MouseButton { pressed: true, button, .. } = input {
                     self.popup = None;
+                    self.tab_mut().login_menu = None;
                     self.editing = None;
                     self.address_pending = None;
                     let entered = !std::mem::replace(&mut self.page_focused, true);
@@ -1070,6 +1121,42 @@ impl Browser {
                 self.send_active(Command::StopFind);
             }
 
+            Message::PickLogin(name) => {
+                self.tab_mut().login_menu = None;
+                self.send_active(Command::FillLogin(name));
+            }
+            Message::SaveLogin(answer) => {
+                if let Some(s) = self.tab_mut().save_login.take() {
+                    match answer {
+                        Some(true) => passwords::keep(s.origin, s.username, s.password),
+                        Some(false) => {}
+                        None => passwords::never(s.origin),
+                    }
+                }
+            }
+            Message::OpenPasswords => {
+                self.popup = None;
+                self.passwords_query.clear();
+                self.password_shown = None;
+                if let Some(i) = self.tabs.iter().position(|t| t.page == Page::Passwords) {
+                    self.select(i);
+                } else {
+                    let task = self.new_tab(false, None);
+                    self.tab_mut().page = Page::Passwords;
+                    return task.discard();
+                }
+            }
+            Message::PasswordsQuery(q) => self.passwords_query = q,
+            Message::ShowPassword(origin, name) => {
+                let pair = (origin, name);
+                self.password_shown = if self.password_shown.as_ref() == Some(&pair) { None } else { Some(pair) };
+            }
+            Message::CopyPassword(origin, name) => {
+                if let Some(l) = passwords::all().into_iter().find(|l| l.origin == origin && l.username == name) {
+                    return iced::clipboard::write(l.password).discard();
+                }
+            }
+            Message::ForgetPassword(origin, name) => passwords::forget(&origin, &name),
             Message::PressExtension(id) => {
                 self.popup = None;
                 self.send_active(Command::Extension(id));

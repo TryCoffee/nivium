@@ -79,6 +79,14 @@ per site. Chromium (CEF) and Servo show real pages; Ladybird is not connected ye
   `chromium-browser` is a tab an extension opens and becomes a tab of ours (`on_before_browse`). Our tab
   windows are also nameless: they are matched in the order asked for, at their first commit.
   Downloads of `.crx` files are left to Chromium's installer.
+- `ui/src/passwords.rs`: the password manager, Chromium pages only. One file,
+  `$XDG_DATA_HOME/browser/passwords`, XChaCha20-Poly1305; the key is in the desktop's keyring (Secret
+  Service, `oo7`), made with the first saved password. No keyring, no saving: the passwords page says
+  why. `chromium/logins.js` runs in each main frame: it reports where a login field with the keyboard
+  is, and what a login form sends; it fills only what the user picked in our list (`Tab::login_menu`).
+  Chrome's own password manager, form history, address and card autofill are off (`privacy.rs`), and so
+  is its session restore (`prepare` deletes `Default/Sessions`). Tests: `withkeyring.sh`-style private
+  bus with its own gnome-keyring, never the real keyring.
 - `ui/src/downloads.rs`, `ui/src/chromium/download.rs`: downloads into the user's download folder without
   asking, as `name.part` until complete, never over an existing file. CEF stops reporting a download when
   its page closes, so a closed tab's page stays, emptied, until its downloads end.

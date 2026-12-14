@@ -12,6 +12,7 @@ mod devtools;
 mod download;
 mod extensions;
 mod hide;
+mod logins;
 pub mod privacy;
 
 use crate::engine::{Command, EngineKind, Event, Input, MouseButton, ViewId};
@@ -81,6 +82,8 @@ struct View {
     closing: bool,
     /// The https address we sent the tab to, until it answers.
     hoping: Option<String>,
+    /// The frame whose login field had the keyboard last.
+    login_frame: Option<Frame>,
     /// The page in the tab, or the one just arriving there.
     page: String,
 }
@@ -253,7 +256,10 @@ pub fn start(clear: bool) -> Result<Started, String> {
         // Of helpers that did not end properly.
         let _ = std::fs::remove_dir_all(root.with_file_name("uploads"));
     }
-    privacy::prepare(&root);
+    // Not under a browser that is running: this one only hands it an address.
+    if lock.is_some() {
+        privacy::prepare(&root);
+    }
     let events: Events = Arc::new(Mutex::new(None));
     if let Err(e) = devtools::prepare() {
         eprintln!("extension buttons will not work: {e}");
@@ -604,6 +610,11 @@ wrap_client! {
             Some(PageFind::new(self.view, self.shared.clone()))
         }
         fn on_process_message_received(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, _source: ProcessId, message: Option<&mut ProcessMessage>) -> ::std::os::raw::c_int {
+            if let (Some(b), Some(f), Some(m)) = (browser.as_deref(), frame.as_deref(), message.as_deref())
+                && logins::answer(&self.shared, self.view, b, f, m)
+            {
+                return 1;
+            }
             hide::answer(browser, frame, message) as _
         }
     }
@@ -1075,6 +1086,18 @@ impl Chromium {
             Command::Stay => {
                 let shared = self.shared.clone();
                 on_ui(move || shared.still_here(view, Some(browser)));
+            }
+            Command::FillLogin(name) => {
+                let origin = browser.main_frame().and_then(|f| crate::passwords::origin(&CefString::from(&f.url()).to_string()));
+                let (Some(frame), Some(origin)) = (v.login_frame.clone(), origin) else { return };
+                match name {
+                    Some(name) => {
+                        let Some(login) = crate::passwords::for_origin(&origin).into_iter().find(|l| l.username == name) else { return };
+                        crate::passwords::used(&origin, &name);
+                        logins::send_fill(frame, Some(login.username), login.password);
+                    }
+                    None => logins::send_fill(frame, None, crate::passwords::generate()),
+                }
             }
             Command::Extension(id) => {
                 comp(ToCompositor::Corner(view));

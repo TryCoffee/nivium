@@ -6,6 +6,7 @@ use crate::engine::{Answer, Ask, DialogKind, EngineKind, Extension, MenuItem, Pe
 use crate::icons::Icon;
 use crate::settings::{Drm, SearchEngine, ThemeChoice};
 use crate::style::Look;
+use crate::{LoginMenu, SaveLogin, passwords};
 use crate::{ADDRESS, Browser, DIALOG, FIND, Message, NEW_TAB_SEARCH, Page, PageDialog, PageMenu, Popup, SettingChange, Tab, address, blocker};
 use iced::widget::{
     button, center, column, container, image, mouse_area, pick_list, popover, row, rule, scrollable, shader, space,
@@ -74,7 +75,7 @@ impl Browser {
                 })
                 .boxed()
         } else {
-            icon(if tab.page == Page::Settings { Icon::Settings } else { Icon::Search }, look.muted, 14.0)
+            icon(match tab.page { Page::Settings => Icon::Settings, Page::Passwords => Icon::Key, _ => Icon::Search }, look.muted, 14.0)
         };
         let close = button(icon(Icon::Close, look.muted, 12.0))
             .padding(3)
@@ -207,6 +208,7 @@ impl Browser {
             (Some(text), _) => text,
             (None, Page::Web) => &tab.shown,
             (None, Page::Settings) => "browser://settings",
+            (None, Page::Passwords) => "browser://passwords",
             (None, Page::NewTab) => "",
         };
         let input = text_input(self.settings.search.placeholder(), value)
@@ -291,6 +293,7 @@ impl Browser {
         match tab.page {
             Page::NewTab => self.new_tab_page(look),
             Page::Settings => self.settings_page(look),
+            Page::Passwords => self.passwords_page(look),
             Page::Web => {
                 let Some(view) = tab.view else { return space().boxed() };
                 if let Some(why) = &tab.crashed {
@@ -313,8 +316,13 @@ impl Browser {
                 if self.find.is_some() {
                     layers = layers.push(container(self.find_bar(look)).align_right(Fill).padding(12).boxed());
                 }
-                if let Some(ask) = tab.asks.first() {
+                if let Some(save) = &tab.save_login {
+                    layers = layers.push(container(self.save_login_box(look, save)).align_left(Fill).padding(12).boxed());
+                } else if let Some(ask) = tab.asks.first() {
                     layers = layers.push(container(self.ask_box(look, ask)).align_left(Fill).padding(12).boxed());
+                }
+                if let Some(menu) = &tab.login_menu {
+                    layers = layers.push(self.login_menu(look, menu));
                 }
                 if let Some(menu) = &tab.menu {
                     layers = layers.push(self.page_menu(look, menu));
@@ -368,6 +376,81 @@ impl Browser {
             .on_press(Message::MenuPick(menu.id, None))
             .on_right_press(Message::MenuPick(menu.id, None));
         stack![outside, container(list).padding(Padding { top: top.max(0.0), right: 0.0, bottom: 0.0, left })].boxed()
+    }
+
+    /// The saved logins under a login field.
+    fn login_menu<'a>(&self, look: Look, menu: &'a LoginMenu) -> Element<'a, Message> {
+        let mut list = column![].spacing(2);
+        for name in &menu.names {
+            let shown = if name.is_empty() { "(no name)" } else { name.as_str() };
+            let row = row![icon(Icon::Key, look.muted, 14.0), column![text(shown).size(13), text("••••••••").size(11).color(look.muted)].spacing(1)].spacing(10).align_y(Alignment::Center);
+            list = list.push(button(row).padding(Padding { top: 6.0, right: 10.0, bottom: 6.0, left: 8.0 }).width(Fill).style(look.row(false)).on_press(Message::PickLogin(Some(name.clone()))).boxed());
+        }
+        if menu.fresh {
+            let row = row![icon(Icon::Key, look.accent, 14.0), column![text("Use a strong password").size(13), text("Made up here, saved when you send the form").size(11).color(look.muted)].spacing(1)].spacing(10).align_y(Alignment::Center);
+            list = list.push(button(row).padding(Padding { top: 6.0, right: 10.0, bottom: 6.0, left: 8.0 }).width(Fill).style(look.row(false)).on_press(Message::PickLogin(None)).boxed());
+        }
+        let [x, y, w, h] = menu.at.map(|v| v as f32 / self.scale);
+        let width = w.clamp(240.0, 360.0).min(self.page_size.0);
+        let left = x.min(self.page_size.0 - width).max(0.0);
+        let rows = menu.names.len() + menu.fresh as usize;
+        let height = rows as f32 * 44.0 + 12.0;
+        let top = if y + h + height <= self.page_size.1 { y + h + 2.0 } else { (y - height - 2.0).max(0.0) };
+        let list = container(list).padding(4).width(width).style(look.popup());
+        container(list).padding(Padding { top, right: 0.0, bottom: 0.0, left }).boxed()
+    }
+
+    fn save_login_box<'a>(&self, look: Look, save: &'a SaveLogin) -> Element<'a, Message> {
+        let site = address::site(&save.origin).unwrap_or_else(|| save.origin.clone());
+        let title = if save.update { format!("Update the password for {site}?") } else { format!("Save the password for {site}?") };
+        let name = if save.username.is_empty() { "(no name)".to_owned() } else { save.username.clone() };
+        let choice = |label: &'static str, answer: Option<bool>| button(text(label).size(13)).padding(Padding { top: 6.0, right: 14.0, bottom: 6.0, left: 14.0 }).on_press(Message::SaveLogin(answer));
+        let body = column![
+            row![container(text(title).size(14)).width(Fill), icon_button(look, Icon::Close, 14.0).on_press(Message::SaveLogin(Some(false)))].align_y(Alignment::Center),
+            row![icon(Icon::Key, look.muted, 14.0), text(name).size(13)].spacing(8).align_y(Alignment::Center),
+            text("Kept on this computer only, locked with your desktop's keyring.").size(11).color(look.muted),
+            row![choice("Never for this site", None).style(look.row(false)), space().width(Fill), choice("Not now", Some(false)).style(look.row(false)), choice(if save.update { "Update" } else { "Save" }, Some(true)).style(look.primary())].spacing(8),
+        ]
+        .spacing(10);
+        popup_box(look, body, 380.0)
+    }
+
+    fn passwords_page(&self, look: Look) -> Element<'_, Message> {
+        let query = self.passwords_query.to_lowercase();
+        let all: Vec<_> = passwords::all().into_iter().filter(|l| query.is_empty() || l.origin.to_lowercase().contains(&query) || l.username.to_lowercase().contains(&query)).collect();
+        let status: Element<'_, Message> = match passwords::status() {
+            Ok(()) => text("Kept on this computer only, encrypted. The key is in your desktop's keyring.").size(12).color(look.muted).boxed(),
+            Err(why) => text(format!("Passwords cannot be saved: {why}.")).size(12).color(look.danger).boxed(),
+        };
+        let search = text_input("Search passwords", &self.passwords_query).on_input(Message::PasswordsQuery).size(14).padding(10).style(look.input());
+        let mut list = column![].spacing(2);
+        for l in &all {
+            let shown = self.password_shown.as_ref().is_some_and(|(o, n)| *o == l.origin && *n == l.username);
+            let secret = if shown { text(l.password.clone()).size(13).font(iced::Font::MONOSPACE) } else { text("••••••••••").size(13).color(look.muted) };
+            let small = |label: &'static str, m: Message| button(text(label).size(12)).padding(Padding::from([4, 8])).style(look.row(false)).on_press(m);
+            let site = address::site(&l.origin).unwrap_or_else(|| l.origin.clone());
+            list = list.push(
+                container(
+                    row![
+                        column![text(site).size(14), text(if l.username.is_empty() { "(no name)".to_owned() } else { l.username.clone() }).size(12).color(look.muted)].spacing(2).width(Length::FillPortion(3)),
+                        container(secret).width(Length::FillPortion(2)),
+                        small(if shown { "Hide" } else { "Show" }, Message::ShowPassword(l.origin.clone(), l.username.clone())),
+                        small("Copy", Message::CopyPassword(l.origin.clone(), l.username.clone())),
+                        small("Delete", Message::ForgetPassword(l.origin.clone(), l.username.clone())),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .padding(Padding::from([8, 12]))
+                .boxed(),
+            );
+        }
+        if all.is_empty() {
+            let none = if self.passwords_query.is_empty() { "No saved passwords yet. When you log in somewhere, the browser offers to save it." } else { "Nothing found." };
+            list = list.push(text(none).size(13).color(look.muted).boxed());
+        }
+        let content = column![text("Passwords").size(24), status, search, container(list).padding(8).width(Fill).style(look.card())].spacing(16).width(Fill.max(820));
+        scrollable(container(content).center_x(Fill).padding(32)).boxed()
     }
 
     /// alert() and its like: clearly the page's words, not ours.
@@ -643,6 +726,7 @@ impl Browser {
                 item("Downloads", "Ctrl+J", Message::Toggle(Popup::Downloads)),
                 item("Find in page", "Ctrl+F", Message::FindOpen),
                 zoom_row,
+                item("Passwords", "", Message::OpenPasswords),
                 item("Extensions", "", Message::OpenNew(EXTENSIONS)),
                 rule::horizontal(1),
                 item("Settings", "Ctrl+,", Message::OpenSettings),

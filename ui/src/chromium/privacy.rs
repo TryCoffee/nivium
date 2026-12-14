@@ -37,6 +37,15 @@ pub fn apply(context: &RequestContext) {
     for (name, value) in [
         ("profile.cookie_controls_mode", serde_json::json!(if wanted.block_cookies { 1 } else { 0 })),
         ("profile.content_settings.exceptions.cookies", serde_json::Value::Object(exceptions)),
+        // Our own password manager does this (`crate::passwords`).
+        ("credentials_enable_service", serde_json::json!(false)),
+        // 5: a new tab page, not the last session (see `prepare`).
+        ("session.restore_on_startup", serde_json::json!(5)),
+        ("credentials_enable_autosignin", serde_json::json!(false)),
+        // Chrome would keep what is typed into forms, addresses and cards, to offer them again.
+        ("autofill.enabled", serde_json::json!(false)),
+        ("autofill.profile_enabled", serde_json::json!(false)),
+        ("autofill.credit_card_enabled", serde_json::json!(false)),
     ] {
         let mut value = parse_json(Some(&value.to_string().as_str().into()), JsonParserOptions::default());
         // Not the default, which is no string at all: CEF then refuses without a word.
@@ -68,6 +77,9 @@ fn looks_unencrypted(error: Errorcode) -> bool {
 /// Before Chromium starts: a new profile without a spelling dictionary gets no spelling check, or
 /// Chromium would fetch one from Google before anything could tell it not to.
 pub fn prepare(root: &std::path::Path) {
+    // Chromium's own record of the last session's tabs: it would bring them back by itself. Ours
+    // decides that (and "clear data on exit" means nothing may come back).
+    let _ = std::fs::remove_dir_all(root.join("Default/Sessions"));
     let settings = root.join("Default/Preferences");
     let dictionaries = std::fs::read_dir(root.join("Dictionaries")).into_iter().flatten().flatten();
     let spelling = dictionaries.into_iter().any(|f| f.path().extension().is_some_and(|e| e == "bdic"));

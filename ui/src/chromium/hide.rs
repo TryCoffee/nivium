@@ -28,6 +28,7 @@ wrap_render_process_handler! {
             if !string(&frame.url()).starts_with("http") {
                 return;
             }
+            super::logins::install(frame, context);
             if let Some(take_css) = install(context) {
                 PAGES.with_borrow_mut(|p| p.insert(string(&frame.identifier()), (context.clone(), take_css)));
                 // The rules for the site itself, before anything is there.
@@ -37,6 +38,7 @@ wrap_render_process_handler! {
 
         fn on_context_released(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, context: Option<&mut V8Context>) {
             let (Some(frame), Some(context)) = (frame, context) else { return };
+            super::logins::released(frame, context);
             let id = string(&frame.identifier());
             // The frame's next page may be there already.
             let gone = PAGES.with_borrow_mut(|p| {
@@ -48,6 +50,9 @@ wrap_render_process_handler! {
 
         fn on_process_message_received(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, _source: ProcessId, message: Option<&mut ProcessMessage>) -> ::std::os::raw::c_int {
             let (Some(frame), Some(message)) = (frame, message) else { return 0 };
+            if super::logins::fill(frame, message) {
+                return 1;
+            }
             if string(&message.name()) != CSS {
                 return 0;
             }

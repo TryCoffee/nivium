@@ -166,6 +166,9 @@ pub enum Command {
     /// Size in physical pixels.
     Resize { width: u32, height: u32 },
     Zoom(f32),
+    /// Fills the saved login with this name into the login field that had the keyboard; `None`: a new
+    /// password, made up, into the new-password fields.
+    FillLogin(Option<String>),
     /// The button of the extension with this id was pressed.
     Extension(String),
     Input(Input),
@@ -240,6 +243,13 @@ pub enum Event {
     Ask(Ask),
     /// That question is settled or has become pointless.
     AskOver(u64),
+    /// A login field has the keyboard, at this box on the page (pixels). `names`: logins saved for
+    /// its site. `fresh`: it wants a new password.
+    LoginField { origin: String, at: [i32; 4], names: Vec<String>, fresh: bool },
+    LoginFieldGone,
+    /// A login form sent something the password manager does not know; `update`: a new password for a
+    /// saved name.
+    LoginSent { origin: String, username: String, password: String, update: bool },
     /// Which extensions there are (not from a view).
     Extensions(Vec<Extension>),
     /// The browser was started once more, with this address (not from a view).
