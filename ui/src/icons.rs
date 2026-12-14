@@ -1,0 +1,61 @@
+//! Line icons, drawn for this project (24x24, 2 px strokes). Tinted by the theme when drawn.
+
+use iced::widget::svg;
+
+macro_rules! icons {
+    ($($name:ident => $body:literal),* $(,)?) => {
+        #[derive(Debug, Clone, Copy)]
+        pub enum Icon { $($name),* }
+        impl Icon {
+            const ALL: &[Icon] = &[$(Icon::$name),*];
+            fn body(self) -> &'static str {
+                match self { $(Icon::$name => $body),* }
+            }
+        }
+    };
+}
+
+icons! {
+    Back => r#"<path d="M15 5l-7 7 7 7"/>"#,
+    Forward => r#"<path d="M9 5l7 7-7 7"/>"#,
+    Reload => r#"<path d="M19 12a7 7 0 1 1-2.05-4.95"/><path d="M19 4v4h-4"/>"#,
+    Close => r#"<path d="M6 6l12 12M18 6L6 18"/>"#,
+    Plus => r#"<path d="M12 5v14M5 12h14"/>"#,
+    Menu => r#"<circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/>"#,
+    Shield => r#"<path d="M12 3l7 3v6c0 4.2-3 7.6-7 9-4-1.4-7-4.8-7-9V6z"/>"#,
+    ShieldOff => r#"<path d="M12 3l7 3v6c0 4.2-3 7.6-7 9-4-1.4-7-4.8-7-9V6z"/><path d="M4 4l16 16"/>"#,
+    Lock => r#"<rect x="6" y="11" width="12" height="9" rx="2"/><path d="M9 11V8a3 3 0 0 1 6 0v3"/>"#,
+    Warning => r#"<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17v.5"/>"#,
+    Search => r#"<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>"#,
+    Download => r#"<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>"#,
+    Folder => r#"<path d="M4 18V7a1 1 0 0 1 1-1h4l2 2h8a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z"/>"#,
+    Record => r#"<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.5" fill="black"/>"#,
+    Minimize => r#"<path d="M6 12h12"/>"#,
+    Maximize => r#"<rect x="6" y="6" width="12" height="12" rx="1"/>"#,
+    Restore => r#"<rect x="6" y="9" width="9" height="9" rx="1"/><path d="M9 9V6h9v9h-3"/>"#,
+    Up => r#"<path d="M6 15l6-6 6 6"/>"#,
+    Down => r#"<path d="M6 9l6 6 6-6"/>"#,
+    Mask => r#"<path d="M3 9c3-2 6-2 9 0 3-2 6-2 9 0-1 5-4 7-6 7-1.5 0-2.3-1.5-3-3-.7 1.5-1.5 3-3 3-2 0-5-2-6-7z"/>"#,
+    Check => r#"<path d="M5 12l5 5 9-10"/>"#,
+    Settings => r#"<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/>"#,
+}
+
+impl Icon {
+    /// Parsed once per icon; the renderer caches by handle.
+    pub fn handle(self) -> svg::Handle {
+        static HANDLES: std::sync::OnceLock<Vec<svg::Handle>> = std::sync::OnceLock::new();
+        HANDLES.get_or_init(|| {
+            Icon::ALL
+                .iter()
+                .map(|icon| {
+                    let svg = format!(
+                        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{}</svg>"#,
+                        icon.body()
+                    );
+                    svg::Handle::from_memory(svg.into_bytes())
+                })
+                .collect()
+        })[self as usize]
+            .clone()
+    }
+}

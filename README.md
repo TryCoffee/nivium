@@ -1,0 +1,128 @@
+# Browser (working name)
+
+A minimal, private and fast browser where you choose the engine (Chromium, Servo, Ladybird), also
+per site. Chromium (CEF) and Servo show real pages; Ladybird is not connected yet. Vault note:
+`Resources/multi-engine-browser.md`.
+
+## Layout
+
+- `ui/src/main.rs`: state and actions (tabs, navigation, engine choice per site, settings, shortcuts).
+- `ui/src/view.rs`: everything on screen. No system window frame: the tab strip is the title bar.
+- `ui/src/engine.rs`: **the engine contract.** One view per tab; the UI sends `Command`s, engines
+  answer `Event`s on a channel from their own threads. `engine::mock` stands in for Servo, Ladybird.
+- `ui/src/chromium/`: CEF in this process, one Chromium window per tab, drawing into
+  `compositor.rs`, our own small Wayland compositor (Smithay). `desktop.rs` hands its finished
+  frames to the desktop as they are, as a layer (subsurface) on top of our window: no copy, no UI
+  redraw. While a menu of ours or the find bar is open, the page goes beneath the window and the UI
+  leaves a transparent hole for it. The desktop's display times go back to Chromium. Windows are matched to tabs in the
+  order they are asked for. Frames wait for Chromium's GPU work (explicit sync, linux-drm-syncobj):
+  without it pages came out black about half the time on NVIDIA.
+  Dropdowns and menus are Wayland popups: placed inside the page area, shown above it as their own
+  desktop layers. Clipboard text goes both ways; a paste or right click waits until the engine has it.
+- `testing/widgets.html`: dropdowns, text fields, cursors and an event log for testing those.
+- `ui/src/direct.rs`: sends page input straight to the engine when the UI has nothing to decide; a
+  message to the UI would redraw the whole window just when the page needs the GPU.
+- `ui/src/blocker.rs`: tracker blocking. Every http(s) request of a page is checked against EasyList and
+  EasyPrivacy, plus the companion lists for the system's languages, with Brave's `adblock` crate
+  (MPL-2.0). The lists are downloaded on first use into `$XDG_DATA_HOME/browser/filters` and renewed
+  as often as they ask; they are not shipped (GPL-3.0 / CC BY-SA 3.0).
+  On the first run requests wait for them, at most 5 s. Chromium asks through `Network` in
+  `chromium/mod.rs`: CEF takes that handler only from a request context, so each tab has its own handle
+  to the shared profile. The shield counts distinct hosts.
+- `ui/src/chromium/hide.rs`, `hide.js`: hides the boxes blocked ads leave. The script runs in each page
+  (renderer process) before the page's own, reports new class names and ids, and gets back only the CSS
+  that applies. It listens for the first change only, then looks at the whole page once it is idle: looking
+  at every change cost 11 % in Speedometer. CEF traps: a native function without a name is never called, and `eval` without a place
+  for the exception does nothing; neither says so. EasyList exempts `localhost` from hiding.
+- `engines/servo`: Servo 0.9 as a helper process, its own workspace (about 880 crates). Each view is a window
+  in our compositor, like Chromium's; everything else goes over `engines/protocol.rs` (JSON lines on
+  standard input and output). One process for normal tabs, one for private ones, started when needed;
+  `ui/src/remote.rs` runs them. A crash takes down only Servo's tabs.
+  - `confine.rs` locks it in with Landlock: system files, fonts, its own data, the compositor and sound;
+    not the user's files, nor D-Bus. Uploads are handed over as copies. So it opens no local files.
+  - Servo prints page text to standard output, so the helper keeps the protocol's pipe to itself.
+  - Chromium leaves its files open for child processes: start programs with `downloads::program`.
+  - Dropdowns, context menus and alert() are drawn by our UI. Servo 0.9 closes a dropdown when it gets the
+    focus; `view.rs` repeats the press.
+  - Missing: find in page, downloads, camera and other permissions, hiding ad boxes, blocking after a
+    redirect, folder uploads.
+- `ui/src/profile.rs`: who may use Chromium's data folder, and "clear data on exit". Clearing deletes all of
+  `$XDG_DATA_HOME/browser/chromium` but the spelling dictionaries, after CEF has shut down, and again
+  before the next start in case the browser was killed. It deletes files, it does not overwrite the disk.
+  `browser/lock` is held while a browser runs: a second launch hands its address to the first (through
+  Chromium's own singleton) and ends; one started while the first is closing waits for it.
+- `ui/src/pick.rs`: file pickers, always the desktop's own (xdg-desktop-portal, `ashpd`).
+- `ui/src/chromium/asks.rs`: what pages must ask for. Files go to `pick.rs`; camera, microphone,
+  notifications, clipboard and so on become a question under the address bar (`Event::Ask`). Answers are
+  kept in Chromium's profile as site settings, listed under the lock. Clicks in a question's first half
+  second do nothing. Location is refused without asking: Chromium only has a Google service for it, which
+  needs a key and gets the nearby Wi-Fi networks. Screen sharing needs GLib's main loop running in our
+  process (`run_glib`), else the page gets a live but empty stream.
+- `ui/src/chromium/privacy.rs`: cookies of other sites (Chromium's own setting; the shield's switch makes
+  exceptions per site) and https only. Chromium's own https mode ends on a blank page under CEF, so it is
+  switched off and every http request is turned into https in `on_before_resource_load`; where that
+  fails, our UI asks (`Event::NoHttps`). A bad certificate stays an error. Servo: its own switch, no
+  question, only an error page; its cookies of other sites are not blocked.
+- Nothing goes to Google on its own: `OFF` and `QUIET` in `ui/src/chromium/mod.rs`, and
+  `privacy::prepare` for the spelling dictionary of a new profile. After each update of CEF, check with a
+  fresh `XDG_DATA_HOME` and `--log-net-log=FILE`, for some minutes, with a form on the page. The price:
+  revoked certificates are updated only with CEF, a new profile has no spelling check, no Widevine.
+- `ui/src/downloads.rs`, `ui/src/chromium/download.rs`: downloads into the user's download folder without
+  asking, as `name.part` until complete, never over an existing file. CEF stops reporting a download when
+  its page closes, so a closed tab's page stays, emptied, until its downloads end.
+- `ui/src/keys.rs`: physical keys as evdev codes for the page.
+- `ui/src/content.rs`: the page area: pointer input, its place in the window, the hole.
+- `ui/src/style.rs`, `ui/src/icons.rs` (icons drawn for this project), `ui/src/settings.rs`
+  (`$XDG_CONFIG_HOME/browser/settings.toml`), `ui/src/address.rs` (what typed text becomes).
+
+## Build
+
+```
+./setup-cef.sh             # links Arch's `cef` 158.0.7 into ./cef (rerun after a cef update)
+cargo build --release
+cargo test --release
+./target/release/browser [address]
+./build.sh                 # all of it, with the Servo helper
+```
+
+## Testing without touching the desktop
+
+`~/projects/browser-latency` runs apps in a private headless sway; its probe follows scripts:
+
+```
+~/projects/browser-latency/bench/run.sh NAME script:FILE ./target/release/browser
+```
+
+Pickers, permissions and notifications: `testing/ask.html` with `testing/fakeportal.py DIR` running on the
+same private bus; `--use-fake-device-for-media-stream` gives a fake camera (it fakes screen sharing too).
+KDE's real dialogs work inside Pier's nested KWin: start `xdg-desktop-portal-kde`, then
+`xdg-desktop-portal`, by hand there with `XDG_CURRENT_DESKTOP=KDE`, and kill both before `quit`.
+
+Script commands: `move X Y`, `click`, `type TEXT`, `key CODE`, `ctrl CODE`, `ctrlshift CODE`,
+`alt CODE`, `wait MS`, `shot FILE` (raw RGB 2560x1440), `time NAME CODE|click X Y W H` (ms from
+input to changed pixels). Codes are evdev (28 Enter, 1 Esc, 20 T, 33 F, 38 L, 51 comma).
+
+## Measured (2026-12-14, headless 2560x1440 at 180 Hz)
+
+Input to changed pixels, median (95th percentile). UI alone: address bar 6.8 ms (7.1), menu 6.7
+(10.3), tab switch 6.8 (10.5); taken before the probe's timing fix (see `RESULTS.md` there).
+
+In a real page, after that fix, runs interleaved:
+
+| | click | key |
+|---|---|---|
+| Chromium itself | 8.7 (13.0) | 9.1 (12.0) |
+| CEF in its own window | 8.5 (11.9) | 9.5 (12.3) |
+| this browser | 10.4 (14.1) | 10.2 (13.6) |
+| this browser, Servo (measured later, same evening) | 14.4 (29.6) | 13.2 (18.6) |
+
+## Not there yet
+
+- Protected media does nothing on real pages (the UI says so).
+- Trackers: WebSockets (CEF does not show them to us), trackers behind a site's own subdomain (CNAME).
+  Ad boxes with scrambled class names stay (wp.pl). The tab's own address is never blocked.
+- Location, clicks on a page's notifications (they show as "Chromium"), resuming downloads after a restart, printing, page source (the last two are taken out of the
+  context menu). Copying anything but text to other apps; middle-click paste; drag and drop; cursors
+  that are a page's own picture (the arrow stands in).
+- Display scaling other than 1.
+- Linux/Wayland only. Data: `$XDG_DATA_HOME/browser/chromium`.

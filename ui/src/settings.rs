@@ -1,0 +1,152 @@
+//! Settings the user changes, saved as TOML in the config directory.
+
+use crate::engine::EngineKind;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub default_engine: EngineKind,
+    /// Site (host without "www.") -> engine. Wins over the default.
+    pub site_engines: BTreeMap<String, EngineKind>,
+    pub search: SearchEngine,
+    pub block_trackers: bool,
+    /// Sites where trackers and foreign cookies are let through.
+    pub trackers_allowed: Vec<String>,
+    /// Cookies of other sites embedded in a page.
+    pub block_foreign_cookies: bool,
+    pub https_only: bool,
+    pub drm: Drm,
+    /// Sites allowed to play DRM-protected media (only when `drm` is Ask).
+    pub drm_allowed: Vec<String>,
+    pub clear_on_exit: bool,
+    pub theme: ThemeChoice,
+    pub compact: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            default_engine: EngineKind::Chromium,
+            site_engines: BTreeMap::new(),
+            search: SearchEngine::DuckDuckGo,
+            block_trackers: true,
+            trackers_allowed: vec![],
+            block_foreign_cookies: true,
+            https_only: true,
+            drm: Drm::Ask,
+            drm_allowed: vec![],
+            clear_on_exit: false,
+            theme: ThemeChoice::System,
+            compact: false,
+        }
+    }
+}
+
+impl Settings {
+    fn path() -> Option<PathBuf> {
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+        Some(base.join(crate::NAME.to_lowercase()).join("settings.toml"))
+    }
+
+    pub fn load() -> Self {
+        Self::path()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|s| toml::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    /// Writes to a temporary file first, so a crash never leaves half a file.
+    pub fn save(&self) -> std::io::Result<()> {
+        let Some(path) = Self::path() else { return Ok(()) };
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        let tmp = path.with_extension("toml.tmp");
+        std::fs::write(&tmp, toml::to_string_pretty(self).map_err(std::io::Error::other)?)?;
+        std::fs::rename(tmp, path)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SearchEngine {
+    DuckDuckGo,
+    Startpage,
+    BraveSearch,
+    Ecosia,
+    Google,
+}
+
+impl SearchEngine {
+    pub const ALL: [SearchEngine; 5] = [
+        SearchEngine::DuckDuckGo,
+        SearchEngine::Startpage,
+        SearchEngine::BraveSearch,
+        SearchEngine::Ecosia,
+        SearchEngine::Google,
+    ];
+
+    /// Placeholder text for search fields.
+    pub fn placeholder(self) -> &'static str {
+        match self {
+            SearchEngine::DuckDuckGo => "Search with DuckDuckGo or enter an address",
+            SearchEngine::Startpage => "Search with Startpage or enter an address",
+            SearchEngine::BraveSearch => "Search with Brave Search or enter an address",
+            SearchEngine::Ecosia => "Search with Ecosia or enter an address",
+            SearchEngine::Google => "Search with Google or enter an address",
+        }
+    }
+
+    pub fn url(self, query: &str) -> String {
+        let base = match self {
+            SearchEngine::DuckDuckGo => "https://duckduckgo.com/",
+            SearchEngine::Startpage => "https://www.startpage.com/do/search",
+            SearchEngine::BraveSearch => "https://search.brave.com/search",
+            SearchEngine::Ecosia => "https://www.ecosia.org/search",
+            SearchEngine::Google => "https://www.google.com/search",
+        };
+        url::Url::parse_with_params(base, &[("q", query)]).map(String::from).unwrap_or_default()
+    }
+}
+
+impl std::fmt::Display for SearchEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            SearchEngine::DuckDuckGo => "DuckDuckGo",
+            SearchEngine::Startpage => "Startpage",
+            SearchEngine::BraveSearch => "Brave Search",
+            SearchEngine::Ecosia => "Ecosia",
+            SearchEngine::Google => "Google",
+        })
+    }
+}
+
+/// Protected media (Widevine). Closed-source, so off unless the user says otherwise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Drm {
+    Ask,
+    Never,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ThemeChoice {
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemeChoice {
+    pub const ALL: [ThemeChoice; 3] = [ThemeChoice::System, ThemeChoice::Light, ThemeChoice::Dark];
+}
+
+impl std::fmt::Display for ThemeChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            ThemeChoice::System => "Follow the system",
+            ThemeChoice::Light => "Light",
+            ThemeChoice::Dark => "Dark",
+        })
+    }
+}

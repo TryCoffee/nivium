@@ -1,0 +1,79 @@
+// What the browser and an engine's helper process tell each other: one JSON message per line, on the
+// helper's standard input and output. Both sides include this file.
+//
+// Pages themselves do not go this way. A helper is a Wayland client of the browser's own compositor:
+// one window per view, with the app id "browser-view-N". Input comes to it there, too.
+
+use serde::{Deserialize, Serialize};
+
+pub const APP_ID_PREFIX: &str = "browser-view-";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum ToHelper {
+    /// Save everything and end.
+    Quit,
+    /// Makes the view. Its window appears with the first address.
+    Open(u64),
+    Navigate(u64, String),
+    Back(u64),
+    Forward(u64),
+    Reload(u64),
+    Zoom(u64, f32),
+    /// Hidden views must not draw: nobody takes their frames.
+    Visible(u64, bool),
+    Close(u64),
+    /// The desktop's clipboard text.
+    Clipboard(String),
+    /// Whether pages should be dark.
+    Dark(bool),
+    /// Fetch everything over https, except from this computer and its network.
+    HttpsOnly(bool),
+    /// Block trackers, except on these sites.
+    Trackers { on: bool, allowed: Vec<String> },
+    /// An entry of a [`FromHelper::Menu`] was picked, or none.
+    Picked { view: u64, id: u64, item: Option<usize> },
+    /// A [`FromHelper::Dialog`] was closed: with OK (and the text typed), or cancelled.
+    Answered { view: u64, id: u64, text: Option<String> },
+    /// Files for a [`FromHelper::Files`]; none: cancelled.
+    Files { view: u64, id: u64, paths: Vec<std::path::PathBuf> },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum FromHelper {
+    Url(u64, String),
+    Title(u64, String),
+    /// `None`: loaded.
+    Progress(u64, Option<f32>),
+    History { view: u64, back: bool, forward: bool },
+    /// `behind`: the tab on screen stays.
+    NewTab { view: u64, url: String, behind: bool },
+    Copied(u64, String),
+    /// How many hosts were blocked on the page.
+    Blocked(u64, u32),
+    /// The page opened a dropdown or a menu, which the browser draws: at this box on the page, in
+    /// pixels.
+    Menu { view: u64, id: u64, at: [i32; 4], items: Vec<Item> },
+    /// alert(), confirm() or prompt().
+    Dialog { view: u64, id: u64, kind: DialogKind, message: String },
+    Files { view: u64, id: u64, many: bool, folder: bool, extensions: Vec<String> },
+    /// A menu, dialog or picker has become pointless.
+    Gone { view: u64, id: u64 },
+    /// The page crashed, or closed itself.
+    Crashed(u64, String),
+    Closed(u64),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum DialogKind {
+    Alert,
+    Confirm,
+    /// With the text to start from.
+    Prompt(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Item {
+    Entry { label: String, enabled: bool, chosen: bool },
+    Heading(String),
+    Line,
+}

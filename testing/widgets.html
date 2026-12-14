@@ -1,0 +1,18 @@
+<!doctype html><meta charset="utf-8"><title>widgets</title>
+<style>body{margin:0;font:20px sans-serif;height:1300px;overflow:hidden}body>*{position:absolute;box-sizing:border-box}
+#log{left:100px;top:700px;width:1800px;font:22px monospace;white-space:pre-wrap}
+.c{top:500px;width:120px;height:80px;background:#def;border:1px solid #88a}</style>
+<select id="s" style="left:100px;top:100px;width:300px;height:40px"><option>One<option>Two<option>Three<option>Four<option>Five</select>
+<input id="a" style="left:500px;top:100px;width:400px;height:40px" value="copied text ąę">
+<textarea id="b" style="left:1000px;top:100px;width:400px;height:100px"></textarea>
+<a href="https://example.com" style="left:100px;top:300px">a link</a>
+<select id="corner" style="left:2300px;top:1290px;width:200px;height:40px"><option>Alpha<option>Beta<option>Gamma<option>Delta</select>
+<div class="c" style="left:100px;cursor:pointer">pointer</div><div class="c" style="left:240px;cursor:grab">grab</div>
+<div class="c" style="left:380px;cursor:ew-resize">resize</div><div class="c" style="left:520px;cursor:none">none</div>
+<div id="log"></div>
+<script>const log=t=>document.getElementById("log").textContent+=t+"\n";
+for(const id of["s","corner"])document.getElementById(id).onchange=e=>log(id+" = "+e.target.value);
+document.getElementById("b").oninput=e=>log("textarea = "+JSON.stringify(e.target.value));
+addEventListener("copy",()=>log("copy event"));addEventListener("paste",e=>log("paste event "+JSON.stringify(e.clipboardData.getData("text"))));
+let last="";addEventListener("keydown",e=>{const t=(e.ctrlKey?"Ctrl+":"")+e.key+(e.repeat?" (repeat)":"");if(t!==last)log("key "+t);last=t});
+</script>

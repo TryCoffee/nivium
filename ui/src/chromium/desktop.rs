@@ -1,0 +1,495 @@
+//! The way out: Chromium's finished buffers, handed to the desktop's own compositor as they are.
+//!
+//! The page is a subsurface on top of the UI's window surface. While the UI shows something of its
+//! own over the page (a menu, the find bar) the page goes beneath the window instead, under a
+//! transparent hole the UI leaves; on top is cheaper, as the desktop need not blend the window over
+//! every page frame. Page popups (dropdowns, menus) are subsurfaces of the page. A new page frame
+//! costs no copy and no UI redraw, and the desktop's display times go back to Chromium.
+//!
+//! Runs on the compositor thread, over the UI toolkit's own Wayland connection (a surface can only
+//! get subsurfaces from the connection that made it), with an event queue of its own.
+
+use super::compositor::{FrameId, State};
+use smithay::backend::allocator::{Buffer, dmabuf::Dmabuf};
+use smithay::backend::drm::DrmDeviceFd;
+use smithay::reexports::calloop::{Interest, LoopHandle, Mode, PostAction, RegistrationToken, generic::Generic};
+use smithay::reexports::drm::control::{Device, syncobj};
+use smithay::utils::{Logical, Point, Rectangle, Size};
+use std::collections::HashMap;
+use std::os::fd::{AsFd, FromRawFd, OwnedFd};
+use std::time::Duration;
+use wayland_client::backend::{Backend, ObjectId};
+use wayland_client::globals::{GlobalListContents, registry_queue_init};
+use wayland_client::protocol::{
+    wl_buffer, wl_callback, wl_compositor, wl_output, wl_region, wl_registry, wl_subcompositor, wl_subsurface, wl_surface,
+};
+use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
+use wayland_protocols::wp::linux_dmabuf::zv1::client::{
+    zwp_linux_buffer_params_v1 as params, zwp_linux_dmabuf_feedback_v1 as feedback, zwp_linux_dmabuf_v1 as dmabuf_v1,
+};
+use wayland_protocols::wp::linux_drm_syncobj::v1::client::{
+    wp_linux_drm_syncobj_manager_v1 as sync_manager, wp_linux_drm_syncobj_surface_v1 as sync_surface,
+    wp_linux_drm_syncobj_timeline_v1 as sync_timeline,
+};
+use wayland_protocols::wp::presentation_time::client::{wp_presentation, wp_presentation_feedback};
+use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
+use wayland_protocols::xdg::foreign::zv2::client::{zxdg_exported_v2 as exported, zxdg_exporter_v2 as exporter};
+
+// ---------------------------------------------------------------- what the desktop can show
+
+/// What Chromium must know about the desktop before it starts.
+pub struct Info {
+    /// The fastest monitor's refresh rate, in millihertz: Chromium paces its frames by it.
+    pub refresh_mhz: u32,
+    /// The GPU the desktop wants buffers from, and the (fourcc, modifier) pairs it takes.
+    pub device: u64,
+    pub formats: Vec<(u32, u64)>,
+}
+
+#[derive(Default)]
+struct Asking {
+    refresh: Vec<u32>,
+    device: Option<u64>,
+    table: Vec<(u32, u64)>,
+    picked: Vec<(u32, u64)>,
+    done: bool,
+}
+
+/// Asks the desktop, over a short connection of our own.
+pub fn info() -> Result<Info, String> {
+    let conn = Connection::connect_to_env().map_err(|e| e.to_string())?;
+    let (globals, mut queue) = registry_queue_init::<Asking>(&conn).map_err(|e| e.to_string())?;
+    let qh = queue.handle();
+    for g in globals.contents().clone_list().iter().filter(|g| g.interface == "wl_output") {
+        globals.registry().bind::<wl_output::WlOutput, _, _>(g.name, g.version.min(2), &qh, ());
+    }
+    let dmabuf: dmabuf_v1::ZwpLinuxDmabufV1 =
+        globals.bind(&qh, 4..=4, ()).map_err(|_| "the desktop cannot take GPU buffers (linux-dmabuf 4)")?;
+    dmabuf.get_default_feedback(&qh, ());
+    let mut asking = Asking::default();
+    while !asking.done {
+        queue.blocking_dispatch(&mut asking).map_err(|e| e.to_string())?;
+    }
+    let mut formats = std::mem::take(&mut asking.picked);
+    formats.sort_unstable();
+    formats.dedup();
+    Ok(Info {
+        refresh_mhz: asking.refresh.into_iter().max().unwrap_or(60_000),
+        device: asking.device.ok_or("the desktop names no GPU")?,
+        formats,
+    })
+}
+
+macro_rules! ignore {
+    ($state:ty: $($proxy:ty => $data:ty),* $(,)?) => {$(
+        impl Dispatch<$proxy, $data> for $state {
+            fn event(_: &mut Self, _: &$proxy, _: <$proxy as Proxy>::Event, _: &$data, _: &Connection, _: &QueueHandle<Self>) {}
+        }
+    )*};
+}
+ignore!(Asking: wl_registry::WlRegistry => GlobalListContents, dmabuf_v1::ZwpLinuxDmabufV1 => ());
+
+impl Dispatch<wl_output::WlOutput, ()> for Asking {
+    fn event(s: &mut Self, _: &wl_output::WlOutput, e: wl_output::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let wl_output::Event::Mode { flags, refresh, .. } = e
+            && flags.into_result().is_ok_and(|f| f.contains(wl_output::Mode::Current))
+        {
+            s.refresh.push(refresh as u32);
+        }
+    }
+}
+
+impl Dispatch<feedback::ZwpLinuxDmabufFeedbackV1, ()> for Asking {
+    fn event(s: &mut Self, _: &feedback::ZwpLinuxDmabufFeedbackV1, e: feedback::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        match e {
+            feedback::Event::FormatTable { fd, size } => {
+                use std::os::unix::fs::FileExt;
+                // Entries: fourcc (4 bytes), padding (4), modifier (8).
+                let mut bytes = vec![0u8; size as usize];
+                if std::fs::File::from(fd).read_exact_at(&mut bytes, 0).is_ok() {
+                    s.table = bytes
+                        .chunks_exact(16)
+                        .map(|e| (u32::from_ne_bytes(e[..4].try_into().unwrap()), u64::from_ne_bytes(e[8..].try_into().unwrap())))
+                        .collect();
+                }
+            }
+            feedback::Event::MainDevice { device } => s.device = device.try_into().ok().map(u64::from_ne_bytes),
+            feedback::Event::TrancheFormats { indices } => {
+                let picked = indices.chunks_exact(2).map(|i| u16::from_ne_bytes([i[0], i[1]]) as usize);
+                s.picked.extend(picked.filter_map(|i| s.table.get(i)));
+            }
+            feedback::Event::Done => s.done = true,
+            _ => {}
+        }
+    }
+}
+
+// ---------------------------------------------------------------- showing frames
+
+/// One surface on the desktop: the page, or one of its popups.
+struct Layer {
+    surface: wl_surface::WlSurface,
+    subsurface: wl_subsurface::WlSubsurface,
+    viewport: Option<wp_viewport::WpViewport>,
+    sync: Option<sync_surface::WpLinuxDrmSyncobjSurfaceV1>,
+}
+
+impl Drop for Layer {
+    fn drop(&mut self) {
+        if let Some(s) = &self.sync {
+            s.destroy();
+        }
+        if let Some(v) = &self.viewport {
+            v.destroy();
+        }
+        self.subsurface.destroy();
+        self.surface.destroy();
+    }
+}
+
+/// A buffer of Chromium's, known to the desktop.
+struct Known {
+    buffer: wl_buffer::WlBuffer,
+    /// GPU signals for this buffer alone, so that uses of different buffers can end in any order.
+    timeline: Option<Timeline>,
+    /// Frames shown from this buffer that the desktop has not released yet.
+    uses: Vec<FrameId>,
+}
+
+struct Timeline {
+    device: DrmDeviceFd,
+    handle: syncobj::Handle,
+    proxy: sync_timeline::WpLinuxDrmSyncobjTimelineV1,
+    point: u64,
+}
+
+impl Drop for Timeline {
+    fn drop(&mut self) {
+        self.proxy.destroy();
+        let _ = self.device.destroy_syncobj(self.handle);
+    }
+}
+
+pub struct Desktop {
+    conn: Connection,
+    qh: QueueHandle<State>,
+    source: RegistrationToken,
+    handle: LoopHandle<'static, State>,
+    compositor: wl_compositor::WlCompositor,
+    subcompositor: wl_subcompositor::WlSubcompositor,
+    dmabuf: dmabuf_v1::ZwpLinuxDmabufV1,
+    viewporter: Option<wp_viewporter::WpViewporter>,
+    presentation: Option<wp_presentation::WpPresentation>,
+    sync: Option<(sync_manager::WpLinuxDrmSyncobjManagerV1, DrmDeviceFd)>,
+    /// Dropped before `page`: they are its children.
+    popups: HashMap<u64, Layer>,
+    page: Layer,
+    window: wl_surface::WlSurface,
+    known: HashMap<(u64, u64), Known>,
+    /// Makes our window known to other programs, for dialogs that belong to it.
+    exported: Option<exported::ZxdgExportedV2>,
+}
+
+/// A frame on its way to the desktop.
+pub struct Showing<'a> {
+    pub id: FrameId,
+    pub key: (u64, u64),
+    pub dmabuf: &'a Dmabuf,
+    /// What changed since the last frame shown on this layer; `None` for everything.
+    pub damage: Option<&'a [Rectangle<i32, Logical>]>,
+    /// The page: the size of the page area, which a frame from before a resize may overshoot.
+    pub fit: Option<Size<i32, Logical>>,
+    /// A popup: its corner on the page.
+    pub at: Option<Point<i32, Logical>>,
+}
+
+impl Desktop {
+    /// Puts the page below the UI's window.
+    ///
+    /// # Safety
+    /// `display` and `window` must be the UI's live `wl_display` and `wl_surface`, and stay so
+    /// until this is dropped.
+    pub unsafe fn new(
+        display: *mut std::ffi::c_void,
+        window: *mut std::ffi::c_void,
+        device: Option<DrmDeviceFd>,
+        handle: LoopHandle<'static, State>,
+    ) -> Result<Self, String> {
+        // SAFETY: the caller's promise; a foreign display is never closed by us.
+        let conn = Connection::from_backend(unsafe { Backend::from_foreign_display(display.cast()) });
+        let (globals, queue) = registry_queue_init::<State>(&conn).map_err(|e| e.to_string())?;
+        let qh = queue.handle();
+        // SAFETY: the caller's promise.
+        let window = unsafe { ObjectId::from_ptr(wl_surface::WlSurface::interface(), window.cast()) }.map_err(|e| e.to_string())?;
+        let window = wl_surface::WlSurface::from_id(&conn, window).map_err(|e| e.to_string())?;
+        let need = |what: &str| format!("the desktop lacks {what}");
+        let compositor: wl_compositor::WlCompositor = globals.bind(&qh, 4..=6, ()).map_err(|_| need("wl_compositor 4"))?;
+        let subcompositor: wl_subcompositor::WlSubcompositor =
+            globals.bind(&qh, 1..=1, ()).map_err(|_| need("wl_subcompositor"))?;
+        let dmabuf = globals.bind(&qh, 4..=4, ()).map_err(|_| need("linux-dmabuf 4"))?;
+        let viewporter = globals.bind(&qh, 1..=1, ()).ok();
+        let presentation = globals.bind(&qh, 1..=2, ()).ok();
+        let sync = globals.bind(&qh, 1..=1, ()).ok().zip(device);
+        let source = calloop_wayland_source::WaylandSource::new(conn.clone(), queue)
+            .insert(handle.clone())
+            .map_err(|e| e.to_string())?;
+
+        let page = layer(&qh, &compositor, &subcompositor, viewporter.as_ref(), sync.as_ref(), &window);
+        // Pages are opaque: the desktop can skip what lies beneath.
+        let all = compositor.create_region(&qh, ());
+        all.add(0, 0, i32::MAX, i32::MAX);
+        page.surface.set_opaque_region(Some(&all));
+        all.destroy();
+        let exported = globals.bind::<exporter::ZxdgExporterV2, _, _>(&qh, 1..=1, ()).ok().map(|e| {
+            let exported = e.export_toplevel(&window, &qh, ());
+            e.destroy();
+            exported
+        });
+        let _ = conn.flush();
+        Ok(Self {
+            exported,
+            conn, qh, source, handle, compositor, subcompositor, dmabuf, viewporter, presentation, sync,
+            popups: HashMap::new(),
+            page,
+            window,
+            known: HashMap::new(),
+        })
+    }
+
+    /// Where the page area begins in the window. Takes effect with the UI's next frame.
+    pub fn place(&self, y: i32) {
+        self.page.subsurface.set_position(0, y);
+    }
+
+    /// Puts the page beneath the window, or back on top. Takes effect with the UI's next frame.
+    pub fn beneath(&self, beneath: bool) {
+        if beneath {
+            self.page.subsurface.place_below(&self.window);
+        } else {
+            self.page.subsurface.place_above(&self.window);
+        }
+        let _ = self.conn.flush();
+    }
+
+    /// Whether the desktop will report display times.
+    pub fn reports_times(&self) -> bool {
+        self.presentation.is_some()
+    }
+
+    pub fn show(&mut self, frame: Showing<'_>) -> Result<(), String> {
+        let qh = &self.qh;
+        let size = frame.dmabuf.size();
+        let known = match self.known.entry(frame.key) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(e) => {
+                let params = self.dmabuf.create_params(qh, ());
+                let modifier: u64 = frame.dmabuf.format().modifier.into();
+                let planes = frame.dmabuf.handles().zip(frame.dmabuf.offsets().zip(frame.dmabuf.strides()));
+                for (i, (fd, (offset, stride))) in planes.enumerate() {
+                    params.add(fd, i as u32, offset, stride, (modifier >> 32) as u32, modifier as u32);
+                }
+                let fourcc = frame.dmabuf.format().code as u32;
+                let buffer = params.create_immed(size.w, size.h, fourcc, params::Flags::empty(), qh, frame.key);
+                params.destroy();
+                let timeline = match &self.sync {
+                    Some((manager, device)) => Some(timeline(qh, manager, device).map_err(|e| format!("GPU timeline: {e}"))?),
+                    None => None,
+                };
+                e.insert(Known { buffer, timeline, uses: vec![] })
+            }
+        };
+
+        let popup = frame.id.popup;
+        if popup != 0 && !self.popups.contains_key(&popup) {
+            // Later popups lie above earlier ones, and all of them above the page.
+            let made =
+                layer(qh, &self.compositor, &self.subcompositor, self.viewporter.as_ref(), self.sync.as_ref(), &self.page.surface);
+            self.popups.insert(popup, made);
+        }
+        let layer = if popup == 0 { &self.page } else { &self.popups[&popup] };
+        if let Some(at) = frame.at {
+            layer.subsurface.set_position(at.x, at.y);
+        }
+        layer.surface.attach(Some(&known.buffer), 0, 0);
+        match frame.damage {
+            Some(rects) => rects.iter().for_each(|r| layer.surface.damage_buffer(r.loc.x, r.loc.y, r.size.w, r.size.h)),
+            None => layer.surface.damage_buffer(0, 0, i32::MAX, i32::MAX),
+        }
+        if let (Some(area), Some(viewport)) = (frame.fit, &layer.viewport) {
+            let (w, h) = (size.w.min(area.w).max(1), size.h.min(area.h).max(1));
+            viewport.set_source(0.0, 0.0, w as f64, h as f64);
+            viewport.set_destination(w, h);
+        }
+        layer.surface.frame(qh, frame.id);
+        if let Some(p) = &self.presentation {
+            p.feedback(&layer.surface, qh, frame.id);
+        }
+        known.uses.push(frame.id);
+        if let (Some(t), Some(sync)) = (&mut known.timeline, &layer.sync) {
+            // Chromium's drawing has finished (its commit waited for that): an acquire point that
+            // is signalled already. The release point tells us when the desktop is done.
+            let (acquire, release) = (t.point + 1, t.point + 2);
+            t.point = release;
+            let watch = t
+                .device
+                .syncobj_timeline_signal(&[t.handle], &[acquire])
+                .and_then(|_| eventfd())
+                .and_then(|fd| t.device.syncobj_eventfd(t.handle, release, fd.as_fd(), false).map(|_| fd))
+                .map_err(|e| format!("GPU signal: {e}"))?;
+            sync.set_acquire_point(&t.proxy, (acquire >> 32) as u32, acquire as u32);
+            sync.set_release_point(&t.proxy, (release >> 32) as u32, release as u32);
+            let (key, id) = (frame.key, frame.id);
+            self.handle
+                .insert_source(Generic::new(watch, Interest::READ, Mode::OneShot), move |_, _, state| {
+                    state.desktop_released(key, Some(id));
+                    Ok(PostAction::Remove)
+                })
+                .map_err(|e| e.to_string())?;
+        }
+        layer.surface.commit();
+        if frame.at.is_some() {
+            // A subsurface's place belongs to its parent's state.
+            self.page.surface.commit();
+        }
+        let _ = self.conn.flush();
+        Ok(())
+    }
+
+    /// The page area changed while the same frame stays: crop it, so it never sticks out.
+    pub fn refit(&self, buffer: Size<i32, Logical>, area: Size<i32, Logical>) {
+        if let Some(viewport) = &self.page.viewport {
+            let (w, h) = (buffer.w.min(area.w).max(1), buffer.h.min(area.h).max(1));
+            viewport.set_source(0.0, 0.0, w as f64, h as f64);
+            viewport.set_destination(w, h);
+            self.page.surface.commit();
+            let _ = self.conn.flush();
+        }
+    }
+
+    pub fn close_popup(&mut self, popup: u64) {
+        self.popups.remove(&popup);
+        let _ = self.conn.flush();
+    }
+
+    /// The desktop is done with one use of a buffer (or, without GPU signals, with all of them):
+    /// which frames that ends.
+    pub fn released(&mut self, key: (u64, u64), id: Option<FrameId>) -> Vec<FrameId> {
+        let Some(known) = self.known.get_mut(&key) else { return vec![] };
+        match id {
+            Some(id) => known.uses.iter().position(|u| *u == id).map(|i| known.uses.remove(i)).into_iter().collect(),
+            // With GPU signals the plain release event means nothing.
+            None if known.timeline.is_some() => vec![],
+            None => std::mem::take(&mut known.uses),
+        }
+    }
+
+    /// Chromium destroyed a buffer.
+    pub fn forget(&mut self, key: (u64, u64)) {
+        if let Some(known) = self.known.remove(&key) {
+            known.buffer.destroy();
+        }
+    }
+
+    /// Takes everything off the desktop; the UI's connection may close after this.
+    pub fn detach(mut self) {
+        crate::pick::set_window(None);
+        if let Some(e) = self.exported.take() {
+            e.destroy();
+        }
+        self.popups.clear();
+        for (_, known) in self.known.drain() {
+            known.buffer.destroy();
+        }
+        self.handle.remove(self.source);
+        let Self { page, conn, .. } = self;
+        drop(page);
+        let _ = conn.flush();
+    }
+}
+
+fn layer(
+    qh: &QueueHandle<State>,
+    compositor: &wl_compositor::WlCompositor,
+    subcompositor: &wl_subcompositor::WlSubcompositor,
+    viewporter: Option<&wp_viewporter::WpViewporter>,
+    sync: Option<&(sync_manager::WpLinuxDrmSyncobjManagerV1, DrmDeviceFd)>,
+    parent: &wl_surface::WlSurface,
+) -> Layer {
+    let surface = compositor.create_surface(qh, ());
+    let subsurface = subcompositor.get_subsurface(&surface, parent, qh, ());
+    // Page frames go out at once, not with the parent's next frame.
+    subsurface.set_desync();
+    let viewport = viewporter.map(|v| v.get_viewport(&surface, qh, ()));
+    let sync = sync.map(|(manager, _)| manager.get_surface(&surface, qh, ()));
+    // The pointer passes through to the UI's window, which knows what to do with it.
+    let nothing = compositor.create_region(qh, ());
+    surface.set_input_region(Some(&nothing));
+    nothing.destroy();
+    Layer { surface, subsurface, viewport, sync }
+}
+
+fn timeline(
+    qh: &QueueHandle<State>,
+    manager: &sync_manager::WpLinuxDrmSyncobjManagerV1,
+    device: &DrmDeviceFd,
+) -> std::io::Result<Timeline> {
+    let handle = device.create_syncobj(false)?;
+    let fd = device.syncobj_to_fd(handle, false)?;
+    let proxy = manager.import_timeline(fd.as_fd(), qh, ());
+    Ok(Timeline { device: device.clone(), handle, proxy, point: 0 })
+}
+
+fn eventfd() -> std::io::Result<OwnedFd> {
+    // SAFETY: a plain syscall; a valid result is a new fd that only we own.
+    unsafe {
+        let fd = libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK);
+        if fd < 0 { Err(std::io::Error::last_os_error()) } else { Ok(OwnedFd::from_raw_fd(fd)) }
+    }
+}
+
+ignore!(State:
+    wl_registry::WlRegistry => GlobalListContents, wl_compositor::WlCompositor => (), wl_region::WlRegion => (), wl_subcompositor::WlSubcompositor => (),
+    wl_subsurface::WlSubsurface => (), wl_surface::WlSurface => (), dmabuf_v1::ZwpLinuxDmabufV1 => (),
+    params::ZwpLinuxBufferParamsV1 => (), wp_viewporter::WpViewporter => (), wp_viewport::WpViewport => (),
+    wp_presentation::WpPresentation => (), sync_manager::WpLinuxDrmSyncobjManagerV1 => (),
+    sync_surface::WpLinuxDrmSyncobjSurfaceV1 => (), sync_timeline::WpLinuxDrmSyncobjTimelineV1 => (),
+    exporter::ZxdgExporterV2 => (),
+);
+
+impl Dispatch<exported::ZxdgExportedV2, ()> for State {
+    fn event(_: &mut Self, _: &exported::ZxdgExportedV2, e: exported::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let exported::Event::Handle { handle } = e {
+            crate::pick::set_window(Some(format!("wayland:{handle}")));
+        }
+    }
+}
+
+impl Dispatch<wl_buffer::WlBuffer, (u64, u64)> for State {
+    fn event(s: &mut Self, _: &wl_buffer::WlBuffer, e: wl_buffer::Event, key: &(u64, u64), _: &Connection, _: &QueueHandle<Self>) {
+        if let wl_buffer::Event::Release = e {
+            s.desktop_released(*key, None);
+        }
+    }
+}
+
+impl Dispatch<wl_callback::WlCallback, FrameId> for State {
+    fn event(s: &mut Self, _: &wl_callback::WlCallback, e: wl_callback::Event, id: &FrameId, _: &Connection, _: &QueueHandle<Self>) {
+        if let wl_callback::Event::Done { .. } = e {
+            s.desktop_ready(*id);
+        }
+    }
+}
+
+impl Dispatch<wp_presentation_feedback::WpPresentationFeedback, FrameId> for State {
+    fn event(s: &mut Self, _: &wp_presentation_feedback::WpPresentationFeedback, e: wp_presentation_feedback::Event, id: &FrameId, _: &Connection, _: &QueueHandle<Self>) {
+        match e {
+            wp_presentation_feedback::Event::Presented { tv_sec_hi, tv_sec_lo, tv_nsec, refresh, seq_hi, seq_lo, flags } => {
+                let time = Duration::new((tv_sec_hi as u64) << 32 | tv_sec_lo as u64, tv_nsec);
+                let seq = (seq_hi as u64) << 32 | seq_lo as u64;
+                s.desktop_presented(*id, Some((time, Duration::from_nanos(refresh as u64), seq, flags.into())));
+            }
+            wp_presentation_feedback::Event::Discarded => s.desktop_presented(*id, None),
+            _ => {}
+        }
+    }
+}

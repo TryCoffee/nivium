@@ -1,0 +1,17 @@
+<title>asks</title><body style="margin:0;font:18px monospace"><script>
+const l=(k,v)=>{navigator.sendBeacon('/log',k+'='+v);o.textContent+=k+' = '+v+'\n'};let y=20;
+const at=(e)=>{e.style.cssText='position:absolute;left:900px;width:300px;height:40px;top:'+y+'px';y+=60;document.body.append(e);return e};
+const file=(name,attrs)=>{const i=at(document.createElement('input'));i.type='file';Object.assign(i,attrs);i.oncancel=()=>l(name,'cancelled');i.onchange=async()=>l(name,(await Promise.all([...i.files].map(async f=>(f.webkitRelativePath||f.name)+':'+(await f.text()).trim()))).join('|'))};
+const b=(name,f)=>{const e=at(document.createElement('button'));e.textContent=name;e.onclick=()=>f().then(r=>l(name,r),x=>l(name,'REFUSED '+x.name+' '+(x.message||x.code)))};
+document.write('<pre id=o></pre>');
+file('one',{accept:'.pdf,image/*'});                                       // 20
+file('many',{multiple:true});                                             // 80
+file('folder',{webkitdirectory:true});                                    // 140
+b('save',async()=>{const h=await showSaveFilePicker({suggestedName:'note.txt'});const w=await h.createWritable();await w.write('saved text');await w.close();return h.name}); // 200
+b('camera',async()=>{const s=await navigator.mediaDevices.getUserMedia({video:true,audio:true});const r=s.getTracks().map(t=>t.kind+':'+t.readyState).join();s.getTracks().forEach(t=>t.stop());return r}); // 260
+b('location',()=>new Promise((y,n)=>navigator.geolocation.getCurrentPosition(p=>y('got position'),n,{timeout:6000}))); // 320
+b('notify',async()=>{const r=await Notification.requestPermission();if(r=='granted')new Notification('Title ą',{body:'Body'});return r}); // 380
+b('clipboard',()=>navigator.clipboard.readText());                        // 440
+b('state',async()=>{const r=[];for(const n of ['camera','microphone','geolocation','notifications','clipboard-read'])r.push(n+':'+(await navigator.permissions.query({name:n})).state);return r.join()}); // 500
+b('screen',async()=>{const s=await navigator.mediaDevices.getDisplayMedia();return s.getTracks().map(t=>t.kind+':'+t.readyState).join()}); // 560
+</script>

@@ -1,0 +1,10 @@
+[workspace]
+resolver = "3"
+members = ["ui"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[profile.release]
+debug = "line-tables-only"

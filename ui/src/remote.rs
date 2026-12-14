@@ -1,0 +1,320 @@
+//! Engines that run as helper processes (`engines/`): one process for all normal tabs of an engine,
+//! one for its private tabs, which keeps nothing on disk. Started when first needed; if one
+//! crashes, only its tabs are gone.
+//!
+//! A helper's pages are windows in our own compositor, like Chromium's, so input, frames and the
+//! tab switch work the same way (`Chromium::send`). The rest goes over `engines/protocol.rs`.
+
+#[path = "../../engines/protocol.rs"]
+pub mod protocol;
+
+use crate::engine::{Command, DialogKind, EngineKind, Event, MenuItem, ViewId};
+use crate::pick::{self, Kind, Wanted};
+use iced::futures::channel::mpsc;
+use protocol::{FromHelper, ToHelper};
+use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// The helper program of an engine, if it is installed next to the browser.
+pub fn program(engine: EngineKind) -> Option<PathBuf> {
+    let name = match engine {
+        EngineKind::Servo => "browser-servo",
+        EngineKind::Ladybird => "browser-ladybird",
+        EngineKind::Chromium => return None,
+    };
+    let path = std::env::current_exe().ok()?.with_file_name(name);
+    path.is_file().then_some(path)
+}
+
+/// Where an engine keeps its data.
+pub fn data_dir(engine: EngineKind) -> PathBuf {
+    crate::chromium::data_dir().with_file_name(engine.name().to_lowercase())
+}
+
+/// What every helper must know about the settings.
+#[derive(Debug, Clone, Default)]
+pub struct Rules {
+    pub https_only: bool,
+    pub dark: bool,
+    pub block: bool,
+    pub allowed: Vec<String>,
+}
+
+pub struct Remotes {
+    events: mpsc::UnboundedSender<(ViewId, Event)>,
+    /// By engine, and whether for private tabs.
+    helpers: HashMap<(EngineKind, bool), Helper>,
+    views: HashMap<ViewId, (EngineKind, bool)>,
+    rules: Rules,
+}
+
+struct Helper {
+    child: Child,
+    to: Arc<Mutex<ChildStdin>>,
+    /// Its open views; told if it dies.
+    views: Arc<Mutex<HashSet<ViewId>>>,
+    _folders: Folders,
+}
+
+/// Folders made for one helper, gone with it. Helpers are locked out of the user's own files.
+struct Folders {
+    /// In memory: also the storage of private tabs.
+    temp: PathBuf,
+    /// Copies of the files the user gives to pages.
+    uploads: PathBuf,
+}
+
+impl Folders {
+    fn new(engine: EngineKind, private: bool) -> std::io::Result<Self> {
+        use std::os::unix::fs::DirBuilderExt;
+        static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = format!("browser-{}-{}-{n}{}", engine.name().to_lowercase(), std::process::id(), if private { "-private" } else { "" });
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let folders = Self { temp: runtime.join(&name), uploads: crate::chromium::data_dir().with_file_name("uploads").join(&name) };
+        let make = |path: &PathBuf| std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path);
+        make(&folders.temp)?;
+        make(&folders.uploads)?;
+        Ok(folders)
+    }
+}
+
+impl Drop for Folders {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.temp);
+        let _ = std::fs::remove_dir_all(&self.uploads);
+    }
+}
+
+/// Copies what the user picked to where the helper may read it. On most file systems of today a copy
+/// takes no space until one of the two changes.
+fn hand_over(paths: Vec<PathBuf>, uploads: &Path, id: u64) -> Vec<PathBuf> {
+    fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
+        if !from.is_dir() {
+            return std::fs::copy(from, to).map(drop);
+        }
+        std::fs::create_dir(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            // No links: they could lead anywhere.
+            if !entry.file_type()?.is_symlink() {
+                copy(&entry.path(), &to.join(entry.file_name()))?;
+            }
+        }
+        Ok(())
+    }
+    let copied = paths.iter().enumerate().map(|(i, from)| {
+        // A folder each: two files may have the same name.
+        let folder = uploads.join(format!("{id}-{i}"));
+        std::fs::create_dir_all(&folder)?;
+        let to = folder.join(from.file_name().unwrap_or_default());
+        copy(from, &to).map(|_| to)
+    });
+    copied.collect::<std::io::Result<_>>().unwrap_or_else(|e| {
+        eprintln!("the files could not be handed to the page: {e}");
+        vec![]
+    })
+}
+
+impl Helper {
+    fn start(engine: EngineKind, private: bool, rules: &Rules, events: mpsc::UnboundedSender<(ViewId, Event)>) -> Result<Self, String> {
+        let program = program(engine).ok_or_else(|| format!("{} is not installed", engine.name()))?;
+        let chromium = crate::chromium::get().ok_or("pages cannot be shown here")?;
+        let lists = crate::chromium::data_dir().with_file_name("filters");
+        let folders = Folders::new(engine, private).map_err(|e| e.to_string())?;
+        let mut command = crate::downloads::program(program);
+        if private {
+            command.arg("--private");
+        } else {
+            let data = data_dir(engine);
+            std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
+            command.arg(data);
+        }
+        let mut child = command
+            .arg(lists)
+            .arg(&folders.temp)
+            .arg(&folders.uploads)
+            .env("TMPDIR", &folders.temp)
+            .env("XDG_CACHE_HOME", folders.temp.join("cache"))
+            .env_remove("DBUS_SESSION_BUS_ADDRESS")
+            .env("WAYLAND_DISPLAY", chromium.socket())
+            .env_remove("WAYLAND_SOCKET")
+            .env_remove("DISPLAY")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let to = Arc::new(Mutex::new(child.stdin.take().unwrap()));
+        let views: Arc<Mutex<HashSet<ViewId>>> = Arc::default();
+        let from = BufReader::new(child.stdout.take().unwrap());
+        std::thread::Builder::new()
+            .name(format!("from-{}", engine.name()))
+            .spawn({
+                let (to, views, uploads) = (to.clone(), views.clone(), folders.uploads.clone());
+                move || {
+                    for line in from.lines().map_while(Result::ok) {
+                        match serde_json::from_str(&line) {
+                            Ok(message) => receive(message, &to, &events, &uploads),
+                            Err(e) => eprintln!("{}: not understood ({e})", engine.name()),
+                        }
+                    }
+                    for view in views.lock().unwrap().drain() {
+                        let _ = events.unbounded_send((view, Event::Crashed(format!("{} has stopped working", engine.name()))));
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        let helper = Self { child, to, views, _folders: folders };
+        helper.configure(rules);
+        Ok(helper)
+    }
+
+    fn configure(&self, rules: &Rules) {
+        self.send(&ToHelper::Dark(rules.dark));
+        self.send(&ToHelper::HttpsOnly(rules.https_only));
+        self.send(&ToHelper::Trackers { on: rules.block, allowed: rules.allowed.clone() });
+    }
+
+    fn send(&self, message: &ToHelper) {
+        send(&self.to, message);
+    }
+}
+
+fn send(to: &Mutex<ChildStdin>, message: &ToHelper) {
+    if let Ok(line) = serde_json::to_string(message) {
+        // A dead helper shows by the end of its output.
+        let _ = writeln!(to.lock().unwrap(), "{line}");
+    }
+}
+
+fn receive(message: FromHelper, to: &Arc<Mutex<ChildStdin>>, events: &mpsc::UnboundedSender<(ViewId, Event)>, uploads: &Path) {
+    let (view, event) = match message {
+        FromHelper::Url(v, url) => (v, Event::Url(url)),
+        FromHelper::Title(v, title) => (v, Event::Title(title)),
+        FromHelper::Progress(v, p) => (v, Event::Progress(p)),
+        FromHelper::History { view, back, forward } => (view, Event::History { back, forward }),
+        FromHelper::NewTab { view, url, behind } => (view, Event::NewTab { url, behind }),
+        FromHelper::Copied(v, text) => (v, Event::Copied(text)),
+        FromHelper::Blocked(v, n) => (v, Event::Blocked(n)),
+        FromHelper::Menu { view, id, at, items } => {
+            let items = items
+                .into_iter()
+                .map(|i| match i {
+                    protocol::Item::Entry { label, enabled, chosen } => MenuItem::Entry { label, enabled, chosen },
+                    protocol::Item::Heading(label) => MenuItem::Heading(label),
+                    protocol::Item::Line => MenuItem::Line,
+                })
+                .collect();
+            (view, Event::Menu { id, at, items })
+        }
+        FromHelper::Dialog { view, id, kind, message } => {
+            let kind = match kind {
+                protocol::DialogKind::Alert => DialogKind::Alert,
+                protocol::DialogKind::Confirm => DialogKind::Confirm,
+                protocol::DialogKind::Prompt(text) => DialogKind::Prompt(text),
+            };
+            (view, Event::Dialog { id, kind, message })
+        }
+        FromHelper::Files { view, id, many, folder, extensions } => {
+            let kind = match (folder, many) {
+                (true, _) => Kind::Folder,
+                (_, true) => Kind::Files,
+                _ => Kind::File,
+            };
+            let accept = extensions.into_iter().map(|e| format!(".{e}")).collect();
+            let wanted = Wanted { kind, title: String::new(), name: String::new(), accept, label: String::new() };
+            let (to, uploads) = (to.clone(), uploads.join(view.to_string()));
+            return pick::pick(wanted, move |paths| send(&to, &ToHelper::Files { view, id, paths: hand_over(paths, &uploads, id) }));
+        }
+        FromHelper::Gone { view, id } => (view, Event::Gone(id)),
+        FromHelper::Crashed(v, why) => (v, Event::Crashed(why)),
+        FromHelper::Closed(v) => (v, Event::Closed),
+    };
+    let _ = events.unbounded_send((ViewId(view), event));
+}
+
+impl Remotes {
+    pub fn new(events: mpsc::UnboundedSender<(ViewId, Event)>) -> Self {
+        Self { events, helpers: HashMap::new(), views: HashMap::new(), rules: Rules::default() }
+    }
+
+    pub fn configure(&mut self, rules: Rules) {
+        self.helpers.values().for_each(|h| h.configure(&rules));
+        self.rules = rules;
+    }
+
+    pub fn open(&mut self, view: ViewId, engine: EngineKind, private: bool) {
+        let key = (engine, private);
+        self.views.insert(view, key);
+        // One that has died is replaced.
+        if self.helpers.get_mut(&key).is_some_and(|h| !matches!(h.child.try_wait(), Ok(None))) {
+            self.helpers.remove(&key);
+        }
+        if !self.helpers.contains_key(&key) {
+            match Helper::start(engine, private, &self.rules, self.events.clone()) {
+                Ok(helper) => {
+                    self.helpers.insert(key, helper);
+                }
+                Err(e) => {
+                    let _ = self.events.unbounded_send((view, Event::Crashed(e)));
+                    return;
+                }
+            }
+        }
+        let helper = &self.helpers[&key];
+        helper.views.lock().unwrap().insert(view);
+        helper.send(&ToHelper::Open(view.0));
+    }
+
+    pub fn send(&mut self, view: ViewId, command: Command) {
+        let key = if matches!(command, Command::Close) { self.views.remove(&view) } else { self.views.get(&view).copied() };
+        let Some(helper) = key.and_then(|key| self.helpers.get(&key)) else { return };
+        // Size, input and what is on screen are the compositor's business.
+        if let Some(chromium) = crate::chromium::get() {
+            chromium.compose(view, &command);
+        }
+        let v = view.0;
+        helper.send(&match command {
+            Command::Navigate(url) => ToHelper::Navigate(v, url),
+            Command::Back => ToHelper::Back(v),
+            Command::Forward => ToHelper::Forward(v),
+            Command::Reload => ToHelper::Reload(v),
+            Command::Zoom(zoom) => ToHelper::Zoom(v, zoom),
+            Command::Visible(on) => ToHelper::Visible(v, on),
+            Command::Clipboard(text) => ToHelper::Clipboard(text),
+            Command::Pick(id, item) => ToHelper::Picked { view: v, id, item },
+            Command::Reply(id, text) => ToHelper::Answered { view: v, id, text },
+            Command::Close => {
+                helper.views.lock().unwrap().remove(&view);
+                if let Some(chromium) = crate::chromium::get() {
+                    chromium.forget(view);
+                }
+                ToHelper::Close(v)
+            }
+            _ => return,
+        });
+    }
+
+    /// Ends the helpers; returns when they are gone: they save cookies and the like as they go, and
+    /// their data may be deleted next.
+    pub fn quit(&mut self) {
+        let mut helpers: Vec<Helper> = self.helpers.drain().map(|(_, h)| h).collect();
+        helpers.iter().for_each(|h| h.send(&ToHelper::Quit));
+        let patience = Instant::now() + Duration::from_secs(3);
+        for helper in &mut helpers {
+            while matches!(helper.child.try_wait(), Ok(None)) {
+                if Instant::now() > patience {
+                    eprintln!("an engine did not end by itself");
+                    let _ = helper.child.kill();
+                    let _ = helper.child.wait();
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+}

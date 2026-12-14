@@ -1,0 +1,313 @@
+//! The contract between the browser UI and its engines.
+//!
+//! Every tab owns one *view* in one engine. The UI sends [`Command`]s; engines answer with
+//! [`Event`]s on a channel the UI listens to. Pages are windows in our own Wayland compositor
+//! (`chromium/compositor.rs`), which passes them on to the desktop: the UI never draws them, it only
+//! leaves room ([`Event::Painted`]).
+//!
+//! The UI thread never waits for an engine. Chromium runs in this process (`crate::chromium`), the
+//! others in helper processes (`crate::remote`).
+
+use iced::futures::channel::mpsc;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum EngineKind {
+    Chromium,
+    Servo,
+    Ladybird,
+}
+
+impl EngineKind {
+    pub const ALL: [EngineKind; 3] = [EngineKind::Chromium, EngineKind::Servo, EngineKind::Ladybird];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            EngineKind::Chromium => "Chromium",
+            EngineKind::Servo => "Servo",
+            EngineKind::Ladybird => "Ladybird",
+        }
+    }
+
+    /// Whether it can show real pages here. If not, its tabs say so.
+    pub fn available(self) -> bool {
+        self == EngineKind::Chromium || crate::remote::program(self).is_some()
+    }
+
+    /// Whether tracker blocking really acts on this engine's pages. The UI must never claim
+    /// protection that is not there.
+    pub fn blocks_trackers(self) -> bool {
+        matches!(self, EngineKind::Chromium | EngineKind::Servo)
+    }
+
+    /// Whether it can search in the page.
+    pub fn finds(self) -> bool {
+        self == EngineKind::Chromium
+    }
+
+    /// One line for menus: what the engine is good for today.
+    pub fn note(self) -> &'static str {
+        match self {
+            EngineKind::Chromium => "Best compatibility, protected media",
+            EngineKind::Servo => "Experimental, written in Rust",
+            EngineKind::Ladybird => "Experimental, independent",
+        }
+    }
+}
+
+impl std::fmt::Display for EngineKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ViewId(pub u64);
+
+/// Something a page must ask the user for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Permission {
+    Camera,
+    Microphone,
+    CameraControl,
+    ShareScreen,
+    Notifications,
+    Clipboard,
+    Midi,
+    Idle,
+    Fonts,
+    Downloads,
+    Screens,
+    LocalNetwork,
+    ThisComputer,
+    Embedded,
+    Files,
+    Storage,
+}
+
+impl Permission {
+    /// A short name, for lists; and how a site's wish reads ("example.com wants to ...").
+    pub fn texts(self) -> (&'static str, &'static str) {
+        match self {
+            Permission::Camera => ("Camera", "use your camera"),
+            Permission::Microphone => ("Microphone", "use your microphone"),
+            Permission::CameraControl => ("Camera control", "move and zoom your camera"),
+            Permission::ShareScreen => ("Screen", "see your screen"),
+            Permission::Notifications => ("Notifications", "show notifications"),
+            Permission::Clipboard => ("Clipboard", "read what you have copied"),
+            Permission::Midi => ("MIDI devices", "control your MIDI devices"),
+            Permission::Idle => ("Presence", "know when you are away from the computer"),
+            Permission::Fonts => ("Fonts", "see which fonts you have installed"),
+            Permission::Downloads => ("Several downloads", "download several files"),
+            Permission::Screens => ("Windows", "see and use all your monitors"),
+            Permission::LocalNetwork => ("Local network", "reach other devices on your network"),
+            Permission::ThisComputer => ("Programs on this computer", "reach programs running on this computer"),
+            Permission::Embedded => ("Embedded cookies", "use its cookies inside this page"),
+            Permission::Files => ("Files", "change the files you opened with it"),
+            Permission::Storage => ("Storage", "store a lot of data on this computer"),
+        }
+    }
+}
+
+/// A page's question to the user.
+#[derive(Debug, Clone)]
+pub struct Ask {
+    pub id: u64,
+    pub site: String,
+    pub wishes: Vec<Permission>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    Allow,
+    Block,
+    /// Neither: the page may ask again.
+    NotNow,
+}
+
+/// An entry of a page's dropdown or menu that the UI draws.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MenuItem {
+    Entry { label: String, enabled: bool, chosen: bool },
+    Heading(String),
+    Line,
+}
+
+/// alert(), confirm() and prompt().
+#[derive(Debug, Clone, PartialEq)]
+pub enum DialogKind {
+    Alert,
+    Confirm,
+    /// With the text to start from.
+    Prompt(String),
+}
+
+/// What the UI asks of a view.
+#[derive(Debug, Clone)]
+
+pub enum Command {
+    /// Creates the view. `private`: no disk storage, nothing kept after the view closes.
+    Open { private: bool },
+    Navigate(String),
+    Back,
+    Forward,
+    Reload,
+    Stop,
+    /// Size in physical pixels.
+    Resize { width: u32, height: u32 },
+    Zoom(f32),
+    Input(Input),
+    Find { query: String, forward: bool },
+    StopFind,
+    /// Hidden views may throttle or sleep.
+    Visible(bool),
+    /// The user clicked outside the page: its dropdowns and menus close.
+    DismissPopups,
+    /// Stay with the page there is.
+    Stay,
+    /// The answer to an [`Event::Ask`].
+    Answer(u64, Answer),
+    /// The site of the view's page must ask for this again.
+    ForgetPermission(Permission),
+    /// The entry picked in an [`Event::Menu`], if any.
+    Pick(u64, Option<usize>),
+    /// The end of an [`Event::Dialog`]: OK, with the text typed, or cancelled.
+    Reply(u64, Option<String>),
+    /// The desktop's clipboard text, for the page to paste.
+    Clipboard(String),
+    Close,
+}
+
+/// Input for the page, in logical pixels relative to the page's top left corner.
+#[derive(Debug, Clone)]
+pub enum Input {
+    MouseMove { x: f32, y: f32 },
+    MouseButton { x: f32, y: f32, button: MouseButton, pressed: bool },
+    Wheel { x: f32, y: f32, dx: f32, dy: f32 },
+    MouseLeave,
+    /// A key, as a Linux evdev code (layout-independent; the engine applies the keymap).
+    Key { code: u32, pressed: bool },
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum MouseButton {
+    Left,
+    Middle,
+    Right,
+    Back,
+    Forward,
+}
+
+/// What a view tells the UI.
+#[derive(Debug, Clone)]
+pub enum Event {
+    Url(String),
+    Title(String),
+    /// `None` when the page has finished loading.
+    Progress(Option<f32>),
+    History { back: bool, forward: bool },
+    /// How many trackers (distinct hosts) were blocked on the page so far.
+    Blocked(u32),
+    Find { matches: u32, active: u32 },
+    /// The page wants a new window (a link with target=_blank, window.open), or the user wants a link
+    /// in one (middle click, Ctrl+click: behind the tab on screen): open it as a tab.
+    NewTab { url: String, behind: bool },
+    /// The engine shows the page itself, beneath our window, in this size (pixels) from the page
+    /// area's top left corner: the UI leaves a hole there. Engines that do this send no frames.
+    Painted(u32, u32),
+    /// The page opened a dropdown or a menu (the engine shows those itself, too).
+    PopupOpened(u64),
+    PopupClosed(u64),
+    /// The mouse cursor the page wants while the pointer is over it.
+    Cursor(iced::mouse::Interaction),
+    /// A download began, got further or ended (also after its tab was closed).
+    Download(crate::downloads::Download),
+    /// A tab opened for a page got a download instead: there is nothing in it.
+    NothingToShow,
+    /// The page wants something only the user can give.
+    Ask(Ask),
+    /// That question is settled or has become pointless.
+    AskOver(u64),
+    /// The browser was started once more, with this address (not from a view).
+    OpenedAgain(Option<String>),
+    /// The page uses the camera, the microphone or the screen right now, or has stopped.
+    Recording(bool),
+    /// What the page's site has been given (`true`) or refused.
+    Permissions(Vec<(Permission, bool)>),
+    /// The page opened a dropdown or menu that the UI must draw, at this box on the page (x, y, width,
+    /// height in pixels).
+    Menu { id: u64, at: [i32; 4], items: Vec<MenuItem> },
+    /// The page shows a message and waits.
+    Dialog { id: u64, kind: DialogKind, message: String },
+    /// That menu or dialog has become pointless.
+    Gone(u64),
+    /// The site seems to have no https. `url`: its address without. `left`: the page before is gone
+    /// already, from the screen if not from the history.
+    NoHttps { url: String, left: bool },
+    /// The page is gone: it crashed, or its engine cannot run.
+    Crashed(String),
+    /// The page closed itself.
+    Closed,
+    /// The page copied this text: it belongs on the desktop's clipboard.
+    Copied(String),
+}
+
+/// The UI's handle to all engines.
+pub struct Engines {
+    events: mpsc::UnboundedSender<(ViewId, Event)>,
+    chromium: Option<&'static crate::chromium::Chromium>,
+    remotes: crate::remote::Remotes,
+    /// Which engine each open view lives in.
+    views: std::collections::HashMap<ViewId, EngineKind>,
+    next: u64,
+}
+
+impl Engines {
+    /// Starts the engine threads. Their events go to `events`.
+    pub fn start(events: mpsc::UnboundedSender<(ViewId, Event)>) -> Self {
+        let chromium = crate::chromium::get();
+        if let Some(c) = chromium {
+            c.set_events(events.clone());
+        }
+        Self { events: events.clone(), chromium, remotes: crate::remote::Remotes::new(events), views: Default::default(), next: 1 }
+    }
+
+    pub fn open(&mut self, engine: EngineKind, private: bool) -> ViewId {
+        let id = ViewId(self.next);
+        self.next += 1;
+        self.views.insert(id, engine);
+        match engine {
+            EngineKind::Chromium => self.send(id, Command::Open { private }),
+            _ => self.remotes.open(id, engine, private),
+        }
+        id
+    }
+
+    pub fn send(&mut self, view: ViewId, command: Command) {
+        let engine = self.views.get(&view).copied();
+        if matches!(command, Command::Close) {
+            self.views.remove(&view);
+        }
+        match (engine, self.chromium) {
+            (Some(EngineKind::Chromium), Some(chromium)) => chromium.send(view, command),
+            (Some(_), _) if engine != Some(EngineKind::Chromium) => self.remotes.send(view, command),
+            (Some(EngineKind::Chromium), None) if matches!(command, Command::Open { .. }) => {
+                let why = crate::chromium::failure().unwrap_or("it did not start");
+                let _ = self.events.unbounded_send((view, Event::Crashed(format!("Chromium is not available: {why}"))));
+            }
+            _ => {}
+        }
+    }
+
+    /// Closes every view; the engines finish on their own threads.
+    pub fn close_all(&mut self) {
+        for view in self.views.keys().copied().collect::<Vec<_>>() {
+            self.send(view, Command::Close);
+        }
+        self.remotes.quit();
+    }
+
+    /// Passes settings on to the engines in helper processes.
+    pub fn configure(&mut self, rules: crate::remote::Rules) {
+        self.remotes.configure(rules);
+    }
+}

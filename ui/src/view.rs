@@ -1,0 +1,772 @@
+//! Everything on screen. One window: tab strip (also the title bar), toolbar, page.
+
+use crate::content::{Hole, Page as PageProgram};
+use crate::downloads::State;
+use crate::engine::{Answer, Ask, DialogKind, EngineKind, MenuItem, Permission};
+use crate::icons::Icon;
+use crate::settings::{Drm, SearchEngine, ThemeChoice};
+use crate::style::Look;
+use crate::{ADDRESS, Browser, DIALOG, FIND, Message, NEW_TAB_SEARCH, Page, PageDialog, PageMenu, Popup, SettingChange, Tab, address, blocker};
+use iced::widget::{
+    button, center, column, container, mouse_area, pick_list, popover, row, rule, scrollable, shader, space,
+    stack, svg, text, text_input, toggler,
+};
+use iced::{Alignment, Element, Fill, Length, Padding, Widget, mouse, window};
+
+const TAB_WIDTH: f32 = 220.0;
+const MIN_TAB_WIDTH: f32 = 64.0;
+
+impl Browser {
+    pub fn view(&self) -> Element<'_, Message> {
+        let look = self.look();
+        let chrome = container(column![self.tab_strip(look), self.toolbar(look), self.progress(look)])
+            .style(look.chrome());
+        let page = container(self.page(look)).width(Fill).height(Fill).style(look.page());
+        let body: Element<'_, Message> = column![chrome, page].boxed();
+        if self.maximized {
+            body
+        } else {
+            stack![body, resize_edges()].boxed()
+        }
+    }
+
+    fn tab_strip(&self, look: Look) -> Element<'_, Message> {
+        // Tabs share the strip, minus room for the new-tab button, the window buttons and a
+        // place to grab the window.
+        let room = (self.size.width - 8.0 - 36.0 - 3.0 * 42.0 - 80.0).max(MIN_TAB_WIDTH);
+        let width = (room / self.tabs.len() as f32 - 2.0).clamp(MIN_TAB_WIDTH, TAB_WIDTH);
+        let tabs = row(self.tabs.iter().enumerate().map(|(i, tab)| self.tab_button(look, tab, i == self.active, width)))
+            .spacing(2)
+            .clip(true);
+        let new_tab = icon_button(look, Icon::Plus, 15.0).on_press(Message::NewTab { private: false });
+        // The empty part of the strip is the window's title bar.
+        let grip = mouse_area(space().width(Fill).height(Fill))
+            .on_press(Message::Drag)
+            .on_double_click(Message::ToggleMaximize);
+        let controls = row![
+            window_button(look, Icon::Minimize, Message::Minimize, false),
+            window_button(look, if self.maximized { Icon::Restore } else { Icon::Maximize }, Message::ToggleMaximize, false),
+            window_button(look, Icon::Close, Message::Quit, true),
+        ]
+        .spacing(2);
+        container(row![tabs, new_tab, grip, controls].spacing(4).align_y(Alignment::Center))
+            .padding(Padding { top: 6.0, right: 6.0, bottom: 0.0, left: 8.0 })
+            .height(if self.settings.compact { 36 } else { 42 })
+            .boxed()
+    }
+
+    fn tab_button<'a>(&'a self, look: Look, tab: &'a Tab, active: bool, width: f32) -> Element<'a, Message> {
+        let marker: Element<'a, Message> = if tab.recording {
+            icon(Icon::Record, look.danger, 14.0)
+        } else if tab.private {
+            icon(Icon::Mask, look.private, 14.0)
+        } else if tab.page == Page::Web {
+            // The engine's colour, dimmed while loading.
+            let c = look.engine(tab.engine);
+            container(space().width(8).height(8))
+                .style(move |_| container::Style {
+                    background: Some(if tab.progress.is_some() { c.scale_alpha(0.35) } else { c }.into()),
+                    border: iced::Border::default().rounded(4),
+                    ..Default::default()
+                })
+                .boxed()
+        } else {
+            icon(if tab.page == Page::Settings { Icon::Settings } else { Icon::Search }, look.muted, 14.0)
+        };
+        let close = button(icon(Icon::Close, look.muted, 12.0))
+            .padding(3)
+            .style(look.plain())
+            .on_press(Message::CloseTab(tab.id));
+        let label = text(tab.label()).size(13).wrapping(text::Wrapping::None).ellipsis(text::Ellipsis::End);
+        let content = row![marker, container(label).width(Fill), close].spacing(8).align_y(Alignment::Center);
+        let tab_button = button(content)
+            .padding(Padding { top: 6.0, right: 6.0, bottom: 6.0, left: 10.0 })
+            .width(width)
+            .style(look.tab(active))
+            .on_press(Message::SelectTab(tab.id));
+        mouse_area(tab_button).on_middle_press(Message::CloseTab(tab.id)).boxed()
+    }
+
+    fn toolbar(&self, look: Look) -> Element<'_, Message> {
+        let tab = self.tab();
+        let web = tab.page == Page::Web;
+        let reload = if tab.progress.is_some() {
+            icon_button(look, Icon::Close, 16.0).on_press(Message::Stop)
+        } else {
+            icon_button(look, Icon::Reload, 16.0).on_press_maybe(web.then_some(Message::Reload))
+        };
+        let nav = row![
+            icon_button(look, Icon::Back, 18.0).on_press_maybe((web && tab.back).then_some(Message::Back)),
+            icon_button(look, Icon::Forward, 18.0).on_press_maybe((web && tab.forward).then_some(Message::Forward)),
+            reload,
+        ]
+        .spacing(2);
+        let menu = popover(
+            icon_button(look, Icon::Menu, 18.0).on_press(Message::Toggle(Popup::Menu)),
+            (self.popup == Some(Popup::Menu)).then(|| self.menu(look)),
+        )
+        .position(popover::Position::Bottom)
+        .gap(6)
+        .on_close(Message::ClosePopup);
+        let running: Vec<_> = self.downloads.iter().filter(|d| d.state == State::Running).collect();
+        let downloads: Element<'_, Message> = if self.downloads.is_empty() && self.popup != Some(Popup::Downloads) {
+            space().boxed()
+        } else {
+            let color = if running.is_empty() && !self.downloads_news { look.text } else { look.accent };
+            let total: Option<u64> = running.iter().map(|d| d.total).sum();
+            let done: Element<'_, Message> = match total.filter(|t| *t > 0) {
+                Some(total) => {
+                    let received: u64 = running.iter().map(|d| d.received).sum();
+                    text(format!("{}%", received * 100 / total)).size(12).color(look.muted).boxed()
+                }
+                None => space().boxed(),
+            };
+            let button = button(row![icon(Icon::Download, color, 18.0), done].spacing(4).align_y(Alignment::Center))
+                .padding(6)
+                .style(look.plain())
+                .on_press(Message::Toggle(Popup::Downloads));
+            popover(button, (self.popup == Some(Popup::Downloads)).then(|| self.downloads_popup(look)))
+                .position(popover::Position::Bottom)
+                .gap(6)
+                .on_close(Message::ClosePopup)
+                .boxed()
+        };
+        container(row![nav, self.address_field(look), downloads, menu].spacing(8).align_y(Alignment::Center))
+            .padding(Padding { top: 6.0, right: 8.0, bottom: 6.0, left: 8.0 })
+            .style(look.page())
+            .boxed()
+    }
+
+    fn address_field(&self, look: Look) -> Element<'_, Message> {
+        let tab = self.tab();
+        let web = tab.page == Page::Web;
+        let editing = self.editing.is_some();
+        let value: &str = match (&self.editing, tab.page) {
+            (Some(text), _) => text,
+            (None, Page::Web) => &tab.shown,
+            (None, Page::Settings) => "browser://settings",
+            (None, Page::NewTab) => "",
+        };
+        let input = text_input(self.settings.search.placeholder(), value)
+            .id(ADDRESS)
+            .on_input(Message::AddressEdited)
+            .on_submit(Message::AddressSubmitted)
+            .size(14)
+            .padding(Padding { top: 6.0, right: 4.0, bottom: 6.0, left: 4.0 })
+            .style(look.bare_input());
+
+        let lead: Element<'_, Message> = if web && !editing {
+            let pill = button(row![text(tab.engine.name()).size(12), icon(Icon::Down, look.engine(tab.engine), 11.0)].spacing(4).align_y(Alignment::Center))
+                .padding(Padding { top: 3.0, right: 6.0, bottom: 3.0, left: 8.0 })
+                .style(look.pill(tab.engine))
+                .on_press(Message::Toggle(Popup::Engine));
+            let pill = popover(pill, (self.popup == Some(Popup::Engine)).then(|| self.engine_popup(look)))
+                .position(popover::Position::Bottom)
+                .gap(8)
+                .on_close(Message::ClosePopup);
+            let security = if address::is_secure(&tab.url) {
+                icon(Icon::Lock, look.muted, 14.0)
+            } else {
+                icon(Icon::Warning, look.danger, 14.0)
+            };
+            let security = button(security).padding(3).style(look.plain()).on_press(Message::Toggle(Popup::Site));
+            let security = popover(security, (self.popup == Some(Popup::Site)).then(|| self.site_popup(look)))
+                .position(popover::Position::Bottom)
+                .gap(8)
+                .on_close(Message::ClosePopup);
+            row![pill, security].spacing(8).align_y(Alignment::Center).boxed()
+        } else {
+            icon(Icon::Search, look.muted, 15.0)
+        };
+
+        let shield: Element<'_, Message> = if web {
+            let allowed = tab.site().is_some_and(|s| self.settings.trackers_allowed.contains(&s));
+            let on = self.settings.block_trackers && !allowed && tab.engine.blocks_trackers() && blocker::ready();
+            let badge: Element<'_, Message> = if on && tab.blocked > 0 {
+                text(tab.blocked.to_string()).size(11).color(look.muted).boxed()
+            } else {
+                space().boxed()
+            };
+            let button = button(row![icon(if on { Icon::Shield } else { Icon::ShieldOff }, if on { look.accent } else { look.muted }, 16.0), badge].spacing(3).align_y(Alignment::Center))
+                .padding(4)
+                .style(look.plain())
+                .on_press(Message::Toggle(Popup::Shield));
+            popover(button, (self.popup == Some(Popup::Shield)).then(|| self.shield_popup(look)))
+                .position(popover::Position::Bottom)
+                .gap(8)
+                .on_close(Message::ClosePopup)
+                .boxed()
+        } else {
+            space().boxed()
+        };
+
+        let focused = editing;
+        container(row![lead, input, shield].spacing(6).align_y(Alignment::Center))
+            .padding(Padding { top: 2.0, right: 6.0, bottom: 2.0, left: 8.0 })
+            .width(Fill)
+            .style(look.field(focused))
+            .boxed()
+    }
+
+    fn progress(&self, look: Look) -> Element<'_, Message> {
+        let line = match self.tab().progress {
+            Some(p) => {
+                // Never shown as empty: a fresh load already shows a little progress.
+                let done = (p.clamp(0.0, 1.0) * 0.9 + 0.1) * 1000.0;
+                row![
+                    container(space()).width(Length::FillPortion(done as u16)).height(2).style(look.bar(look.accent)),
+                    container(space()).width(Length::FillPortion(1000 - done as u16)).height(2),
+                ]
+                .boxed()
+            }
+            None => space().height(2).boxed(),
+        };
+        container(line).style(look.page()).boxed()
+    }
+
+    fn page(&self, look: Look) -> Element<'_, Message> {
+        let tab = self.tab();
+        match tab.page {
+            Page::NewTab => self.new_tab_page(look),
+            Page::Settings => self.settings_page(look),
+            Page::Web => {
+                let Some(view) = tab.view else { return space().boxed() };
+                if let Some(why) = &tab.crashed {
+                    return self.crashed_page(look, why);
+                }
+                if let Some((url, _)) = &tab.plain {
+                    return self.plain_page(look, url);
+                }
+                let page = shader(PageProgram {
+                    view,
+                    cursor: tab.cursor,
+                    on_input: |_, input| Message::Page(input),
+                    on_place: Message::PagePlace,
+                })
+                .width(Fill)
+                .height(Fill);
+                // Around a page that is smaller than its area (during a resize) the UI shows.
+                let hole = tab.painted.map_or((0.0, 0.0), |(w, h)| (w as f32 / self.scale, h as f32 / self.scale));
+                let mut layers = stack![page, shader(Hole).width(hole.0).height(hole.1)];
+                if self.find.is_some() {
+                    layers = layers.push(container(self.find_bar(look)).align_right(Fill).padding(12).boxed());
+                }
+                if let Some(ask) = tab.asks.first() {
+                    layers = layers.push(container(self.ask_box(look, ask)).align_left(Fill).padding(12).boxed());
+                }
+                if let Some(menu) = &tab.menu {
+                    layers = layers.push(self.page_menu(look, menu));
+                }
+                if let Some(dialog) = &tab.dialog {
+                    layers = layers.push(container(self.page_dialog(look, tab, dialog)).center_x(Fill).padding(24).boxed());
+                }
+                layers.boxed()
+            }
+        }
+    }
+
+    /// A dropdown or menu the page asked for, below its box or, where there is no room, above it.
+    fn page_menu<'a>(&self, look: Look, menu: &'a PageMenu) -> Element<'a, Message> {
+        const ROW: f32 = 28.0;
+        let mut list = column![];
+        for (i, item) in menu.items.iter().enumerate() {
+            list = list.push(match item {
+                MenuItem::Entry { label, enabled, chosen } => {
+                    let label = text(label).size(13).wrapping(text::Wrapping::None).ellipsis(text::Ellipsis::End);
+                    let label = if *enabled { label } else { label.color(look.muted) };
+                    let mark: Element<'_, Message> = if *chosen { icon(Icon::Check, look.accent, 13.0) } else { space().width(13).boxed() };
+                    button(row![mark, label].spacing(6).align_y(Alignment::Center))
+                        .padding(Padding { top: 0.0, right: 10.0, bottom: 0.0, left: 6.0 })
+                        .width(Fill)
+                        .height(ROW)
+                        .style(look.row(menu.current == Some(i)))
+                        .on_press_maybe(enabled.then_some(Message::MenuPick(menu.id, Some(i))))
+                        .boxed()
+                }
+                MenuItem::Heading(label) => container(text(label).size(11).color(look.muted)).padding(6).height(ROW).boxed(),
+                MenuItem::Line => container(rule::horizontal(1)).padding(4).boxed(),
+            });
+        }
+        let lines = menu.items.iter().filter(|i| **i == MenuItem::Line).count() as f32;
+        let [x, y, w, h] = menu.at.map(|v| v as f32 / self.scale);
+        let (area_w, area_h) = self.page_size;
+        let longest = menu.items.iter().map(|i| if let MenuItem::Entry { label, .. } = i { label.chars().count() } else { 0 }).max().unwrap_or(0);
+        let width = w.max((longest as f32 * 7.5 + 50.0).clamp(120.0, 420.0)).min(area_w);
+        let wanted = (menu.items.len() as f32 - lines) * ROW + lines * 9.0 + 10.0;
+        let (below, above) = (area_h - (y + h), y);
+        let (top, height) = if wanted <= below || below >= above {
+            (y + h, wanted.min(below.max(ROW)))
+        } else {
+            (y - wanted.min(above), wanted.min(above))
+        };
+        let left = x.min(area_w - width).max(0.0);
+        let list = container(scrollable(list)).padding(4).width(width).height(height).style(look.popup());
+        // A press anywhere else closes it.
+        let outside = mouse_area(space().width(Fill).height(Fill))
+            .on_press(Message::MenuPick(menu.id, None))
+            .on_right_press(Message::MenuPick(menu.id, None));
+        stack![outside, container(list).padding(Padding { top: top.max(0.0), right: 0.0, bottom: 0.0, left })].boxed()
+    }
+
+    /// alert() and its like: clearly the page's words, not ours.
+    fn page_dialog<'a>(&self, look: Look, tab: &Tab, dialog: &'a PageDialog) -> Element<'a, Message> {
+        let site = tab.site().unwrap_or_else(|| "This page".into());
+        let mut body = column![
+            text(format!("{site} says")).size(12).color(look.muted),
+            container(scrollable(text(&dialog.message).size(14))).height(iced::Shrink.max(300)),
+        ]
+        .spacing(10);
+        if matches!(dialog.kind, DialogKind::Prompt(_)) {
+            body = body.push(
+                text_input("", &dialog.text)
+                    .id(DIALOG)
+                    .on_input(Message::DialogText)
+                    .on_submit(Message::DialogDone(dialog.id, true))
+                    .size(14)
+                    .padding(8)
+                    .style(look.input())
+                    .boxed(),
+            );
+        }
+        let choice = |label: &'static str, ok: bool| {
+            button(text(label).size(13)).padding(Padding { top: 6.0, right: 16.0, bottom: 6.0, left: 16.0 }).on_press(Message::DialogDone(dialog.id, ok))
+        };
+        let mut choices = row![space().width(Fill)].spacing(8);
+        if dialog.kind != DialogKind::Alert {
+            choices = choices.push(choice("Cancel", false).style(look.row(false)).boxed());
+        }
+        choices = choices.push(choice("OK", true).style(look.primary()).boxed());
+        popup_box(look, body.push(choices.boxed()), 420.0)
+    }
+
+    fn plain_page<'a>(&self, look: Look, url: &str) -> Element<'a, Message> {
+        let site = address::site(url).unwrap_or_default();
+        let choice = |label: &'static str, yes: bool| button(text(label).size(13)).padding(10).on_press(Message::OpenPlain(yes));
+        let body = column![
+            text(format!("{site} has no encrypted connection")).size(20),
+            text("Others on the network could read what you do there, and change what you see.").size(13).color(look.muted),
+            row![choice("Open anyway", true).style(look.row(false)), choice("Go back", false).style(look.primary())].spacing(8),
+            text("\"Open anyway\" holds for this site until you close the browser.").size(11).color(look.muted),
+        ]
+        .spacing(14)
+        .align_x(Alignment::Center);
+        center(body).style(look.page()).boxed()
+    }
+
+    fn crashed_page<'a>(&self, look: Look, why: &'a str) -> Element<'a, Message> {
+        let body = column![
+            text("This page is not working").size(20),
+            text(why).size(13).color(look.muted),
+            button(text("Try again").size(13)).padding(10).style(look.primary()).on_press(Message::Reload),
+        ]
+        .spacing(14)
+        .align_x(Alignment::Center);
+        center(body).style(look.page()).boxed()
+    }
+
+    fn new_tab_page(&self, look: Look) -> Element<'_, Message> {
+        let value = self.editing.as_deref().unwrap_or("");
+        let search = text_input(self.settings.search.placeholder(), value)
+            .id(NEW_TAB_SEARCH)
+            .on_input(Message::AddressEdited)
+            .on_submit(Message::AddressSubmitted)
+            .size(17)
+            .padding(14)
+            .style(look.input());
+        let engine = self.settings.default_engine;
+        let private = self.tab().private;
+        let note = if private {
+            text("Private tab: nothing from this tab is kept after it closes.").size(13).color(look.private)
+        } else {
+            text(format!("Pages open with {} unless you choose another engine for a site.", engine.name()))
+                .size(13)
+                .color(look.muted)
+        };
+        center(column![search, note].spacing(14).width(Fill.max(640)).align_x(Alignment::Center))
+            .padding(Padding { top: 0.0, right: 24.0, bottom: 120.0, left: 24.0 })
+            .boxed()
+    }
+
+    fn engine_popup(&self, look: Look) -> Element<'_, Message> {
+        let tab = self.tab();
+        let site = tab.site().unwrap_or_default();
+        let remembered = self.settings.site_engines.get(&site).copied();
+        let mut list = column![text("Engine for this tab").size(12).color(look.muted)].spacing(4);
+        for engine in EngineKind::ALL {
+            let selected = engine == tab.engine;
+            let dot = container(space().width(8).height(8)).style(move |_| container::Style {
+                background: Some(look.engine(engine).into()),
+                border: iced::Border::default().rounded(4),
+                ..Default::default()
+            });
+            let check: Element<'_, Message> = if selected { icon(Icon::Check, look.accent, 14.0) } else { space().width(14).boxed() };
+            let here = engine.available();
+            let note = match (here, engine) {
+                (true, _) => engine.note(),
+                (_, EngineKind::Ladybird) => "Not connected yet",
+                _ => "Not installed",
+            };
+            let label = column![text(engine.name()).size(14), text(note).size(11).color(look.muted)].spacing(1);
+            list = list.push(
+                button(row![dot, container(label).width(Fill), check].spacing(10).align_y(Alignment::Center))
+                    .padding(Padding { top: 6.0, right: 8.0, bottom: 6.0, left: 8.0 })
+                    .width(Fill)
+                    .style(look.row(selected))
+                    .on_press_maybe(here.then_some(Message::UseEngine(engine)))
+                    .boxed(),
+            );
+        }
+        let remember = toggler(remembered.is_some())
+            .label(format!("Always use {} for {site}", tab.engine.name()))
+            .text_size(13)
+            .on_toggle(Message::RememberEngine);
+        let default = text(format!("Other sites: {} (Settings)", self.settings.default_engine.name())).size(11).color(look.muted);
+        popup_box(look, column![list, rule::horizontal(1), remember, default].spacing(10), 300.0)
+    }
+
+    /// A page's question, at the top of the page area.
+    fn ask_box<'a>(&self, look: Look, ask: &'a Ask) -> Element<'a, Message> {
+        let mut wishes = column![].spacing(4);
+        for wish in &ask.wishes {
+            wishes = wishes.push(text(format!("•  {}", wish.texts().1)).size(13).boxed());
+        }
+        let answer = |label: &'static str, answer: Answer| {
+            button(text(label).size(13)).padding(Padding { top: 6.0, right: 14.0, bottom: 6.0, left: 14.0 }).on_press(Message::Answer(ask.id, answer))
+        };
+        // Screen sharing is asked for every time, and some answers Chromium does not keep.
+        let keeps = !ask.wishes.iter().any(|w| matches!(w, Permission::ShareScreen | Permission::Files | Permission::Storage));
+        let note = if keeps { "Your answer is kept. Change it under the lock in the address bar." } else { "Only this time." };
+        let body = column![
+            row![
+                container(text(format!("{} wants to", ask.site)).size(14)).width(Fill),
+                icon_button(look, Icon::Close, 14.0).on_press(Message::Answer(ask.id, Answer::NotNow)),
+            ]
+            .align_y(Alignment::Center),
+            wishes,
+            text(note).size(11).color(look.muted),
+            row![space().width(Fill), answer("Block", Answer::Block).style(look.row(false)), answer("Allow", Answer::Allow).style(look.primary())].spacing(8),
+        ]
+        .spacing(10);
+        popup_box(look, body, 340.0)
+    }
+
+    fn site_popup(&self, look: Look) -> Element<'_, Message> {
+        let tab = self.tab();
+        let title = if !address::is_secure(&tab.url) {
+            text("Not secure: others on the network can read and change this page").size(14).color(look.danger)
+        } else if tab.url.starts_with("https://") {
+            text("The connection to this site is encrypted").size(14)
+        } else {
+            text("This page comes from your own computer").size(14)
+        };
+        let mut list = column![].spacing(6);
+        for (permission, given) in &tab.permissions {
+            list = list.push(
+                row![
+                    text(permission.texts().0).size(13).width(Fill),
+                    text(if *given { "Allowed" } else { "Blocked" }).size(12).color(if *given { look.accent } else { look.muted }),
+                    button(text("Ask again").size(12)).padding(4).style(look.row(false)).on_press(Message::ForgetPermission(*permission)),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center)
+                .boxed(),
+            );
+        }
+        if tab.permissions.is_empty() {
+            list = list.push(text("It has no special permissions.").size(12).color(look.muted).boxed());
+        }
+        popup_box(look, column![title, rule::horizontal(1), list].spacing(10), 320.0)
+    }
+
+    fn shield_popup(&self, look: Look) -> Element<'_, Message> {
+        let tab = self.tab();
+        let site = tab.site().unwrap_or_default();
+        let allowed = self.settings.trackers_allowed.contains(&site);
+        if !tab.engine.blocks_trackers() {
+            return popup_box(look, text(format!("No tracker blocking in {} yet", tab.engine.name())).size(14), 320.0);
+        }
+        let header = if !self.settings.block_trackers {
+            text("Tracker blocking is off in Settings").size(14)
+        } else if allowed {
+            text(format!("Trackers allowed on {site}")).size(14)
+        } else if !blocker::ready() {
+            text("Nothing is blocked yet: the blocklists are still being downloaded").size(14)
+        } else {
+            text(match tab.blocked {
+                0 => "No trackers found on this page".to_owned(),
+                1 => "1 tracker blocked on this page".to_owned(),
+                n => format!("{n} trackers blocked on this page"),
+            })
+            .size(14)
+        };
+        let trackers = toggler(self.settings.block_trackers && !allowed)
+            .label("Block trackers and foreign cookies on this site")
+            .text_size(13)
+            .on_toggle_maybe(self.settings.block_trackers.then_some(|on: bool| Message::AllowTrackers(!on)));
+        popup_box(look, column![header, rule::horizontal(1), trackers].spacing(10), 320.0)
+    }
+
+    fn downloads_popup(&self, look: Look) -> Element<'_, Message> {
+        let running = self.downloads.iter().filter(|d| d.state == State::Running).count();
+        let title = if self.quit_asked && running > 0 {
+            text(match running {
+                1 => "A download is still running. Close again to stop it.".to_owned(),
+                n => format!("{n} downloads are still running. Close again to stop them."),
+            })
+            .size(14)
+            .color(look.danger)
+        } else {
+            text(if self.downloads.is_empty() { "No downloads yet" } else { "Downloads" }).size(14)
+        };
+        let clear: Element<'_, Message> = if self.downloads.len() > running {
+            button(text("Clear list").size(12).color(look.muted)).padding(4).style(look.plain()).on_press(Message::ClearDownloads).boxed()
+        } else {
+            space().boxed()
+        };
+        let mut list = column![].spacing(2);
+        for d in &self.downloads {
+            let name = text(d.name()).size(13).wrapping(text::Wrapping::None).ellipsis(text::Ellipsis::Middle);
+            let status = text(d.status()).size(11).color(if matches!(d.state, State::Failed(_)) { look.danger } else { look.muted });
+            let mut about = column![name, status].spacing(2);
+            if let (State::Running, Some(total)) = (&d.state, d.total) {
+                let done = (d.received.min(total) * 1000 / total) as u16;
+                about = about.push(
+                    row![
+                        container(space()).width(Length::FillPortion(done.max(1))).height(3).style(look.bar(look.accent)),
+                        container(space()).width(Length::FillPortion(1000 - done.min(999))).height(3).style(look.bar(look.muted.scale_alpha(0.3))),
+                    ]
+                    .boxed(),
+                );
+            }
+            let action: Element<'_, Message> = match d.state {
+                State::Running => icon_button(look, Icon::Close, 14.0).on_press(Message::CancelDownload(d.id)).boxed(),
+                State::Done => icon_button(look, Icon::Folder, 16.0).on_press(Message::ShowDownload(d.id)).boxed(),
+                _ => space().boxed(),
+            };
+            let open = button(container(about).width(Fill))
+                .padding(Padding { top: 6.0, right: 8.0, bottom: 6.0, left: 8.0 })
+                .width(Fill)
+                .style(look.row(false))
+                .on_press_maybe((d.state == State::Done).then_some(Message::OpenDownload(d.id)));
+            list = list.push(row![open, action].spacing(4).align_y(Alignment::Center).boxed());
+        }
+        let list = container(scrollable(list).spacing(4)).height(iced::Shrink.max(420));
+        popup_box(look, column![row![container(title).width(Fill), clear].align_y(Alignment::Center), list].spacing(8), 360.0)
+    }
+
+    fn menu(&self, look: Look) -> Element<'_, Message> {
+        let item = |label: &'static str, keys: &'static str, message: Message| {
+            button(row![text(label).size(13).width(Fill), text(keys).size(12).color(look.muted)].align_y(Alignment::Center))
+                .padding(Padding { top: 7.0, right: 10.0, bottom: 7.0, left: 10.0 })
+                .width(Fill)
+                .style(look.row(false))
+                .on_press(message)
+        };
+        let zoom = self.tab().zoom;
+        let zoom_row = row![
+            text("Zoom").size(13).width(Fill),
+            button(text("−").size(14)).padding(Padding::from([2, 10])).style(look.plain()).on_press(Message::ZoomBy(-0.1)),
+            button(text(format!("{:.0}%", zoom * 100.0)).size(12)).padding(Padding::from([2, 6])).style(look.plain()).on_press(Message::ZoomReset),
+            button(text("+").size(14)).padding(Padding::from([2, 10])).style(look.plain()).on_press(Message::ZoomBy(0.1)),
+        ]
+        .align_y(Alignment::Center)
+        .padding(Padding { top: 0.0, right: 4.0, bottom: 0.0, left: 10.0 });
+        popup_box(
+            look,
+            column![
+                item("New tab", "Ctrl+T", Message::NewTab { private: false }),
+                item("New private tab", "Ctrl+Shift+P", Message::NewTab { private: true }),
+                item("Reopen closed tab", "Ctrl+Shift+T", Message::ReopenTab),
+                rule::horizontal(1),
+                item("Downloads", "Ctrl+J", Message::Toggle(Popup::Downloads)),
+                item("Find in page", "Ctrl+F", Message::FindOpen),
+                zoom_row,
+                rule::horizontal(1),
+                item("Settings", "Ctrl+,", Message::OpenSettings),
+                item("Quit", "Ctrl+Q", Message::Quit),
+            ]
+            .spacing(2),
+            260.0,
+        )
+    }
+
+    fn find_bar(&self, look: Look) -> Element<'_, Message> {
+        let Some(find) = &self.find else { return space().boxed() };
+        let count = if find.query.is_empty() {
+            String::new()
+        } else if find.matches == 0 {
+            "No matches".into()
+        } else {
+            format!("{} of {}", find.active, find.matches)
+        };
+        let bar = row![
+            text_input("Find in page", &find.query)
+                .id(FIND)
+                .on_input(Message::FindEdited)
+                .on_submit(Message::FindNext(true))
+                .size(13)
+                .padding(7)
+                .width(220)
+                .style(look.input()),
+            text(count).size(12).color(look.muted).width(72),
+            icon_button(look, Icon::Up, 15.0).on_press(Message::FindNext(false)),
+            icon_button(look, Icon::Down, 15.0).on_press(Message::FindNext(true)),
+            icon_button(look, Icon::Close, 14.0).on_press(Message::FindClose),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center);
+        container(bar).padding(8).style(look.popup()).boxed()
+    }
+
+    fn settings_page(&self, look: Look) -> Element<'_, Message> {
+        let s = &self.settings;
+        let section = |title: &'static str, body: Element<'static, Message>| -> Element<'static, Message> {
+            column![
+                text(title).size(15),
+                container(body).padding(16).width(Fill).style(look.card()),
+            ]
+            .spacing(8)
+            .boxed()
+        };
+        let line = |label: &'static str, hint: &'static str, control: Element<'static, Message>| -> Element<'static, Message> {
+            row![
+                column![text(label).size(14), text(hint).size(12).color(look.muted)].spacing(2).width(Fill),
+                control,
+            ]
+            .spacing(16)
+            .align_y(Alignment::Center)
+            .boxed()
+        };
+
+        let mut rules = column![].spacing(6);
+        if s.site_engines.is_empty() {
+            rules = rules.push(text("No site rules yet. Pick an engine for a site from the address bar.").size(12).color(look.muted).boxed());
+        }
+        for (site, engine) in &s.site_engines {
+            let site_name = site.clone();
+            rules = rules.push(
+                row![
+                    text(site.clone()).size(13).width(Fill),
+                    pick_list(Some(*engine), EngineKind::ALL, EngineKind::to_string)
+                        .on_select(move |e| Message::Set(SettingChange::SiteEngine(site_name.clone(), e)))
+                        .text_size(13),
+                    icon_button(look, Icon::Close, 13.0).on_press(Message::ForgetSite(site.clone())),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .boxed(),
+            );
+        }
+
+        let engines = column![
+            line(
+                "Default engine",
+                "Used for every site without a rule of its own.",
+                pick_list(Some(s.default_engine), EngineKind::ALL.into_iter().filter(|e| e.available()).collect::<Vec<_>>(), EngineKind::to_string)
+                    .on_select(|e| Message::Set(SettingChange::DefaultEngine(e)))
+                    .text_size(13)
+                    .boxed(),
+            ),
+            rule::horizontal(1),
+            text("Site rules").size(13).color(look.muted),
+            rules,
+        ]
+        .spacing(12);
+
+        let search = line(
+            "Search engine",
+            "Used when the address bar gets words instead of an address.",
+            pick_list(Some(s.search), SearchEngine::ALL, SearchEngine::to_string)
+                .on_select(|e| Message::Set(SettingChange::Search(e)))
+                .text_size(13)
+                .boxed(),
+        );
+
+        let privacy = column![
+            line("Block trackers", "And most ads, which track too. Lists: EasyList, EasyPrivacy and those for your language.",
+                toggler(s.block_trackers).on_toggle(|on| Message::Set(SettingChange::BlockTrackers(on))).boxed()),
+            line("Block cookies from other sites", "They follow you from site to site. Some logins need them: allow them per site with the shield.",
+                toggler(s.block_foreign_cookies).on_toggle(|on| Message::Set(SettingChange::ForeignCookies(on))).boxed()),
+            line("HTTPS only", "Encrypted connections, except on your own network. Asks before opening a site that has none.",
+                toggler(s.https_only).on_toggle(|on| Message::Set(SettingChange::HttpsOnly(on))).boxed()),
+            line("Protected media", "Not connected to real pages yet.",
+                toggler(s.drm == Drm::Ask).on_toggle(|on| Message::Set(SettingChange::Drm(on))).boxed()),
+            line("Clear data on exit", "Cookies, logins, history, cache and permission answers go when you close the browser.",
+                toggler(s.clear_on_exit).on_toggle(|on| Message::Set(SettingChange::ClearOnExit(on))).boxed()),
+        ]
+        .spacing(14);
+
+        let appearance = column![
+            line("Theme", "",
+                pick_list(Some(s.theme), ThemeChoice::ALL, ThemeChoice::to_string)
+                    .on_select(|t| Message::Set(SettingChange::Theme(t)))
+                    .text_size(13)
+                    .boxed()),
+            line("Compact", "A lower tab strip.",
+                toggler(s.compact).on_toggle(|on| Message::Set(SettingChange::Compact(on))).boxed()),
+        ]
+        .spacing(14);
+
+        let content = column![
+            text("Settings").size(24),
+            section("Engines", engines.boxed()),
+            section("Search", search),
+            section("Privacy", privacy.boxed()),
+            section("Appearance", appearance.boxed()),
+        ]
+        .spacing(24)
+        .width(Fill.max(720));
+        scrollable(container(content).center_x(Fill).padding(32)).boxed()
+    }
+}
+
+fn icon<'a>(icon: Icon, color: iced::Color, size: f32) -> Element<'a, Message> {
+    svg(icon.handle()).width(size).height(size).style(Look::icon(color)).boxed()
+}
+
+fn icon_button<'a>(look: Look, which: Icon, size: f32) -> button::Button<'a, Message> {
+    button(container(icon(which, look.text, size)).center(size + 12.0).boxed())
+        .padding(0)
+        .style(look.plain())
+}
+
+fn window_button<'a>(look: Look, which: Icon, message: Message, close: bool) -> Element<'a, Message> {
+    button(container(icon(which, look.text, 14.0)).center_x(40).center_y(28))
+        .padding(0)
+        .style(if close { Box::new(look.close()) as Box<dyn Fn(&_, _) -> _> } else { Box::new(look.plain()) })
+        .on_press(message)
+        .boxed()
+}
+
+fn popup_box<'a>(look: Look, content: impl Widget<Message> + 'a, width: f32) -> Element<'a, Message> {
+    container(content).padding(12).width(width).style(look.popup()).boxed()
+}
+
+/// Thin areas along the window's edges that resize it (the window has no system frame).
+fn resize_edges<'a>() -> Element<'a, Message> {
+    use window::Direction as D;
+    const E: f32 = 5.0;
+    let edge = |w: Length, h: Length, d: D, cursor: mouse::Interaction| -> Element<'a, Message> {
+        mouse_area(space().width(w).height(h)).on_press(Message::DragResize(d)).interaction(cursor).boxed()
+    };
+    let corner = |d: D, cursor| edge(Length::Fixed(E * 2.0), Length::Fixed(E * 2.0), d, cursor);
+    column![
+        row![
+            corner(D::NorthWest, mouse::Interaction::ResizingDiagonallyDown),
+            edge(Fill, Length::Fixed(E), D::North, mouse::Interaction::ResizingVertically),
+            corner(D::NorthEast, mouse::Interaction::ResizingDiagonallyUp),
+        ],
+        row![
+            edge(Length::Fixed(E), Fill, D::West, mouse::Interaction::ResizingHorizontally),
+            space().width(Fill),
+            edge(Length::Fixed(E), Fill, D::East, mouse::Interaction::ResizingHorizontally),
+        ]
+        .height(Fill),
+        row![
+            corner(D::SouthWest, mouse::Interaction::ResizingDiagonallyUp),
+            edge(Fill, Length::Fixed(E), D::South, mouse::Interaction::ResizingVertically),
+            corner(D::SouthEast, mouse::Interaction::ResizingDiagonallyDown),
+        ],
+    ]
+    .boxed()
+}

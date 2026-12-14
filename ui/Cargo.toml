@@ -1,0 +1,28 @@
+[package]
+name = "browser"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# iced's development branch, pinned.
+iced = { git = "https://github.com/iced-rs/iced", rev = "1778a675d3183f40c2e7cc2ab3234fe03cdba734", default-features = false, features = [
+    "wgpu", "crisp", "thread-pool", "linux-theme-detection", "x11", "wayland", "wayland-dlopen", "svg", "advanced",
+] }
+bytemuck = "1"
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
+serde_json = "1"
+url = "2"
+# The Chromium engine: CEF (matches Arch's cef 158.0.7) drawing into our own Wayland compositor.
+cef = { version = "=158.1.1", default-features = false }
+smithay = { git = "https://github.com/Smithay/smithay", rev = "385347e83565e46de0379283e0e8209a4b6bcd55", default-features = false, features = ["wayland_frontend", "backend_drm"] }
+libc = "0.2"
+# Passing pages on to the desktop, over the UI's own (libwayland) connection.
+wayland-client = { version = "0.31", features = ["system"] }
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+calloop-wayland-source = "0.4"
+raw-window-handle = "0.6"
+adblock = { version = "0.13.7", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling", "css-validation"] }
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "file_chooser"] }

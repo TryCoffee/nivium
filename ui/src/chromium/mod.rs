@@ -1,0 +1,1039 @@
+//! The Chromium engine: CEF in this process, drawing into our own Wayland compositor
+//! (`compositor.rs`), which passes its finished GPU buffers on to the desktop (`desktop.rs`): no
+//! capture, no copy, no UI redraw.
+//!
+//! Start-up order matters: `subprocess()` first in `main` (CEF runs its helper processes from this
+//! binary), then `start()` (compositor, then CEF pointed at it), then the UI.
+
+mod asks;
+pub mod compositor;
+mod desktop;
+mod download;
+mod hide;
+pub mod privacy;
+
+use crate::engine::{Command, EngineKind, Event, Input, MouseButton, ViewId};
+use crate::profile;
+use cef::{args::Args, *};
+use compositor::ToCompositor;
+use iced::futures::channel::mpsc;
+use crate::blocker::{self, Verdict};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+type Events = Arc<Mutex<Option<mpsc::UnboundedSender<(ViewId, Event)>>>>;
+
+static CHROMIUM: OnceLock<Chromium> = OnceLock::new();
+static FAILURE: OnceLock<String> = OnceLock::new();
+
+/// Why there is no Chromium, if there is none.
+pub fn failure() -> Option<&'static str> {
+    FAILURE.get().map(String::as_str)
+}
+
+pub fn failed(why: String) {
+    let _ = FAILURE.set(why);
+}
+
+/// The data folders of all engines.
+fn data_dirs() -> impl Iterator<Item = std::path::PathBuf> {
+    let others = EngineKind::ALL.into_iter().filter(|e| *e != EngineKind::Chromium);
+    std::iter::once(data_dir()).chain(others.map(crate::remote::data_dir))
+}
+
+pub fn get() -> Option<&'static Chromium> {
+    CHROMIUM.get()
+}
+
+pub struct Chromium {
+    compositor: compositor::Handle,
+    shared: Arc<Shared>,
+    lock: Mutex<Option<profile::Lock>>,
+}
+
+struct Shared {
+    events: Events,
+    views: Mutex<HashMap<ViewId, View>>,
+    downloads: Mutex<Vec<download::Active>>,
+    next_download: std::sync::atomic::AtomicU64,
+    asks: Mutex<Vec<asks::Pending>>,
+    next_ask: std::sync::atomic::AtomicU64,
+}
+
+#[derive(Default)]
+struct View {
+    browser: Option<Browser>,
+    /// Commands that arrived before the page existed.
+    pending: Vec<Command>,
+    private: bool,
+    created: bool,
+    last_find: String,
+    /// Hosts whose requests were blocked on the current page.
+    blocked: HashSet<String>,
+    /// What its site has been given or refused, as last told to the UI.
+    permissions: Vec<(crate::engine::Permission, bool)>,
+    /// It has shown a page.
+    shown: bool,
+    /// Its tab is closed; it only waits for its downloads.
+    closing: bool,
+    /// The https address we sent the tab to, until it answers.
+    hoping: Option<String>,
+    /// The page in the tab, or the one just arriving there.
+    page: String,
+}
+
+impl Shared {
+    fn send(&self, view: ViewId, event: Event) {
+        if let Some(tx) = self.events.lock().unwrap().as_ref() {
+            let _ = tx.unbounded_send((view, event));
+        }
+    }
+
+    /// The tab has another page (`new`: certainly, even at the same address): its count of blocked
+    /// trackers starts over.
+    fn page_changed(&self, id: ViewId, view: &mut View, url: String, new: bool) {
+        let new = new || crate::address::site(&url) != crate::address::site(&view.page);
+        view.page = url;
+        if new {
+            self.page_left(id);
+        }
+        if new && !view.blocked.is_empty() {
+            view.blocked.clear();
+            self.send(id, Event::Blocked(0));
+        }
+    }
+}
+
+// ---------------------------------------------------------------- process start
+
+/// Features of Chromium that are off.
+const OFF: [&str; 13] = [
+    // Replaced by ours: this turn to https ends on a question that CEF cannot show (see `privacy.rs`).
+    "HttpsUpgrades",
+    "HttpsFirstBalancedMode",
+    "HttpsFirstBalancedModeAutoEnable",
+    "HttpsFirstModeV2ForEngagedSites",
+    "HttpsFirstModeIncognito",
+    // They ask Google: what the fields of each form are for, the time, whether to offer its AI search,
+    // hints for pages; and look for Chromecasts in the network.
+    "AutofillServerCommunication",
+    "NetworkTimeServiceQuerying",
+    "AimEnabled",
+    "AimServerEligibilityEnabled",
+    "AimServerRequestOnStartupEnabled",
+    "AimServerRequestOnIdentityChangeEnabled",
+    "OptimizationHints",
+    "MediaRouter",
+];
+
+/// Switches against what else Chromium does behind the user's back. Without all this a fresh browser
+/// made about 50 requests to Google in 100 seconds; check with `--log-net-log=FILE` after updates of
+/// CEF, for some minutes and with a form on the page. Component updates also brought the list of revoked certificates (it comes with CEF now),
+/// spelling dictionaries and Widevine.
+const QUIET: [&str; 7] = [
+    "disable-background-networking",
+    "disable-component-update",
+    // Also some that other programs install for every Chromium on the computer.
+    "disable-extensions",
+    "disable-default-apps",
+    "disable-sync",
+    "disable-domain-reliability",
+    "disable-client-side-phishing-detection",
+];
+
+wrap_app! {
+    struct BrowserApp {
+        ready: Option<std::sync::mpsc::Sender<()>>,
+    }
+
+    impl App {
+        fn on_before_command_line_processing(&self, _process_type: Option<&CefStringUtf16>, command_line: Option<&mut CommandLine>) {
+            let Some(cl) = command_line else { return };
+            cl.append_switch(Some(&"no-startup-window".into()));
+            cl.append_switch_with_value(Some(&"ozone-platform".into()), Some(&"wayland".into()));
+            // No desktop keyring prompts; the browser will keep its own password store.
+            cl.append_switch_with_value(Some(&"password-store".into()), Some(&"basic".into()));
+            for switch in QUIET {
+                cl.append_switch(Some(&switch.into()));
+            }
+            // Keeps what was asked for on our own command line.
+            let off = CefString::from(&cl.switch_value(Some(&"disable-features".into()))).to_string();
+            let off = OFF.iter().copied().chain((!off.is_empty()).then_some(off.as_str())).collect::<Vec<_>>().join(",");
+            cl.append_switch_with_value(Some(&"disable-features".into()), Some(&off.as_str().into()));
+        }
+
+        fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
+            self.ready.clone().map(Ready::new)
+        }
+
+        fn render_process_handler(&self) -> Option<RenderProcessHandler> {
+            Some(hide::Renderer::new())
+        }
+    }
+}
+
+wrap_browser_process_handler! {
+    struct Ready {
+        tx: std::sync::mpsc::Sender<()>,
+    }
+
+    impl BrowserProcessHandler {
+        fn on_context_initialized(&self) {
+            let _ = self.tx.send(());
+        }
+
+        // The browser was started again: that one hands us its address and ends.
+        fn on_already_running_app_relaunch(&self, command_line: Option<&mut CommandLine>, _current_directory: Option<&CefString>) -> ::std::os::raw::c_int {
+            let mut arguments = CefStringList::new();
+            if let Some(cl) = command_line {
+                cl.arguments(Some(&mut arguments));
+            }
+            if let Some(c) = get() {
+                c.shared.send(ViewId(0), Event::OpenedAgain(arguments.into_iter().next()));
+            }
+            1
+        }
+    }
+}
+
+/// In one of CEF's helper processes (renderer, GPU, ...), runs it and returns its exit code.
+/// In the browser process, returns `None` at once.
+pub fn subprocess() -> Option<i32> {
+    let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
+    let args = Args::new();
+    let mut app = BrowserApp::new(None);
+    let code = execute_process(Some(args.as_main_args()), Some(&mut app), std::ptr::null_mut());
+    (code >= 0).then_some(code)
+}
+
+pub fn data_dir() -> std::path::PathBuf {
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share")))
+        .unwrap_or_else(std::env::temp_dir);
+    base.join(crate::NAME.to_lowercase()).join("chromium")
+}
+
+pub enum Started {
+    Here,
+    /// The browser was running already; it has the address now.
+    Elsewhere,
+}
+
+/// Starts our compositor and CEF. `clear`: nothing of earlier sessions may remain (the last one may
+/// have ended without clearing). Without a Wayland desktop or a usable GPU, Chromium is not
+/// available and its tabs say why.
+pub fn start(clear: bool) -> Result<Started, String> {
+    let real = std::env::var_os("WAYLAND_DISPLAY").ok_or("not a Wayland session")?;
+    let info = desktop::info()?;
+    let root = data_dir();
+    let mut lock = profile::Lock::take(&root.with_file_name("lock")).map_err(|e| format!("no access to its data folder: {e}"))?;
+    if lock.is_some() {
+        for dir in data_dirs() {
+            let cleared = if clear { profile::clear(&dir) } else { profile::finish_clearing(&dir) };
+            cleared.map_err(|e| format!("the old data cannot be deleted: {e}"))?;
+        }
+        // Of helpers that did not end properly.
+        let _ = std::fs::remove_dir_all(root.with_file_name("uploads"));
+    }
+    privacy::prepare(&root);
+    let events: Events = Arc::new(Mutex::new(None));
+    let compositor = compositor::start(info, events.clone())?;
+
+    let (ready_tx, ready) = std::sync::mpsc::channel();
+    let mut app = BrowserApp::new(Some(ready_tx));
+    let root_s = root.to_string_lossy().into_owned();
+    let profile = root.join("default").to_string_lossy().into_owned();
+    let settings = Settings {
+        // CEF on its own thread: the UI's event loop never waits for it, nor it for the UI.
+        multi_threaded_message_loop: 1,
+        root_cache_path: root_s.as_str().into(),
+        cache_path: profile.as_str().into(),
+        persist_session_cookies: 1,
+        ..Default::default()
+    };
+    // Chromium connects to the display named here while it starts; the UI must connect to the
+    // real desktop afterwards, so the variable goes back once CEF reports it is up.
+    // SAFETY: no other thread of ours reads the environment during this.
+    unsafe { std::env::set_var("WAYLAND_DISPLAY", &compositor.socket) };
+    let args = Args::new();
+    let ok = initialize(Some(args.as_main_args()), Some(&settings), Some(&mut app), std::ptr::null_mut()) == 1;
+    let up = ok && ready.recv_timeout(Duration::from_secs(15)).is_ok();
+    unsafe { std::env::set_var("WAYLAND_DISPLAY", real) };
+    if !up {
+        compositor.quit();
+        if !ok && get_exit_code() == Resultcode::NORMAL_EXIT_PROCESS_NOTIFIED.get_raw() as i32 {
+            return Ok(Started::Elsewhere);
+        }
+        return Err("CEF did not start".into());
+    }
+    if lock.is_none() {
+        // The other browser ended just now.
+        lock = profile::Lock::take(&root.with_file_name("lock")).ok().flatten();
+    }
+    let shared = Arc::new(Shared { events, views: Default::default(), downloads: Default::default(), next_download: Default::default(), asks: Default::default(), next_ask: Default::default() });
+    let _ = CHROMIUM.set(Chromium { compositor, shared, lock: Mutex::new(lock) });
+    run_glib();
+    blocker::start(root.with_file_name("filters"), fetch);
+    Ok(Started::Here)
+}
+
+/// Runs GLib's main loop. Parts of Chromium (screen sharing, for one) wait for their D-Bus answers
+/// there; Chromium's own browser runs it on its main thread, which here belongs to our UI.
+fn run_glib() {
+    #[link(name = "glib-2.0")]
+    unsafe extern "C" {
+        fn g_main_loop_new(context: *mut libc::c_void, is_running: libc::c_int) -> *mut libc::c_void;
+        fn g_main_loop_run(main_loop: *mut libc::c_void);
+    }
+    let run = || {
+        // SAFETY: plain GLib calls; no context means the default one. The loop runs for as long as
+        // the process does.
+        unsafe { g_main_loop_run(g_main_loop_new(std::ptr::null_mut(), 0)) }
+    };
+    std::thread::Builder::new().name("glib".into()).spawn(run).expect("glib thread");
+}
+
+/// After the UI has closed: closes the pages, stops the compositor, shuts CEF down and, if asked,
+/// deletes all that pages have left.
+pub fn shutdown(clear: bool) {
+    let Some(c) = get() else { return };
+    let mut lock = c.lock.lock().unwrap().take();
+    if let Some(lock) = &mut lock {
+        lock.closing();
+    }
+    let browsers: Vec<Browser> = c.shared.views.lock().unwrap().values().filter_map(|v| v.browser.clone()).collect();
+    for b in browsers {
+        on_ui(move || {
+            if let Some(host) = b.host() {
+                host.close_browser(1);
+            }
+        });
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    // CEF first: its windows still talk to our compositor while they close.
+    cef::shutdown();
+    c.shared.drop_downloads();
+    c.compositor.quit();
+    if clear && lock.is_some() {
+        for dir in data_dirs() {
+            if let Err(e) = profile::clear(&dir) {
+                eprintln!("not all data could be deleted (the next start tries again): {e}");
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- running work on CEF's thread
+
+wrap_task! {
+    struct Run {
+        f: Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            if let Some(f) = self.f.lock().unwrap().take() {
+                f();
+            }
+        }
+    }
+}
+
+fn on_ui(f: impl FnOnce() + Send + 'static) {
+    let f: Box<dyn FnOnce() + Send> = Box::new(f);
+    post_task(ThreadId::UI, Some(&mut Run::new(Arc::new(Mutex::new(Some(f))))));
+}
+
+// ---------------------------------------------------------------- requests: tracker blocking
+
+wrap_request_context_handler! {
+    struct Network;
+
+    impl RequestContextHandler {
+        // Every request of every page and worker comes through here, except WebSockets: CEF does
+        // not show those.
+        fn resource_request_handler(
+            &self,
+            browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _request: Option<&mut Request>,
+            _is_navigation: ::std::os::raw::c_int,
+            _is_download: ::std::os::raw::c_int,
+            request_initiator: Option<&CefString>,
+            _disable_default_handling: Option<&mut ::std::os::raw::c_int>,
+        ) -> Option<ResourceRequestHandler> {
+            let initiator = request_initiator.map(|s| s.to_string()).unwrap_or_default();
+            // Neither a page nor a worker: the browser's own (the blocklists themselves).
+            (browser.is_some() || !initiator.is_empty()).then(|| PageRequest::new(initiator))
+        }
+    }
+}
+
+/// What filter lists call a kind of request; `None`: the tab's own page, which always loads.
+fn kind(t: ResourceType) -> Option<&'static str> {
+    Some(match t {
+        ResourceType::MAIN_FRAME | ResourceType::NAVIGATION_PRELOAD_MAIN_FRAME => return None,
+        ResourceType::SUB_FRAME | ResourceType::NAVIGATION_PRELOAD_SUB_FRAME => "sub_frame",
+        ResourceType::STYLESHEET => "stylesheet",
+        ResourceType::SCRIPT | ResourceType::WORKER | ResourceType::SHARED_WORKER | ResourceType::SERVICE_WORKER => "script",
+        ResourceType::IMAGE | ResourceType::FAVICON => "image",
+        ResourceType::FONT_RESOURCE => "font",
+        ResourceType::OBJECT | ResourceType::PLUGIN_RESOURCE => "object",
+        ResourceType::MEDIA => "media",
+        ResourceType::XHR => "xmlhttprequest",
+        ResourceType::PING => "ping",
+        ResourceType::CSP_REPORT => "csp_report",
+        _ => "other",
+    })
+}
+
+wrap_resource_request_handler! {
+    struct PageRequest {
+        // Origin of the document that asks ("null" for a sandboxed one).
+        initiator: String,
+    }
+
+    impl ResourceRequestHandler {
+        fn on_before_resource_load(
+            &self,
+            browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            callback: Option<&mut Callback>,
+        ) -> ReturnValue {
+            let Some(request) = request else { return ReturnValue::CONTINUE };
+            if let Some(secure) = privacy::secured(&CefString::from(&request.url()).to_string()) {
+                if let (ResourceType::MAIN_FRAME, Some(browser)) = (request.resource_type(), browser) {
+                    privacy::expect_https(browser.clone(), secure.clone());
+                }
+                // Chromium takes this for a redirect: the new address comes by here again.
+                request.set_url(Some(&secure.as_str().into()));
+                return ReturnValue::CONTINUE;
+            }
+            let Some(kind) = kind(request.resource_type()) else { return ReturnValue::CONTINUE };
+            let url = CefString::from(&request.url()).to_string();
+            if !(url.starts_with("http:") || url.starts_with("https:")) {
+                return ReturnValue::CONTINUE;
+            }
+            let method = CefString::from(&request.method()).to_string();
+            let page = match browser.as_ref() {
+                Some(browser) => page_of(browser, &CefString::from(&request.first_party_for_cookies()).to_string()),
+                None => self.initiator.clone(),
+            };
+            let source = if self.initiator.starts_with("http") { self.initiator.clone() } else { page.clone() };
+            let tab = browser.map(|b| b.identifier());
+            match blocker::check(&url, &page, &source, kind, &method) {
+                Verdict::Allow => ReturnValue::CONTINUE,
+                Verdict::Block => {
+                    count_blocked(tab, &page, &url);
+                    ReturnValue::CANCEL
+                }
+                Verdict::Wait => {
+                    let Some(callback) = callback.map(|c| c.clone()) else { return ReturnValue::CONTINUE };
+                    blocker::when_ready(move || {
+                        if blocker::check(&url, &page, &source, kind, &method) == Verdict::Block {
+                            count_blocked(tab, &page, &url);
+                            callback.cancel();
+                        } else {
+                            callback.cont();
+                        }
+                    });
+                    ReturnValue::CONTINUE_ASYNC
+                }
+            }
+        }
+
+        // A new page begins; what it loads comes after this.
+        fn on_resource_response(
+            &self,
+            browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            response: Option<&mut Response>,
+        ) -> ::std::os::raw::c_int {
+            if let (Some(browser), Some(request)) = (browser, request)
+                && request.resource_type() == ResourceType::MAIN_FRAME
+            {
+                // A download leaves the tab where it is.
+                let stays = response.is_some_and(|r| {
+                    let disposition = CefString::from(&r.header_by_name(Some(&"Content-Disposition".into()))).to_string();
+                    r.status() == 204 || disposition.to_ascii_lowercase().starts_with("attachment")
+                });
+                with_tab(browser.identifier(), |_, _, view| view.hoping = None);
+                if !stays {
+                    let url = CefString::from(&request.url()).to_string();
+                    with_tab(browser.identifier(), |shared, id, view| shared.page_changed(id, view, url, true));
+                }
+            }
+            0
+        }
+    }
+}
+
+/// The address of the page a request belongs to. `first_party`: what Chromium says, which is only
+/// the main domain (example.com for mail.example.com), and nothing at all inside other sites' frames.
+fn page_of(browser: &Browser, first_party: &str) -> String {
+    let belongs = |url: &str| match (crate::address::site(url), crate::address::site(first_party)) {
+        (Some(host), Some(domain)) => host == domain || host.ends_with(&format!(".{domain}")),
+        (_, None) => true,
+        (None, _) => false,
+    };
+    let shown = browser.main_frame().map(|f| CefString::from(&f.url()).to_string()).unwrap_or_default();
+    if belongs(&shown) {
+        return shown;
+    }
+    // A page just arriving asks for its first files before the tab has switched to it.
+    let mut arriving = String::new();
+    with_tab(browser.identifier(), |_, _, view| arriving.clone_from(&view.page));
+    if belongs(&arriving) { arriving } else { first_party.to_owned() }
+}
+
+/// Finds the tab of a CEF browser.
+fn with_tab(browser: i32, f: impl FnOnce(&Shared, ViewId, &mut View)) {
+    let Some(c) = get() else { return };
+    let mut views = c.shared.views.lock().unwrap();
+    if let Some((id, view)) = views.iter_mut().find(|(_, v)| v.browser.as_ref().is_some_and(|b| b.identifier() == browser)) {
+        f(&c.shared, *id, view);
+    }
+}
+
+/// Tells the UI only about hosts new to the page: each message costs it a redraw, and some pages
+/// retry a blocked request forever.
+fn count_blocked(tab: Option<i32>, page: &str, url: &str) {
+    let (Some(tab), Some(host)) = (tab, crate::address::site(url)) else { return };
+    with_tab(tab, |shared, id, view| {
+        // Not a last word from the page the tab has just left.
+        if crate::address::site(page) == crate::address::site(&view.page) && view.blocked.insert(host) {
+            shared.send(id, Event::Blocked(view.blocked.len() as u32));
+        }
+    });
+}
+
+wrap_urlrequest_client! {
+    struct Download {
+        body: Arc<Mutex<Vec<u8>>>,
+        done: std::sync::mpsc::Sender<Option<Vec<u8>>>,
+    }
+
+    impl UrlrequestClient {
+        fn on_download_data(&self, _request: Option<&mut Urlrequest>, data: *const u8, data_length: usize) {
+            if !data.is_null() {
+                // SAFETY: CEF passes a buffer of this length, valid during the call.
+                self.body.lock().unwrap().extend_from_slice(unsafe { std::slice::from_raw_parts(data, data_length) });
+            }
+        }
+
+        fn on_request_complete(&self, request: Option<&mut Urlrequest>) {
+            let ok = request.is_some_and(|r| {
+                r.request_status() == UrlrequestStatus::SUCCESS && r.response().is_some_and(|r| r.status() == 200)
+            });
+            let _ = self.done.send(ok.then(|| std::mem::take(&mut *self.body.lock().unwrap())));
+        }
+    }
+}
+
+/// Downloads a file over Chromium's network stack, without cookies.
+fn fetch(url: &str) -> Option<Vec<u8>> {
+    let (done, result) = std::sync::mpsc::channel();
+    let url = url.to_owned();
+    on_ui(move || {
+        let Some(mut request) = request_create() else { return };
+        request.set_url(Some(&url.as_str().into()));
+        urlrequest_create(Some(&mut request), Some(&mut Download::new(Default::default(), done)), None);
+    });
+    result.recv_timeout(Duration::from_secs(120)).ok().flatten()
+}
+
+// ---------------------------------------------------------------- one page per tab
+
+wrap_client! {
+    struct PageClient {
+        view: ViewId,
+        shared: Arc<Shared>,
+    }
+
+    impl Client {
+        fn display_handler(&self) -> Option<DisplayHandler> {
+            Some(PageDisplay::new(self.view, self.shared.clone()))
+        }
+        fn load_handler(&self) -> Option<LoadHandler> {
+            Some(PageLoad::new(self.view, self.shared.clone()))
+        }
+        fn life_span_handler(&self) -> Option<LifeSpanHandler> {
+            Some(PageLife::new(self.view, self.shared.clone()))
+        }
+        fn context_menu_handler(&self) -> Option<ContextMenuHandler> {
+            Some(PageMenu::new(self.view))
+        }
+        fn request_handler(&self) -> Option<RequestHandler> {
+            Some(PageNavigation::new(self.view, self.shared.clone()))
+        }
+        fn dialog_handler(&self) -> Option<DialogHandler> {
+            Some(asks::PageFiles::new())
+        }
+        fn permission_handler(&self) -> Option<PermissionHandler> {
+            Some(asks::PagePermissions::new(self.view, self.shared.clone()))
+        }
+        fn download_handler(&self) -> Option<DownloadHandler> {
+            Some(download::PageDownloads::new(self.view, self.shared.clone()))
+        }
+        fn find_handler(&self) -> Option<FindHandler> {
+            Some(PageFind::new(self.view, self.shared.clone()))
+        }
+        fn on_process_message_received(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, _source: ProcessId, message: Option<&mut ProcessMessage>) -> ::std::os::raw::c_int {
+            hide::answer(browser, frame, message) as _
+        }
+    }
+}
+
+wrap_display_handler! {
+    struct PageDisplay {
+        view: ViewId,
+        shared: Arc<Shared>,
+    }
+
+    impl DisplayHandler {
+        fn on_address_change(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, url: Option<&CefString>) {
+            if let (Some(frame), Some(url)) = (frame, url)
+                && frame.is_main() == 1
+            {
+                let url = url.to_string();
+                // Pages that come without a request (kept in memory for Back, for one).
+                if let Some(view) = self.shared.views.lock().unwrap().get_mut(&self.view) {
+                    view.shown = true;
+                    self.shared.page_changed(self.view, view, url.clone(), false);
+                }
+                self.shared.send(self.view, Event::Url(url));
+                self.shared.tell_permissions(self.view);
+            }
+        }
+
+        fn on_media_access_change(&self, _browser: Option<&mut Browser>, has_video_access: ::std::os::raw::c_int, has_audio_access: ::std::os::raw::c_int) {
+            self.shared.send(self.view, Event::Recording(has_video_access == 1 || has_audio_access == 1));
+        }
+
+        fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
+            if let Some(title) = title {
+                self.shared.send(self.view, Event::Title(title.to_string()));
+            }
+        }
+
+        fn on_loading_progress_change(&self, _browser: Option<&mut Browser>, progress: f64) {
+            if progress < 1.0 {
+                self.shared.send(self.view, Event::Progress(Some(progress as f32)));
+            }
+        }
+    }
+}
+
+wrap_load_handler! {
+    struct PageLoad {
+        view: ViewId,
+        shared: Arc<Shared>,
+    }
+
+    impl LoadHandler {
+        fn on_load_error(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, error_code: Errorcode, _error_text: Option<&CefString>, failed_url: Option<&CefString>) {
+            if let (Some(frame), Some(url)) = (frame, failed_url)
+                && frame.is_main() == 1
+            {
+                self.shared.load_failed(self.view, &url.to_string(), error_code, true);
+            }
+        }
+
+        fn on_loading_state_change(&self, _browser: Option<&mut Browser>, is_loading: ::std::os::raw::c_int, can_go_back: ::std::os::raw::c_int, can_go_forward: ::std::os::raw::c_int) {
+            self.shared.send(self.view, Event::History { back: can_go_back == 1, forward: can_go_forward == 1 });
+            if is_loading == 0 {
+                self.shared.send(self.view, Event::Progress(None));
+            }
+        }
+    }
+}
+
+wrap_request_handler! {
+    struct PageNavigation {
+        view: ViewId,
+        shared: Arc<Shared>,
+    }
+
+    impl RequestHandler {
+        // A link clicked with the middle button, Ctrl, Shift or Alt.
+        fn on_open_urlfrom_tab(
+            &self,
+            browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            target_url: Option<&CefString>,
+            target_disposition: WindowOpenDisposition,
+            _user_gesture: ::std::os::raw::c_int,
+        ) -> ::std::os::raw::c_int {
+            use WindowOpenDisposition as W;
+            let Some(url) = target_url else { return 0 };
+            match target_disposition {
+                W::NEW_BACKGROUND_TAB => self.shared.send(self.view, Event::NewTab { url: url.to_string(), behind: true }),
+                W::NEW_FOREGROUND_TAB | W::NEW_WINDOW | W::NEW_POPUP => {
+                    self.shared.send(self.view, Event::NewTab { url: url.to_string(), behind: false });
+                }
+                W::SAVE_TO_DISK => {
+                    if let Some(host) = browser.and_then(|b| b.host()) {
+                        host.start_download(Some(url));
+                    }
+                }
+                _ => return 0,
+            }
+            1
+        }
+    }
+}
+
+wrap_life_span_handler! {
+    struct PageLife {
+        view: ViewId,
+        shared: Arc<Shared>,
+    }
+
+    impl LifeSpanHandler {
+        fn on_after_created(&self, browser: Option<&mut Browser>) {
+            let Some(browser) = browser else { return };
+            let pending = {
+                let mut views = self.shared.views.lock().unwrap();
+                let Some(v) = views.get_mut(&self.view) else {
+                    // Its tab was closed or given another engine meanwhile.
+                    drop(views);
+                    if let Some(host) = browser.host() {
+                        host.close_browser(1);
+                    }
+                    return;
+                };
+                v.browser = Some(browser.clone());
+                std::mem::take(&mut v.pending)
+            };
+            if let Some(c) = get() {
+                for command in pending {
+                    c.send(self.view, command);
+                }
+            }
+        }
+
+        // New windows (target=_blank, window.open) become tabs of ours instead.
+        fn on_before_popup(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _popup_id: ::std::os::raw::c_int,
+            target_url: Option<&CefString>,
+            _target_frame_name: Option<&CefString>,
+            target_disposition: WindowOpenDisposition,
+            _user_gesture: ::std::os::raw::c_int,
+            _popup_features: Option<&PopupFeatures>,
+            _window_info: Option<&mut WindowInfo>,
+            _client: Option<&mut Option<Client>>,
+            _settings: Option<&mut BrowserSettings>,
+            _extra_info: Option<&mut Option<DictionaryValue>>,
+            _no_javascript_access: Option<&mut ::std::os::raw::c_int>,
+        ) -> ::std::os::raw::c_int {
+            if let Some(url) = target_url {
+                let behind = target_disposition == WindowOpenDisposition::NEW_BACKGROUND_TAB;
+                self.shared.send(self.view, Event::NewTab { url: url.to_string(), behind });
+            }
+            1
+        }
+    }
+}
+
+wrap_context_menu_handler! {
+    struct PageMenu {
+        view: ViewId,
+    }
+
+    impl ContextMenuHandler {
+        fn on_before_context_menu(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, _params: Option<&mut ContextMenuParams>, model: Option<&mut MenuModel>) {
+            // These open windows of Chromium's own, which have no place in our UI yet.
+            if let Some(model) = model {
+                model.remove(MenuId::PRINT.get_raw() as _);
+                model.remove(MenuId::VIEW_SOURCE.get_raw() as _);
+            }
+        }
+    }
+}
+
+wrap_find_handler! {
+    struct PageFind {
+        view: ViewId,
+        shared: Arc<Shared>,
+    }
+
+    impl FindHandler {
+        fn on_find_result(&self, _browser: Option<&mut Browser>, _identifier: ::std::os::raw::c_int, count: ::std::os::raw::c_int, _selection_rect: Option<&Rect>, active_match_ordinal: ::std::os::raw::c_int, final_update: ::std::os::raw::c_int) {
+            if final_update == 1 {
+                self.shared.send(self.view, Event::Find { matches: count.max(0) as u32, active: active_match_ordinal.max(0) as u32 });
+            }
+        }
+    }
+}
+
+wrap_browser_view_delegate! {
+    struct PageViewStyle {
+        style: RuntimeStyle,
+    }
+
+    impl ViewDelegate {}
+    impl BrowserViewDelegate {
+        fn browser_runtime_style(&self) -> RuntimeStyle {
+            self.style
+        }
+    }
+}
+
+wrap_window_delegate! {
+    struct PageWindow {
+        view: ViewId,
+        page: Arc<Mutex<Option<BrowserView>>>,
+    }
+
+    impl ViewDelegate {}
+    impl PanelDelegate {}
+    impl WindowDelegate {
+        fn on_window_created(&self, window: Option<&mut cef::Window>) {
+            if let (Some(window), Some(page)) = (window, self.page.lock().unwrap().as_ref()) {
+                window.add_child_view(Some(&mut cef::View::from(page)));
+                window.show();
+                page.request_focus();
+            }
+        }
+
+        fn on_window_destroyed(&self, _window: Option<&mut cef::Window>) {
+            *self.page.lock().unwrap() = None;
+        }
+
+        fn is_frameless(&self, _window: Option<&mut cef::Window>) -> ::std::os::raw::c_int {
+            1
+        }
+
+        fn window_runtime_style(&self) -> RuntimeStyle {
+            RuntimeStyle::ALLOY
+        }
+
+        // Our compositor knows which tab a window belongs to by its app id.
+        fn linux_window_properties(&self, _window: Option<&mut cef::Window>, properties: Option<&mut LinuxWindowProperties>) -> ::std::os::raw::c_int {
+            let Some(p) = properties else { return 0 };
+            let id = format!("{}{}", compositor::APP_ID_PREFIX, self.view.0);
+            p.wayland_app_id = id.as_str().into();
+            1
+        }
+    }
+}
+
+fn create_page(view: ViewId, url: String, private: bool, shared: Arc<Shared>) {
+    on_ui(move || {
+        let mut client = PageClient::new(view, shared);
+        let mut network = Network::new();
+        let mut context = if private {
+            // In memory only (no cache path), dropped with the tab.
+            request_context_create_context(Some(&RequestContextSettings::default()), Some(&mut network))
+        } else {
+            // The normal profile. Our own handle to it, as CEF takes a request handler only here.
+            request_context_cef_create_context_shared(request_context_get_global_context().as_mut(), Some(&mut network))
+        };
+        if let Some(context) = &context {
+            privacy::apply(context);
+        }
+        let page = browser_view_create(
+            Some(&mut client),
+            Some(&url.as_str().into()),
+            Some(&BrowserSettings::default()),
+            None,
+            context.as_mut(),
+            Some(&mut PageViewStyle::new(RuntimeStyle::ALLOY)),
+        );
+        window_create_top_level(Some(&mut PageWindow::new(view, Arc::new(Mutex::new(page)))));
+    });
+}
+
+const BUTTONS: [(MouseButton, u32); 5] = [
+    (MouseButton::Left, 0x110),
+    (MouseButton::Right, 0x111),
+    (MouseButton::Middle, 0x112),
+    (MouseButton::Back, 0x116),
+    (MouseButton::Forward, 0x115),
+];
+
+impl Chromium {
+    /// The UI's window exists: pages can be shown in it.
+    pub fn attach(&self, window: &dyn iced::window::Window) {
+        use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
+        let handles = (window.display_handle().map(|h| h.as_raw()), window.window_handle().map(|h| h.as_raw()));
+        if let (Ok(RawDisplayHandle::Wayland(d)), Ok(RawWindowHandle::Wayland(w))) = handles {
+            self.compositor.send(ToCompositor::Attach(d.display.as_ptr() as usize, w.surface.as_ptr() as usize));
+        }
+    }
+
+    /// Where the page area begins in the window, in pixels.
+    pub fn place(&self, y: i32) {
+        self.compositor.send(ToCompositor::Place(y));
+    }
+
+    /// Whether the UI shows something of its own over the page area. Takes effect together with the
+    /// UI's next frame.
+    pub fn beneath(&self, beneath: bool) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.compositor.send(ToCompositor::Beneath(beneath, tx));
+        let _ = rx.recv_timeout(Duration::from_millis(100));
+    }
+
+    /// Must come before the UI's window closes; returns once nothing uses it any more.
+    pub fn detach(&self) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.compositor.send(ToCompositor::Detach(tx));
+        let _ = rx.recv_timeout(Duration::from_secs(2));
+    }
+
+    pub fn cancel_download(&self, id: u64) {
+        self.shared.cancel_download(id);
+    }
+
+    pub fn set_events(&self, events: mpsc::UnboundedSender<(ViewId, Event)>) {
+        *self.shared.events.lock().unwrap() = Some(events);
+    }
+
+    /// The name of our compositor, for engines in helper processes.
+    pub fn socket(&self) -> &str {
+        &self.compositor.socket
+    }
+
+    /// A helper's view is gone.
+    pub fn forget(&self, view: ViewId) {
+        self.compositor.send(ToCompositor::Forget(view));
+    }
+
+    /// The part of a command that our compositor carries out, for the pages of any engine; `true` if
+    /// there is nothing left to do.
+    pub fn compose(&self, view: ViewId, command: &Command) -> bool {
+        let comp = |m| self.compositor.send(m);
+        match command {
+            Command::Resize { width, height } => comp(ToCompositor::Size(view, *width, *height)),
+            Command::Visible(true) => comp(ToCompositor::Active(view)),
+            Command::Visible(false) | Command::DismissPopups => comp(ToCompositor::Dismiss(view)),
+            Command::Clipboard(text) => comp(ToCompositor::Clipboard(text.clone())),
+            Command::Input(input) => {
+                comp(match *input {
+                    Input::MouseMove { x, y } => ToCompositor::Motion(view, x as f64, y as f64),
+                    Input::MouseButton { x, y, button, pressed } => {
+                        comp(ToCompositor::Motion(view, x as f64, y as f64));
+                        let code = BUTTONS.iter().find(|b| std::mem::discriminant(&b.0) == std::mem::discriminant(&button)).map(|b| b.1).unwrap_or(0x110);
+                        ToCompositor::Button(view, code, pressed)
+                    }
+                    Input::Wheel { x, y, dx, dy } => {
+                        comp(ToCompositor::Motion(view, x as f64, y as f64));
+                        ToCompositor::Wheel(dx as f64, dy as f64)
+                    }
+                    Input::MouseLeave => ToCompositor::Leave,
+                    Input::Key { code, pressed } => ToCompositor::Key(view, code, pressed),
+                });
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    pub fn send(&self, view: ViewId, command: Command) {
+        let comp = |m| self.compositor.send(m);
+        if self.compose(view, &command) {
+            return;
+        }
+        // Commands that do not need the page itself.
+        match &command {
+            Command::Open { private } => {
+                self.shared.views.lock().unwrap().insert(view, View { private: *private, ..Default::default() });
+                return;
+            }
+            Command::Answer(id, answer) => return self.shared.answer(view, *id, *answer),
+            Command::ForgetPermission(permission) => return self.shared.forget_permission(view, *permission),
+            _ => {}
+        }
+        if let Command::Close = command {
+            self.shared.page_left(view);
+        }
+        let mut views = self.shared.views.lock().unwrap();
+        let Some(v) = views.get_mut(&view) else { return };
+        if let Command::Close = command
+            && self.shared.downloading(view)
+            && let Some(browser) = v.browser.clone()
+        {
+            v.closing = true;
+            drop(views);
+            comp(ToCompositor::Dismiss(view));
+            // The page itself ends now.
+            if let Some(frame) = browser.main_frame() {
+                frame.load_url(Some(&"about:blank".into()));
+            }
+            return;
+        }
+        if let Command::Close = command {
+            let browser = v.browser.take();
+            views.remove(&view);
+            drop(views);
+            comp(ToCompositor::Forget(view));
+            if let Some(b) = browser {
+                on_ui(move || {
+                    if let Some(host) = b.host() {
+                        host.close_browser(1);
+                    }
+                });
+            }
+            return;
+        }
+        let Some(browser) = v.browser.clone() else {
+            // The page window is made by the first navigation.
+            if let (Command::Navigate(url), false) = (&command, v.created) {
+                v.created = true;
+                let (url, private) = (url.clone(), v.private);
+                drop(views);
+                comp(ToCompositor::Expect(view));
+                create_page(view, url, private, self.shared.clone());
+            } else {
+                v.pending.push(command);
+            }
+            return;
+        };
+        match command {
+            Command::Navigate(url) => {
+                if let Some(frame) = browser.main_frame() {
+                    frame.load_url(Some(&url.as_str().into()));
+                }
+            }
+            Command::Back => browser.go_back(),
+            Command::Forward => browser.go_forward(),
+            Command::Reload => browser.reload(),
+            Command::Stop => browser.stop_load(),
+            Command::Stay => {
+                let shared = self.shared.clone();
+                on_ui(move || shared.still_here(view, Some(browser)));
+            }
+            Command::Zoom(z) => on_ui(move || {
+                if let Some(host) = browser.host() {
+                    host.set_zoom_level((z as f64).ln() / 1.2f64.ln());
+                }
+            }),
+            Command::Find { query, forward } => {
+                let next = v.last_find == query;
+                v.last_find = query.clone();
+                on_ui(move || {
+                    if let Some(host) = browser.host() {
+                        host.find(Some(&query.as_str().into()), forward as _, 0, next as _);
+                    }
+                });
+            }
+            Command::StopFind => {
+                v.last_find.clear();
+                on_ui(move || {
+                    if let Some(host) = browser.host() {
+                        host.stop_finding(1);
+                    }
+                });
+            }
+            _ => {}
+        }
+    }
+}

@@ -1,0 +1,1041 @@
+//! Our own small Wayland compositor, on its own thread. Chromium (in this process, Ozone Wayland)
+//! connects to it instead of the desktop: each tab is one Chromium window (an xdg_toplevel whose
+//! app id is "browser-view-N"). Committed DMA-BUFs go on to the desktop (`desktop.rs`); input from the
+//! UI goes back through our own seat.
+
+use super::desktop::{Desktop, Info, Showing};
+use crate::engine::{Event, ViewId};
+use iced::futures::channel::mpsc;
+use iced::mouse::Interaction;
+use smithay::backend::allocator::{Buffer, Format, Fourcc, Modifier, dmabuf::Dmabuf};
+use smithay::backend::drm::DrmDeviceFd;
+use smithay::input::keyboard::{FilterResult, Keycode};
+use smithay::input::pointer::{AxisFrame, ButtonEvent, CursorIcon, CursorImageStatus, MotionEvent};
+use smithay::input::{Seat, SeatHandler, SeatState};
+use smithay::output::{Mode as OutputMode, Output, PhysicalProperties, Scale, Subpixel};
+use smithay::reexports::calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction, channel, generic::Generic};
+use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind;
+use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
+use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason};
+use smithay::reexports::wayland_server::protocol::{wl_buffer::WlBuffer, wl_callback::WlCallback, wl_seat, wl_surface::WlSurface};
+use smithay::reexports::wayland_server::{Client, Display, DisplayHandle, Resource};
+use smithay::utils::{DeviceFd, Logical, Point, Rectangle, SERIAL_COUNTER, Serial, Size, Transform};
+use smithay::wayland::buffer::BufferHandler;
+use smithay::wayland::compositor::{
+    BufferAssignment, CompositorClientState, Damage, CompositorHandler, CompositorState, SurfaceAttributes, add_blocker,
+    add_pre_commit_hook, get_parent, with_states,
+};
+use smithay::wayland::cursor_shape::CursorShapeManagerState;
+use smithay::wayland::dmabuf::{DmabufFeedbackBuilder, DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier, get_dmabuf};
+use smithay::wayland::drm_syncobj::{
+    DrmSyncPoint, DrmSyncobjCachedState, DrmSyncobjHandler, DrmSyncobjState, supports_syncobj_eventfd,
+};
+use smithay::wayland::output::OutputHandler;
+use smithay::wayland::presentation::{PresentationFeedbackCachedState, PresentationFeedbackCallback, PresentationState, Refresh};
+use smithay::wayland::selection::data_device::{
+    DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler, request_data_device_client_selection, set_data_device_focus,
+    set_data_device_selection,
+};
+use smithay::wayland::selection::{SelectionHandler, SelectionSource, SelectionTarget};
+use smithay::wayland::shell::xdg::{
+    PopupSurface, PositionerState, SurfaceCachedState, ToplevelSurface, XdgShellHandler, XdgShellState, XdgToplevelSurfaceData,
+};
+use smithay::wayland::shm::{ShmHandler, ShmState};
+use smithay::wayland::socket::ListeningSocketSource;
+use std::collections::HashMap;
+use std::os::fd::AsRawFd;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// What the rest of the engine asks of the compositor.
+pub enum ToCompositor {
+    /// Page size of a view, in pixels.
+    Size(ViewId, u32, u32),
+    Motion(ViewId, f64, f64),
+    Button(ViewId, u32, bool),
+    /// Scroll on whichever page the pointer is over (a Motion comes first).
+    Wheel(f64, f64),
+    Leave,
+    Key(ViewId, u32, bool),
+    /// The view on screen now: it gets keyboard focus.
+    Active(ViewId),
+    /// A page window for `view` is about to be made. Chromium creates them one at a time, in the
+    /// order asked, and does not pass our app id on, so windows are matched in that order.
+    Expect(ViewId),
+    /// The UI's window exists: its `wl_display` and `wl_surface`.
+    Attach(usize, usize),
+    /// Where the page area begins in the window.
+    Place(i32),
+    /// The UI's own window shows in the page area (or no longer does). Answered once the
+    /// request is on its way, so that it precedes the UI's next frame.
+    Beneath(bool, std::sync::mpsc::Sender<()>),
+    /// The UI's window is about to go: leave it alone, then answer.
+    Detach(std::sync::mpsc::Sender<()>),
+    /// Close the page's dropdowns and menus.
+    Dismiss(ViewId),
+    /// Text the page can paste.
+    Clipboard(String),
+    Forget(ViewId),
+    Quit,
+}
+
+pub use crate::remote::protocol::APP_ID_PREFIX;
+
+/// One frame of a page (`popup` 0) or of one of its popups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FrameId {
+    pub view: ViewId,
+    pub popup: u64,
+    pub frame: u64,
+}
+
+struct Window {
+    toplevel: ToplevelSurface,
+    /// The size of page the UI was last told is showing.
+    painted: Option<(i32, i32)>,
+    layer: Layer,
+    /// Dropdowns, menus, tooltips; later ones lie on top.
+    popups: Vec<PagePopup>,
+}
+
+/// The frames of one surface.
+struct Layer {
+    /// The latest frame, kept to show it again after a tab switch, and older ones the desktop
+    /// still holds.
+    inflight: Vec<InFlight>,
+    next_frame: u64,
+    /// What changed since the last frame that was shown.
+    damage: Vec<Rectangle<i32, Logical>>,
+}
+
+impl Layer {
+    fn new() -> Self {
+        Self { inflight: vec![], next_frame: 1, damage: vec![] }
+    }
+
+    /// Gives back every frame but the latest that the desktop does not hold.
+    fn retire(&mut self, now: u32) {
+        let latest = self.next_frame - 1;
+        self.inflight.retain_mut(|f| {
+            if f.id == latest || f.uses > 0 {
+                return true;
+            }
+            f.callbacks.drain(..).for_each(|c| c.done(now));
+            f.feedback.drain(..).for_each(|f| f.discarded());
+            give_back(&f.buffer, &f.release);
+            false
+        });
+    }
+}
+
+struct PagePopup {
+    id: u64,
+    surface: PopupSurface,
+    layer: Layer,
+    /// Where the surface's top left corner lies on the page, and its size.
+    place: Rectangle<i32, Logical>,
+    /// It asked for the keyboard (menus do).
+    grabbed: bool,
+}
+
+struct InFlight {
+    id: u64,
+    buffer: WlBuffer,
+    dmabuf: Dmabuf,
+    key: (u64, u64),
+    /// Times shown on the desktop and not released yet.
+    uses: u32,
+    /// Signalled when we are done with the buffer (explicit sync); else the buffer is released.
+    release: Option<DrmSyncPoint>,
+    callbacks: Vec<WlCallback>,
+    feedback: Vec<PresentationFeedbackCallback>,
+}
+
+
+pub struct State {
+    dh: DisplayHandle,
+    compositor: CompositorState,
+    xdg: XdgShellState,
+    shm: ShmState,
+    seat_state: SeatState<State>,
+    seat: Seat<State>,
+    dmabuf: DmabufState,
+    _dmabuf_global: DmabufGlobal,
+    _presentation: PresentationState,
+    output: Output,
+    refresh: Duration,
+    device: Option<DrmDeviceFd>,
+    desktop: Option<Desktop>,
+    place: i32,
+    beneath: bool,
+    /// Chromium's requests for display times, by the frame they ask about.
+    awaiting: HashMap<FrameId, Vec<PresentationFeedbackCallback>>,
+    /// Windows by view, once their app id has told us which view they are.
+    windows: HashMap<ViewId, Window>,
+    /// Toplevels whose view we do not know yet.
+    unmapped: Vec<ToplevelSurface>,
+    /// Views whose window is on its way, oldest first.
+    expected: std::collections::VecDeque<ViewId>,
+    sizes: HashMap<ViewId, (i32, i32)>,
+    active: Option<ViewId>,
+    next_popup: u64,
+    data_device: DataDeviceState,
+    _cursor_shape: CursorShapeManagerState,
+    /// Explicit sync (linux-drm-syncobj): the GPU tells us when the client's drawing is done.
+    /// Without it a frame can be copied before it is drawn (seen on NVIDIA: a black page).
+    syncobj: Option<DrmSyncobjState>,
+    handle: LoopHandle<'static, State>,
+    events: Arc<Mutex<Option<mpsc::UnboundedSender<(ViewId, Event)>>>>,
+    start: Instant,
+    quit: bool,
+}
+
+#[derive(Default)]
+struct ClientState {
+    compositor: CompositorClientState,
+}
+
+impl ClientData for ClientState {
+    fn initialized(&self, _: ClientId) {}
+    fn disconnected(&self, _: ClientId, _: DisconnectReason) {}
+}
+
+fn identity(fd: std::os::fd::BorrowedFd<'_>) -> Option<(u64, u64)> {
+    let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: fstat on a valid borrowed fd into our own buffer.
+    (unsafe { libc::fstat(fd.as_raw_fd(), st.as_mut_ptr()) } == 0).then(|| {
+        let st = unsafe { st.assume_init() };
+        (st.st_dev, st.st_ino)
+    })
+}
+
+/// Gives a buffer back to the client: we are done with it, or will not show it.
+fn give_back(buffer: &WlBuffer, release: &Option<DrmSyncPoint>) {
+    match release {
+        Some(point) => {
+            let _ = point.signal();
+        }
+        None => buffer.release(),
+    }
+}
+
+fn view_of(surface: &WlSurface) -> Option<ViewId> {
+    with_states(surface, |s| {
+        let data = s.data_map.get::<XdgToplevelSurfaceData>()?.lock().unwrap();
+        data.app_id.as_deref()?.strip_prefix(APP_ID_PREFIX)?.parse().ok().map(ViewId)
+    })
+}
+
+impl State {
+    fn send(&self, view: ViewId, event: Event) {
+        if let Some(tx) = self.events.lock().unwrap().as_ref() {
+            let _ = tx.unbounded_send((view, event));
+        }
+    }
+
+    fn configure(&self, toplevel: &ToplevelSurface, view: ViewId) {
+        let size = self.sizes.get(&view).copied().unwrap_or((1280, 800));
+        toplevel.with_pending_state(|s| {
+            s.size = Some(size.into());
+            s.states.set(xdg_toplevel::State::Activated);
+            s.states.set(xdg_toplevel::State::Maximized);
+        });
+    }
+
+    fn map(&mut self, view: ViewId, toplevel: ToplevelSurface) {
+        self.output.enter(toplevel.wl_surface());
+        self.configure(&toplevel, view);
+        self.windows.insert(view, Window { toplevel, painted: None, layer: Layer::new(), popups: vec![] });
+        if self.active.is_none() || self.active == Some(view) {
+            self.active = Some(view);
+            self.focus();
+        }
+    }
+
+    /// Gives the keyboard to the page on screen, or to the menu it has open.
+    fn focus(&mut self) {
+        let surface = self.active.and_then(|v| self.windows.get(&v)).map(|w| {
+            let menu = w.popups.iter().rev().find(|p| p.grabbed);
+            menu.map_or(w.toplevel.wl_surface(), |p| p.surface.wl_surface()).clone()
+        });
+        if let Some(keyboard) = self.seat.get_keyboard() {
+            keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
+        }
+    }
+
+    fn handle(&mut self, message: ToCompositor) {
+        let serial = SERIAL_COUNTER.next_serial();
+        let time = smithay::backend::input::InputTime::now();
+        match message {
+            ToCompositor::Size(view, w, h) => {
+                self.sizes.insert(view, (w as i32, h as i32));
+                if let Some(win) = self.windows.get(&view) {
+                    self.configure(&win.toplevel, view);
+                    win.toplevel.send_pending_configure();
+                    // Until Chromium has drawn the new size, the old frame must not stick out.
+                    if self.active == Some(view)
+                        && let (Some(desktop), Some(latest)) = (&self.desktop, win.layer.inflight.last())
+                    {
+                        let size = latest.dmabuf.size();
+                        desktop.refit((size.w, size.h).into(), (w as i32, h as i32).into());
+                    }
+                }
+            }
+            ToCompositor::Motion(view, x, y) => {
+                let Some(pointer) = self.seat.get_pointer() else { return };
+                let focus = self.under(view, x, y);
+                pointer.motion(self, focus, &MotionEvent { location: (x, y).into(), serial, time });
+                pointer.frame(self);
+            }
+            ToCompositor::Leave => {
+                let Some(pointer) = self.seat.get_pointer() else { return };
+                pointer.motion(self, None, &MotionEvent { location: (-1.0, -1.0).into(), serial, time });
+                pointer.frame(self);
+            }
+            ToCompositor::Button(view, button, pressed) => {
+                let Some(pointer) = self.seat.get_pointer() else { return };
+                if pressed && self.active != Some(view) {
+                    self.active = Some(view);
+                    self.focus();
+                }
+                use smithay::backend::input::ButtonState;
+                let state = if pressed { ButtonState::Pressed } else { ButtonState::Released };
+                pointer.button(self, &ButtonEvent { serial, time, button, state });
+                pointer.frame(self);
+            }
+            ToCompositor::Wheel(dx, dy) => {
+                let Some(pointer) = self.seat.get_pointer() else { return };
+                use smithay::backend::input::{Axis, AxisSource};
+                let mut frame = AxisFrame::new(time).source(AxisSource::Wheel);
+                if dy != 0.0 {
+                    frame = frame.value(Axis::Vertical, -dy).v120(Axis::Vertical, (-dy / 40.0 * 120.0) as i32);
+                }
+                if dx != 0.0 {
+                    frame = frame.value(Axis::Horizontal, -dx).v120(Axis::Horizontal, (-dx / 40.0 * 120.0) as i32);
+                }
+                pointer.axis(self, frame);
+                pointer.frame(self);
+            }
+            ToCompositor::Key(view, code, pressed) => {
+                let Some(keyboard) = self.seat.get_keyboard() else { return };
+                // A release may be for a page just left: it must not take the keyboard back.
+                if pressed && self.active != Some(view) {
+                    self.active = Some(view);
+                    self.focus();
+                }
+                use smithay::backend::input::KeyState;
+                let state = if pressed { KeyState::Pressed } else { KeyState::Released };
+                keyboard.input::<(), _>(self, Keycode::new(code + 8), state, serial, time, |_, _, _| FilterResult::Forward);
+            }
+            ToCompositor::Expect(view) => self.expected.push_back(view),
+            ToCompositor::Active(view) => {
+                self.active = Some(view);
+                self.show_page();
+                self.focus();
+            }
+            ToCompositor::Attach(display, window) => {
+                // SAFETY: the UI sends its live window, and Detach before that window goes.
+                let desktop = unsafe { Desktop::new(display as _, window as _, self.device.clone(), self.handle.clone()) };
+                match desktop {
+                    Ok(d) => {
+                        d.place(self.place);
+                        if self.beneath {
+                            d.beneath(true);
+                        }
+                        self.desktop = Some(d);
+                        self.show_page();
+                    }
+                    Err(e) => eprintln!("pages cannot be shown: {e}"),
+                }
+            }
+            ToCompositor::Place(y) => {
+                self.place = y;
+                if let Some(d) = &self.desktop {
+                    d.place(y);
+                }
+            }
+            ToCompositor::Beneath(beneath, answer) => {
+                self.beneath = beneath;
+                if let Some(d) = &self.desktop {
+                    d.beneath(beneath);
+                }
+                let _ = answer.send(());
+            }
+            ToCompositor::Detach(answer) => {
+                if let Some(d) = self.desktop.take() {
+                    d.detach();
+                }
+                let _ = answer.send(());
+            }
+            ToCompositor::Dismiss(view) => {
+                if let Some(win) = self.windows.get(&view) {
+                    // The protocol wants the topmost closed first.
+                    win.popups.iter().rev().for_each(|p| p.surface.send_popup_done());
+                }
+            }
+            ToCompositor::Clipboard(text) => {
+                let types = TEXT_TYPES.iter().map(|t| t.to_string()).collect();
+                set_data_device_selection(&self.dh, &self.seat, types, Arc::new(text));
+            }
+            ToCompositor::Forget(view) => {
+                self.windows.remove(&view);
+                self.sizes.remove(&view);
+            }
+            ToCompositor::Quit => self.quit = true,
+        }
+    }
+
+    /// The surface under a point of the page, and its corner: the topmost popup there, or the page.
+    fn under(&self, view: ViewId, x: f64, y: f64) -> Option<(WlSurface, Point<f64, Logical>)> {
+        let win = self.windows.get(&view)?;
+        let at = Point::<f64, Logical>::from((x, y)).to_i32_floor();
+        for popup in win.popups.iter().rev().filter(|p| p.place.contains(at)) {
+            let surface = popup.surface.wl_surface();
+            // A menu's shadow belongs to its picture but takes no input.
+            let takes = with_states(surface, |s| {
+                s.cached_state.get::<SurfaceAttributes>().current().input_region.as_ref().is_none_or(|r| r.contains(at - popup.place.loc))
+            });
+            if takes {
+                return Some((surface.clone(), popup.place.loc.to_f64()));
+            }
+        }
+        Some((win.toplevel.wl_surface().clone(), (0.0, 0.0).into()))
+    }
+
+    /// The page's view and, for a popup surface, the popup's id.
+    fn layer_of(&self, surface: &WlSurface) -> Option<(ViewId, u64)> {
+        self.windows.iter().find_map(|(view, w)| {
+            if w.toplevel.wl_surface() == surface {
+                return Some((*view, 0));
+            }
+            w.popups.iter().find(|p| p.surface.wl_surface() == surface).map(|p| (*view, p.id))
+        })
+    }
+
+    /// Where the window part of a surface (without its shadow) begins on the page.
+    fn window_corner(&self, view: ViewId, surface: &WlSurface) -> Point<i32, Logical> {
+        let place = self.windows[&view].popups.iter().find(|p| p.surface.wl_surface() == surface);
+        place.map(|p| p.place.loc).unwrap_or_default() + window_geometry(surface)
+    }
+
+    /// Places a popup by its client's rules, moved or flipped to stay inside the page.
+    fn place_popup(&self, view: ViewId, parent: &WlSurface, positioner: PositionerState) -> Rectangle<i32, Logical> {
+        let corner = self.window_corner(view, parent);
+        let page = self.sizes.get(&view).copied().unwrap_or((1280, 800));
+        positioner.get_unconstrained_geometry(Rectangle::new(Point::from((-corner.x, -corner.y)), page.into()))
+    }
+
+    fn close_popup(&mut self, surface: &PopupSurface) {
+        let Some((view, id)) = self.layer_of(surface.wl_surface()) else { return };
+        if let Some(win) = self.windows.get_mut(&view) {
+            win.popups.retain(|p| p.id != id);
+        }
+        if let Some(d) = &mut self.desktop {
+            d.close_popup(id);
+        }
+        self.send(view, Event::PopupClosed(id));
+        self.focus();
+    }
+
+    /// Shows the page on screen again in full, after a tab switch.
+    fn show_page(&mut self) {
+        let Some(view) = self.active else { return };
+        if let Some(win) = self.windows.get_mut(&view) {
+            win.layer.damage.clear();
+            self.show(view, 0, true);
+        }
+    }
+
+    /// Hands the latest frame of a page or popup to the desktop, if its tab is the one on screen.
+    /// Other tabs get no answer to their frames, so Chromium stops drawing them.
+    fn show(&mut self, view: ViewId, popup: u64, all: bool) {
+        if self.active != Some(view) {
+            return;
+        }
+        let at = (popup != 0).then(|| self.windows[&view].popups.iter().find(|p| p.id == popup).map(|p| p.place.loc)).flatten();
+        let area: Size<i32, Logical> = self.sizes.get(&view).copied().unwrap_or((i32::MAX, i32::MAX)).into();
+        let (Some(desktop), Some(win)) = (&mut self.desktop, self.windows.get_mut(&view)) else { return };
+        let layer = match popup {
+            0 => &mut win.layer,
+            id => match win.popups.iter_mut().find(|p| p.id == id) {
+                Some(p) => &mut p.layer,
+                None => return,
+            },
+        };
+        let Some(f) = layer.inflight.last_mut() else { return };
+        let id = FrameId { view, popup, frame: f.id };
+        let damage = (!all).then_some(&layer.damage[..]);
+        let fit = (popup == 0).then_some(area);
+        if let Err(e) = desktop.show(Showing { id, key: f.key, dmabuf: &f.dmabuf, damage, fit, at }) {
+            eprintln!("page frame not shown: {e}");
+            return;
+        }
+        f.uses += 1;
+        layer.damage.clear();
+        let feedback = std::mem::take(&mut f.feedback);
+        if desktop.reports_times() {
+            self.awaiting.entry(id).or_default().extend(feedback);
+        } else {
+            let now = monotonic_now();
+            feedback.into_iter().for_each(|f| f.presented(&self.output, now, Refresh::fixed(self.refresh), 0, Kind::Vsync));
+        }
+        if popup == 0 {
+            let size = f.dmabuf.size();
+            let painted = (size.w.min(area.w), size.h.min(area.h));
+            if win.painted != Some(painted) {
+                win.painted = Some(painted);
+                self.send(view, Event::Painted(painted.0 as u32, painted.1 as u32));
+            }
+        }
+    }
+
+    fn layer_mut(&mut self, id: FrameId) -> Option<&mut Layer> {
+        let win = self.windows.get_mut(&id.view)?;
+        match id.popup {
+            0 => Some(&mut win.layer),
+            popup => win.popups.iter_mut().find(|p| p.id == popup).map(|p| &mut p.layer),
+        }
+    }
+
+    /// The desktop is ready for the next frame after `id`: Chromium may draw it.
+    pub fn desktop_ready(&mut self, id: FrameId) {
+        let now = self.start.elapsed().as_millis() as u32;
+        if let Some(layer) = self.layer_mut(id) {
+            layer.inflight.iter_mut().filter(|f| f.id <= id.frame).flat_map(|f| f.callbacks.drain(..)).for_each(|c| c.done(now));
+        }
+    }
+
+    /// The desktop no longer reads a buffer.
+    pub fn desktop_released(&mut self, key: (u64, u64), id: Option<FrameId>) {
+        let Some(desktop) = &mut self.desktop else { return };
+        let now = self.start.elapsed().as_millis() as u32;
+        for id in desktop.released(key, id) {
+            if let Some(layer) = self.layer_mut(id) {
+                if let Some(f) = layer.inflight.iter_mut().find(|f| f.id == id.frame) {
+                    f.uses = f.uses.saturating_sub(1);
+                }
+                layer.retire(now);
+            }
+        }
+    }
+
+    /// When a frame reached the screen (time, refresh, count, flags), or `None` if it never did.
+    pub fn desktop_presented(&mut self, id: FrameId, shown: Option<(Duration, Duration, u64, u32)>) {
+        for f in self.awaiting.remove(&id).unwrap_or_default() {
+            match shown {
+                Some((time, refresh, seq, flags)) => {
+                    let refresh = if refresh.is_zero() { self.refresh } else { refresh };
+                    f.presented(&self.output, time, Refresh::fixed(refresh), seq, Kind::from_bits_truncate(flags));
+                }
+                None => f.discarded(),
+            }
+        }
+    }
+}
+
+/// The text types clients ask for or offer, best first.
+const TEXT_TYPES: [&str; 5] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "TEXT", "STRING"];
+
+/// The largest text taken over from a page's copy.
+const MAX_COPY: u64 = 64 << 20;
+
+fn window_geometry(surface: &WlSurface) -> Point<i32, Logical> {
+    with_states(surface, |s| s.cached_state.get::<SurfaceCachedState>().current().geometry.map(|g| g.loc)).unwrap_or_default()
+}
+
+fn interaction(icon: CursorIcon) -> Interaction {
+    use CursorIcon as C;
+    match icon {
+        C::ContextMenu => Interaction::ContextMenu,
+        C::Help => Interaction::Help,
+        C::Pointer => Interaction::Pointer,
+        C::Progress => Interaction::Progress,
+        C::Wait => Interaction::Wait,
+        C::Cell => Interaction::Cell,
+        C::Crosshair => Interaction::Crosshair,
+        C::Text | C::VerticalText => Interaction::Text,
+        C::Alias => Interaction::Alias,
+        C::Copy => Interaction::Copy,
+        C::Move => Interaction::Move,
+        C::NoDrop => Interaction::NoDrop,
+        C::NotAllowed => Interaction::NotAllowed,
+        C::Grab => Interaction::Grab,
+        C::Grabbing => Interaction::Grabbing,
+        C::EResize | C::WResize | C::EwResize => Interaction::ResizingHorizontally,
+        C::NResize | C::SResize | C::NsResize => Interaction::ResizingVertically,
+        C::NeResize | C::SwResize | C::NeswResize => Interaction::ResizingDiagonallyUp,
+        C::NwResize | C::SeResize | C::NwseResize => Interaction::ResizingDiagonallyDown,
+        C::ColResize => Interaction::ResizingColumn,
+        C::RowResize => Interaction::ResizingRow,
+        C::AllScroll => Interaction::AllScroll,
+        C::ZoomIn => Interaction::ZoomIn,
+        C::ZoomOut => Interaction::ZoomOut,
+        _ => Interaction::Idle,
+    }
+}
+
+fn monotonic_now() -> Duration {
+    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: writes into our own timespec.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32)
+}
+
+impl CompositorHandler for State {
+    fn compositor_state(&mut self) -> &mut CompositorState {
+        &mut self.compositor
+    }
+
+    fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
+        &client.get_data::<ClientState>().unwrap().compositor
+    }
+
+    fn new_surface(&mut self, surface: &WlSurface) {
+        // Hold a commit back until the client's GPU work on its buffer has finished.
+        add_pre_commit_hook::<Self, _>(surface, |state, _dh, surface| {
+            let (acquire, dmabuf) = with_states(surface, |s| {
+                let acquire = s.cached_state.get::<DrmSyncobjCachedState>().pending().acquire_point.clone();
+                let dmabuf = match &s.cached_state.get::<SurfaceAttributes>().pending().buffer {
+                    Some(BufferAssignment::NewBuffer(buffer)) => get_dmabuf(buffer).cloned().ok(),
+                    _ => None,
+                };
+                (acquire, dmabuf)
+            });
+            let (Some(dmabuf), Some(client)) = (dmabuf, surface.client()) else { return };
+            let cleared = move |data: &mut State| {
+                let dh = data.dh.clone();
+                data.client_compositor_state(&client).blocker_cleared(data, &dh);
+            };
+            if let Some(point) = acquire {
+                if let Ok((blocker, source)) = point.generate_blocker()
+                    && state.handle.insert_source(source, move |_, _, data| { cleared(data); Ok(()) }).is_ok()
+                {
+                    add_blocker(surface, blocker);
+                }
+            } else if let Ok((blocker, source)) = dmabuf.generate_blocker(Interest::READ)
+                && state.handle.insert_source(source, move |_, _, data| { cleared(data); Ok(()) }).is_ok()
+            {
+                // Clients without explicit sync: the kernel's implicit fence, where the driver has one.
+                add_blocker(surface, blocker);
+            }
+        });
+    }
+
+    fn commit(&mut self, surface: &WlSurface) {
+        if get_parent(surface).is_some() {
+            return; // subsurfaces: not handled yet
+        }
+        // A window we could not match yet: by its app id, if the client sets one.
+        if let Some(i) = self.unmapped.iter().position(|t| t.wl_surface() == surface) {
+            match view_of(surface) {
+                Some(view) => {
+                    let toplevel = self.unmapped.remove(i);
+                    self.map(view, toplevel);
+                }
+                None => {
+                    // Unknown window: configure it anyway, or it waits for us forever.
+                    if !self.unmapped[i].is_initial_configure_sent() {
+                        self.unmapped[i].send_configure();
+                    }
+                    return;
+                }
+            }
+        }
+        let Some((view, popup)) = self.layer_of(surface) else { return };
+        let win = &self.windows[&view];
+        if popup == 0 {
+            if !win.toplevel.is_initial_configure_sent() {
+                win.toplevel.send_configure();
+            }
+        } else if let Some(p) = win.popups.iter().find(|p| p.id == popup)
+            && !p.surface.is_initial_configure_sent()
+        {
+            let _ = p.surface.send_configure();
+        }
+        let release = with_states(surface, |s| s.cached_state.get::<DrmSyncobjCachedState>().current().release_point.take());
+        let (buffer, callbacks, feedback, damage) = with_states(surface, |s| {
+            let mut guard = s.cached_state.get::<SurfaceAttributes>();
+            let attrs = guard.current();
+            let damage = attrs.damage.drain(..).map(|d| match d {
+                Damage::Surface(r) => r,
+                // Pages draw at scale 1: buffer and surface pixels are the same.
+                Damage::Buffer(r) => Rectangle::new((r.loc.x, r.loc.y).into(), (r.size.w, r.size.h).into()),
+            });
+            let damage = damage.collect::<Vec<_>>();
+            let taken = (attrs.buffer.take(), attrs.frame_callbacks.drain(..).collect::<Vec<_>>());
+            drop(guard);
+            let feedback =
+                s.cached_state.get::<PresentationFeedbackCachedState>().current().callbacks.drain(..).collect::<Vec<_>>();
+            (taken.0, taken.1, feedback, damage)
+        });
+        let Some(BufferAssignment::NewBuffer(buffer)) = buffer else {
+            if popup != 0 && matches!(buffer, Some(BufferAssignment::Removed)) {
+                if let Some(d) = &mut self.desktop {
+                    d.close_popup(popup);
+                }
+                self.send(view, Event::PopupClosed(popup));
+            }
+            let now = self.start.elapsed().as_millis() as u32;
+            for cb in callbacks {
+                cb.done(now);
+            }
+            for f in feedback {
+                f.discarded();
+            }
+            return;
+        };
+        let known = get_dmabuf(&buffer).ok().and_then(|d| Some((d.clone(), identity(d.handles().next()?)?)));
+        let Some((dmabuf, key)) = known else {
+            give_back(&buffer, &release);
+            return;
+        };
+        let size = dmabuf.size();
+        // A popup's corner: its parent's, plus where it was placed, minus its own shadow.
+        let corner = (popup != 0).then(|| {
+            let p = self.windows[&view].popups.iter().find(|p| p.id == popup).unwrap();
+            let placed = p.surface.with_committed_state(|s| s.map(|s| s.geometry.loc)).unwrap_or_default();
+            let parent = p.surface.get_parent_surface().map(|s| self.window_corner(view, &s)).unwrap_or_default();
+            parent + placed - window_geometry(surface)
+        });
+        let win = self.windows.get_mut(&view).unwrap();
+        let layer = match win.popups.iter_mut().find(|p| p.id == popup) {
+            Some(p) => {
+                p.place = Rectangle::new(corner.unwrap(), (size.w, size.h).into());
+                &mut p.layer
+            }
+            None => &mut win.layer,
+        };
+        let frame = layer.next_frame;
+        layer.next_frame += 1;
+        layer.damage.extend(damage);
+        layer.inflight.push(InFlight { id: frame, buffer, dmabuf, key, uses: 0, release, callbacks, feedback });
+        layer.retire(self.start.elapsed().as_millis() as u32);
+        if popup != 0 && frame == 1 {
+            self.send(view, Event::PopupOpened(popup));
+        }
+        self.show(view, popup, false);
+    }
+}
+
+impl DrmSyncobjHandler for State {
+    fn drm_syncobj_state(&mut self) -> Option<&mut DrmSyncobjState> {
+        self.syncobj.as_mut()
+    }
+}
+
+impl BufferHandler for State {
+    fn buffer_destroyed(&mut self, buffer: &WlBuffer) {
+        if let Some(key) = get_dmabuf(buffer).ok().and_then(|d| identity(d.handles().next()?))
+            && let Some(desktop) = &mut self.desktop
+        {
+            desktop.forget(key);
+        }
+    }
+}
+
+impl ShmHandler for State {
+    fn shm_state(&self) -> &ShmState {
+        &self.shm
+    }
+}
+
+impl DmabufHandler for State {
+    fn dmabuf_state(&mut self) -> &mut DmabufState {
+        &mut self.dmabuf
+    }
+
+    fn dmabuf_imported(&mut self, _global: &DmabufGlobal, _dmabuf: Dmabuf, notifier: ImportNotifier) {
+        // Chromium was only offered what the desktop takes.
+        let _ = notifier.successful::<State>();
+    }
+}
+
+impl XdgShellHandler for State {
+    fn xdg_shell_state(&mut self) -> &mut XdgShellState {
+        &mut self.xdg
+    }
+
+    fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        // CEF is in our own process. Engines in helpers name their windows (see `commit`).
+        let ours = surface.wl_surface().client().and_then(|c| c.get_credentials(&self.dh).ok()).is_some_and(|c| c.pid as u32 == std::process::id());
+        match ours.then(|| self.expected.pop_front()).flatten() {
+            Some(view) => self.map(view, surface),
+            None => self.unmapped.push(surface),
+        }
+    }
+
+    fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+        self.unmapped.retain(|t| t != &surface);
+        self.windows.retain(|_, w| w.toplevel != surface);
+    }
+
+    fn new_popup(&mut self, surface: PopupSurface, positioner: PositionerState) {
+        let parent = surface.get_parent_surface();
+        let Some((parent, (view, _))) = parent.and_then(|p| self.layer_of(&p).map(|l| (p, l))) else {
+            surface.send_popup_done(); // not one of our pages
+            return;
+        };
+        let geometry = self.place_popup(view, &parent, positioner);
+        surface.with_pending_state(|s| {
+            s.geometry = geometry;
+            s.positioner = positioner;
+        });
+        let id = self.next_popup;
+        self.next_popup += 1;
+        let popup = PagePopup { id, surface, layer: Layer::new(), place: Rectangle::default(), grabbed: false };
+        self.windows.get_mut(&view).unwrap().popups.push(popup);
+    }
+
+    fn popup_destroyed(&mut self, surface: PopupSurface) {
+        self.close_popup(&surface);
+    }
+
+    fn grab(&mut self, surface: PopupSurface, _seat: wl_seat::WlSeat, _serial: Serial) {
+        let Some((view, id)) = self.layer_of(surface.wl_surface()) else { return };
+        if let Some(p) = self.windows.get_mut(&view).and_then(|w| w.popups.iter_mut().find(|p| p.id == id)) {
+            p.grabbed = true;
+        }
+        self.focus();
+    }
+
+    fn reposition_request(&mut self, surface: PopupSurface, positioner: PositionerState, token: u32) {
+        let parent = surface.get_parent_surface();
+        let Some((parent, (view, _))) = parent.and_then(|p| self.layer_of(&p).map(|l| (p, l))) else { return };
+        let geometry = self.place_popup(view, &parent, positioner);
+        surface.with_pending_state(|s| {
+            s.geometry = geometry;
+            s.positioner = positioner;
+        });
+        surface.send_repositioned(token);
+    }
+}
+
+impl SeatHandler for State {
+    type KeyboardFocus = WlSurface;
+    type PointerFocus = WlSurface;
+    type TouchFocus = WlSurface;
+
+    fn seat_state(&mut self) -> &mut SeatState<State> {
+        &mut self.seat_state
+    }
+
+    fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
+        let Some(view) = self.active else { return };
+        let cursor = match image {
+            CursorImageStatus::Hidden => Interaction::Hidden,
+            CursorImageStatus::Named(icon) => interaction(icon),
+            // A page's own cursor picture: the plain arrow stands in for it.
+            CursorImageStatus::Surface(_) => Interaction::Idle,
+        };
+        self.send(view, Event::Cursor(cursor));
+    }
+
+    fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
+        // The clipboard follows the keyboard.
+        set_data_device_focus(&self.dh, seat, focused.and_then(|s| s.client()));
+    }
+}
+
+impl SelectionHandler for State {
+    /// The desktop's clipboard text.
+    type SelectionUserData = Arc<String>;
+
+    /// The page copied something: fetch its text for the desktop's clipboard.
+    fn new_selection(&mut self, ty: SelectionTarget, source: Option<SelectionSource>, _seat: Seat<Self>) {
+        let (SelectionTarget::Clipboard, Some(source)) = (ty, source) else { return };
+        let offered = source.mime_types();
+        let Some(mime) = TEXT_TYPES.iter().find(|t| offered.iter().any(|o| o == *t)) else { return };
+        let Ok((mut reader, writer)) = std::io::pipe() else { return };
+        let (Some(view), events) = (self.active, self.events.clone()) else { return };
+        // The selection is in place only after this call returns.
+        self.handle.insert_idle(move |state| {
+            if request_data_device_client_selection(&state.seat, mime.to_string(), writer.into()).is_err() {
+                return;
+            }
+            // The client writes when it likes: never wait for it here.
+            let _ = std::thread::Builder::new().name("page-copy".into()).spawn(move || {
+                use std::io::Read;
+                let mut text = String::new();
+                if (&mut reader).take(MAX_COPY).read_to_string(&mut text).is_ok()
+                    && !text.is_empty()
+                    && let Some(tx) = events.lock().unwrap().as_ref()
+                {
+                    let _ = tx.unbounded_send((view, Event::Copied(text)));
+                }
+            });
+        });
+    }
+
+    /// The page pastes the desktop's text.
+    fn send_selection(&mut self, _ty: SelectionTarget, _mime: String, fd: std::os::fd::OwnedFd, _seat: Seat<Self>, text: &Arc<String>) {
+        let text = text.clone();
+        let _ = std::thread::Builder::new().name("page-paste".into()).spawn(move || {
+            use std::io::Write;
+            let _ = std::fs::File::from(fd).write_all(text.as_bytes());
+        });
+    }
+}
+
+impl DataDeviceHandler for State {
+    fn data_device_state(&mut self) -> &mut DataDeviceState {
+        &mut self.data_device
+    }
+}
+
+// Dragging out of or between pages is not supported yet: the default refuses it.
+impl smithay::input::dnd::DndGrabHandler for State {}
+impl WaylandDndGrabHandler for State {}
+
+impl OutputHandler for State {}
+// The cursor shape protocol is shared with drawing tablets; we have none.
+impl smithay::input::tablet::TabletSeatHandler for State {
+    type ToolFocus = WlSurface;
+}
+impl smithay::wayland::pointer_constraints::PointerConstraintsHandler for State {}
+
+smithay::delegate_dispatch2!(State);
+
+/// The render node of the GPU the desktop uses.
+fn open_gpu(device: u64) -> Option<DrmDeviceFd> {
+    // The device may be named by its primary node; both nodes hang off the same directory.
+    let dir = format!("/sys/dev/char/{}:{}/device/drm", libc::major(device), libc::minor(device));
+    let name = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.file_name()).find(|n| n.to_string_lossy().starts_with("renderD"))?;
+    let file = std::fs::OpenOptions::new().read(true).write(true).open(std::path::Path::new("/dev/dri").join(name)).ok()?;
+    Some(DrmDeviceFd::new(DeviceFd::from(std::os::fd::OwnedFd::from(file))))
+}
+
+pub struct Handle {
+    pub socket: String,
+    pub to: channel::Sender<ToCompositor>,
+    done: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl Handle {
+    pub fn send(&self, message: ToCompositor) {
+        let _ = self.to.send(message);
+    }
+
+    /// Stops the thread; its socket files go with it.
+    pub fn quit(&self) {
+        self.send(ToCompositor::Quit);
+        let _ = self.done.lock().unwrap().recv_timeout(Duration::from_secs(1));
+    }
+}
+
+/// Starts the compositor, offering Chromium what the desktop can show.
+pub fn start(
+    desktop: Info,
+    events: Arc<Mutex<Option<mpsc::UnboundedSender<(ViewId, Event)>>>>,
+) -> Result<Handle, String> {
+    let (tx, rx) = channel::channel::<ToCompositor>();
+    let (name_tx, name_rx) = std::sync::mpsc::channel::<Result<String, String>>();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    std::thread::Builder::new()
+        .name("compositor".into())
+        .spawn(move || {
+            let result = (|| -> Result<(), String> {
+                let mut event_loop: EventLoop<State> = EventLoop::try_new().map_err(|e| e.to_string())?;
+                let display: Display<State> = Display::new().map_err(|e| e.to_string())?;
+                let dh = display.handle();
+                let mut seat_state = SeatState::new();
+                let mut seat = seat_state.new_wl_seat(&dh, "browser");
+                seat.add_keyboard(Default::default(), 400, 30).map_err(|e| e.to_string())?;
+                seat.add_pointer();
+                let output = Output::new(
+                    "browser".into(),
+                    PhysicalProperties { size: (600, 340).into(), subpixel: Subpixel::Unknown, make: "browser".into(), model: "page".into(), serial_number: "0".into() },
+                );
+                output.create_global::<State>(&dh);
+                let mode = OutputMode { size: (2560, 1440).into(), refresh: desktop.refresh_mhz as i32 };
+                output.change_current_state(Some(mode), Some(Transform::Normal), Some(Scale::Integer(1)), Some((0, 0).into()));
+                output.set_preferred(mode);
+
+                let formats: Vec<Format> = desktop
+                    .formats
+                    .into_iter()
+                    .filter_map(|(code, m)| Some(Format { code: Fourcc::try_from(code).ok()?, modifier: Modifier::from(m) }))
+                    .collect();
+                if formats.is_empty() {
+                    return Err("the desktop takes no GPU buffer formats".into());
+                }
+                let feedback = DmabufFeedbackBuilder::new(desktop.device, formats).build().map_err(|e| e.to_string())?;
+                let mut dmabuf = DmabufState::new();
+                let dmabuf_global = dmabuf.create_global_with_default_feedback::<State>(&dh, &feedback);
+
+                let device = open_gpu(desktop.device).filter(supports_syncobj_eventfd);
+                let syncobj = device.clone().map(|device| DrmSyncobjState::new::<State>(&dh, device));
+                if syncobj.is_none() {
+                    eprintln!("compositor: no explicit GPU sync here; relying on the driver's implicit fences");
+                }
+
+                let mut state = State {
+                    dh: dh.clone(),
+                    syncobj,
+                    handle: event_loop.handle(),
+                    compositor: CompositorState::new::<State>(&dh),
+                    xdg: XdgShellState::new::<State>(&dh),
+                    shm: ShmState::new::<State>(&dh, vec![]),
+                    seat_state,
+                    seat,
+                    dmabuf,
+                    _dmabuf_global: dmabuf_global,
+                    _presentation: PresentationState::new::<State>(&dh, libc::CLOCK_MONOTONIC as u32),
+                    output,
+                    refresh: Duration::from_secs_f64(1000.0 / desktop.refresh_mhz.max(1000) as f64),
+                    device,
+                    desktop: None,
+                    place: 0,
+                    beneath: true,
+                    awaiting: HashMap::new(),
+                    windows: HashMap::new(),
+                    unmapped: vec![],
+                    expected: Default::default(),
+                    sizes: HashMap::new(),
+                    active: None,
+                    next_popup: 1,
+                    data_device: DataDeviceState::new::<State>(&dh),
+                    _cursor_shape: CursorShapeManagerState::new::<State>(&dh),
+                    events,
+                    start: Instant::now(),
+                    quit: false,
+                };
+
+                let socket = ListeningSocketSource::new_auto().map_err(|e| e.to_string())?;
+                let _ = name_tx.send(Ok(socket.socket_name().to_string_lossy().into_owned()));
+                let handle = event_loop.handle();
+                handle
+                    .insert_source(socket, |stream, _, state| {
+                        let _ = state.dh.insert_client(stream, Arc::new(ClientState::default()));
+                    })
+                    .map_err(|e| e.to_string())?;
+                handle
+                    .insert_source(Generic::new(display, Interest::READ, Mode::Level), |_, display, state| {
+                        // SAFETY: the display is not dropped while the loop runs.
+                        unsafe { display.get_mut().dispatch_clients(state).unwrap() };
+                        Ok(PostAction::Continue)
+                    })
+                    .map_err(|e| e.to_string())?;
+                handle
+                    .insert_source(rx, |event, _, state| {
+                        if let channel::Event::Msg(m) = event {
+                            state.handle(m);
+                        }
+                    })
+                    .map_err(|e| e.to_string())?;
+                while !state.quit {
+                    if event_loop.dispatch(Some(Duration::from_millis(100)), &mut state).is_err() {
+                        break;
+                    }
+                    let _ = state.dh.flush_clients();
+                }
+                Ok(())
+            })();
+            if let Err(e) = result {
+                let _ = name_tx.send(Err(e));
+            }
+            let _ = done_tx.send(());
+        })
+        .map_err(|e| e.to_string())?;
+    let socket = name_rx.recv().map_err(|e| e.to_string())??;
+    Ok(Handle { socket, to: tx, done: Mutex::new(done_rx) })
+}
