@@ -313,6 +313,10 @@ pub enum Message {
     Set(SettingChange),
     ForgetSite(String),
 
+    /// The side tab bar's edge: pressed, moved to, let go.
+    SideResizeStart,
+    SideResize(f32),
+    SideResizeEnd,
     Drag,
     DragResize(window::Direction),
     Minimize,
@@ -332,6 +336,7 @@ pub enum SettingChange {
     ClearOnExit(bool),
     Theme(ThemeChoice),
     Compact(bool),
+    SideTabs(bool),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -967,7 +972,7 @@ impl Browser {
                 }
             }
             Message::PagePlace(view, size) => {
-                direct::page_top(size.y as f32);
+                direct::page_corner(size.x as f32, size.y as f32);
                 self.page_size = (size.width as f32, size.height as f32);
                 if let Some(c) = chromium::get() {
                     let [x, y] = [size.x, size.y].map(|v| (v as f32 * self.scale).round() as i32);
@@ -1198,6 +1203,7 @@ impl Browser {
                     SettingChange::ClearOnExit(on) => s.clear_on_exit = on,
                     SettingChange::Theme(t) => s.theme = t,
                     SettingChange::Compact(on) => s.compact = on,
+                    SettingChange::SideTabs(on) => s.side_tabs = on,
                 }
                 self.save();
             }
@@ -1206,6 +1212,12 @@ impl Browser {
                 self.save();
             }
 
+            Message::SideResizeStart => direct::RESIZING.store(true, std::sync::atomic::Ordering::Relaxed),
+            Message::SideResize(x) => self.settings.side_width = settings::side_width(x),
+            Message::SideResizeEnd => {
+                direct::RESIZING.store(false, std::sync::atomic::Ordering::Relaxed);
+                self.save();
+            }
             Message::Drag => return self.window.map_or_else(Task::none, window::drag),
             Message::DragResize(direction) => {
                 return self.window.map_or_else(Task::none, |w| window::drag_resize(w, direction));
@@ -1319,7 +1331,13 @@ fn shortcuts(event: iced::Event, status: iced::event::Status, _window: window::I
         iced::Event::Window(window::Event::Rescaled(scale)) => return Some(Message::Scale(scale)),
         // A press does not say where it was.
         iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
-            direct::pointer_at(position.y);
+            direct::pointer_at(position.x, position.y);
+            if direct::RESIZING.load(std::sync::atomic::Ordering::Relaxed) {
+                return Some(Message::SideResize(position.x));
+            }
+        }
+        iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) if direct::RESIZING.load(std::sync::atomic::Ordering::Relaxed) => {
+            return Some(Message::SideResizeEnd);
         }
         iced::Event::Mouse(iced::mouse::Event::ButtonPressed(_)) if direct::over_controls() => {
             return Some(Message::ControlsPressed);

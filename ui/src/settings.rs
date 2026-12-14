@@ -24,6 +24,10 @@ pub struct Settings {
     pub clear_on_exit: bool,
     pub theme: ThemeChoice,
     pub compact: bool,
+    /// Tabs in a column on the left, not along the top.
+    pub side_tabs: bool,
+    /// Its width; narrow ones show only the tabs' marks.
+    pub side_width: f32,
     /// Extensions without a button of their own in the toolbar (they are in its menu).
     pub unpinned: Vec<String>,
 }
@@ -43,10 +47,20 @@ impl Default for Settings {
             clear_on_exit: false,
             theme: ThemeChoice::System,
             compact: false,
+            side_tabs: false,
+            side_width: 240.0,
             unpinned: vec![],
         }
     }
 }
+
+/// The side tab bar's width for an edge dragged to `x`: snaps to icons only when narrow.
+pub fn side_width(x: f32) -> f32 {
+    if x < 120.0 { NARROW } else { x.min(480.0) }
+}
+
+/// The side tab bar with marks only.
+pub const NARROW: f32 = 52.0;
 
 impl Settings {
     fn path() -> Option<PathBuf> {

@@ -20,9 +20,12 @@ struct State {
 
 static STATE: Mutex<State> = Mutex::new(State { pointer: None, focus: None, held: vec![] });
 
-/// The pointer's last height in the window, and where the page area begins (`f32` bits).
-static POINTER_Y: AtomicU32 = AtomicU32::new(0);
-static PAGE_TOP: AtomicU32 = AtomicU32::new(0);
+/// The pointer's last place in the window, and where the page area begins (`f32` bits).
+static POINTER: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+static PAGE: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+
+/// The side tab bar is being dragged wider or narrower: pointer movement goes to the UI.
+pub static RESIZING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// From the UI, after everything that happens: which page may be reached directly.
 pub fn aim(pointer: Option<ViewId>, focus: Option<ViewId>) {
@@ -30,17 +33,20 @@ pub fn aim(pointer: Option<ViewId>, focus: Option<ViewId>) {
     (s.pointer, s.focus) = (pointer, focus);
 }
 
-pub fn page_top(y: f32) {
-    PAGE_TOP.store(y.to_bits(), Ordering::Relaxed);
+pub fn page_corner(x: f32, y: f32) {
+    PAGE[0].store(x.to_bits(), Ordering::Relaxed);
+    PAGE[1].store(y.to_bits(), Ordering::Relaxed);
 }
 
-pub fn pointer_at(y: f32) {
-    POINTER_Y.store(y.to_bits(), Ordering::Relaxed);
+pub fn pointer_at(x: f32, y: f32) {
+    POINTER[0].store(x.to_bits(), Ordering::Relaxed);
+    POINTER[1].store(y.to_bits(), Ordering::Relaxed);
 }
 
 /// Whether the pointer is over the browser's own controls.
 pub fn over_controls() -> bool {
-    f32::from_bits(POINTER_Y.load(Ordering::Relaxed)) < f32::from_bits(PAGE_TOP.load(Ordering::Relaxed))
+    let get = |a: &AtomicU32| f32::from_bits(a.load(Ordering::Relaxed));
+    get(&POINTER[1]) < get(&PAGE[1]) || get(&POINTER[0]) < get(&PAGE[0])
 }
 
 /// Which page a piece of input is for, coming from `view`; `None` if it is not to be sent: a key

@@ -4,7 +4,7 @@ use crate::content::{Hole, Page as PageProgram};
 use crate::downloads::State;
 use crate::engine::{Answer, Ask, DialogKind, EngineKind, Extension, MenuItem, Permission};
 use crate::icons::Icon;
-use crate::settings::{Drm, SearchEngine, ThemeChoice};
+use crate::settings::{self, Drm, SearchEngine, ThemeChoice};
 use crate::style::Look;
 use crate::{LoginMenu, SaveLogin, passwords};
 use crate::{ADDRESS, Browser, DIALOG, FIND, Message, NEW_TAB_SEARCH, Page, PageDialog, PageMenu, Popup, SettingChange, Tab, address, blocker};
@@ -23,10 +23,14 @@ const MIN_TAB_WIDTH: f32 = 64.0;
 impl Browser {
     pub fn view(&self) -> Element<'_, Message> {
         let look = self.look();
-        let chrome = container(column![self.tab_strip(look), self.toolbar(look), self.progress(look)])
-            .style(look.chrome());
         let page = container(self.page(look)).width(Fill).height(Fill).style(look.page());
-        let body: Element<'_, Message> = column![chrome, page].boxed();
+        let body: Element<'_, Message> = if self.settings.side_tabs {
+            let top = container(column![self.toolbar(look), self.progress(look)]).style(look.chrome());
+            column![top, row![self.side_tabs(look), page]].boxed()
+        } else {
+            let chrome = container(column![self.tab_strip(look), self.toolbar(look), self.progress(look)]).style(look.chrome());
+            column![chrome, page].boxed()
+        };
         if self.maximized {
             body
         } else {
@@ -47,20 +51,73 @@ impl Browser {
         let grip = mouse_area(space().width(Fill).height(Fill))
             .on_press(Message::Drag)
             .on_double_click(Message::ToggleMaximize);
-        let controls = row![
-            window_button(look, Icon::Minimize, Message::Minimize, false),
-            window_button(look, if self.maximized { Icon::Restore } else { Icon::Maximize }, Message::ToggleMaximize, false),
-            window_button(look, Icon::Close, Message::Quit, true),
-        ]
-        .spacing(2);
-        container(row![tabs, new_tab, grip, controls].spacing(4).align_y(Alignment::Center))
+        container(row![tabs, new_tab, grip, self.window_controls(look)].spacing(4).align_y(Alignment::Center))
             .padding(Padding { top: 6.0, right: 6.0, bottom: 0.0, left: 8.0 })
             .height(if self.settings.compact { 36 } else { 42 })
             .boxed()
     }
 
+    fn window_controls(&self, look: Look) -> Element<'_, Message> {
+        row![
+            window_button(look, Icon::Minimize, Message::Minimize, false),
+            window_button(look, if self.maximized { Icon::Restore } else { Icon::Maximize }, Message::ToggleMaximize, false),
+            window_button(look, Icon::Close, Message::Quit, true),
+        ]
+        .spacing(2)
+        .boxed()
+    }
+
+    /// The tabs in a column on the left, with an edge that changes its width.
+    fn side_tabs(&self, look: Look) -> Element<'_, Message> {
+        let narrow = self.settings.side_width <= settings::NARROW;
+        let mut list = column![].spacing(2);
+        for (i, tab) in self.tabs.iter().enumerate() {
+            list = list.push(self.side_tab(look, tab, i == self.active, narrow));
+        }
+        let new_tab = button(row![icon(Icon::Plus, look.muted, 14.0), if narrow { space().boxed() } else { text("New tab").size(13).color(look.muted).boxed() }].spacing(10).align_y(Alignment::Center))
+            .padding(Padding { top: 7.0, right: 8.0, bottom: 7.0, left: if narrow { 12.0 } else { 10.0 } })
+            .width(Fill)
+            .style(look.plain())
+            .on_press(Message::NewTab { private: false });
+        let column = column![scrollable(list.push(new_tab.boxed())).spacing(4).height(Fill)].padding(Padding { top: 6.0, right: 4.0, bottom: 6.0, left: 6.0 });
+        let edge = mouse_area(container(space()).width(5).height(Fill).style(look.bar(look.border)))
+            .on_press(Message::SideResizeStart)
+            .interaction(mouse::Interaction::ResizingHorizontally);
+        row![container(column).width(self.settings.side_width).height(Fill).style(look.chrome()), edge].boxed()
+    }
+
+    fn side_tab<'a>(&'a self, look: Look, tab: &'a Tab, active: bool, narrow: bool) -> Element<'a, Message> {
+        let marker = self.tab_marker(look, tab);
+        let content: Element<'a, Message> = if narrow {
+            container(marker).center_x(Fill).boxed()
+        } else {
+            let label = text(tab.label()).size(13).wrapping(text::Wrapping::None).ellipsis(text::Ellipsis::End);
+            let close = button(icon(Icon::Close, look.muted, 12.0)).padding(3).style(look.plain()).on_press(Message::CloseTab(tab.id));
+            row![marker, container(label).width(Fill), close].spacing(8).align_y(Alignment::Center).boxed()
+        };
+        let b = button(content).padding(Padding { top: 6.0, right: 6.0, bottom: 6.0, left: 10.0 }).width(Fill).height(34).style(look.tab(active)).on_press(Message::SelectTab(tab.id));
+        mouse_area(b).on_middle_press(Message::CloseTab(tab.id)).boxed()
+    }
+
     fn tab_button<'a>(&'a self, look: Look, tab: &'a Tab, active: bool, width: f32) -> Element<'a, Message> {
-        let marker: Element<'a, Message> = if tab.recording {
+        let marker = self.tab_marker(look, tab);
+        let close = button(icon(Icon::Close, look.muted, 12.0))
+            .padding(3)
+            .style(look.plain())
+            .on_press(Message::CloseTab(tab.id));
+        let label = text(tab.label()).size(13).wrapping(text::Wrapping::None).ellipsis(text::Ellipsis::End);
+        let content = row![marker, container(label).width(Fill), close].spacing(8).align_y(Alignment::Center);
+        let tab_button = button(content)
+            .padding(Padding { top: 6.0, right: 6.0, bottom: 6.0, left: 10.0 })
+            .width(width)
+            .style(look.tab(active))
+            .on_press(Message::SelectTab(tab.id));
+        mouse_area(tab_button).on_middle_press(Message::CloseTab(tab.id)).boxed()
+    }
+
+    /// What a tab shows before its title: private, recording, or its engine's colour.
+    fn tab_marker<'a>(&'a self, look: Look, tab: &'a Tab) -> Element<'a, Message> {
+        if tab.recording {
             icon(Icon::Record, look.danger, 14.0)
         } else if tab.private {
             icon(Icon::Mask, look.private, 14.0)
@@ -76,19 +133,7 @@ impl Browser {
                 .boxed()
         } else {
             icon(match tab.page { Page::Settings => Icon::Settings, Page::Passwords => Icon::Key, _ => Icon::Search }, look.muted, 14.0)
-        };
-        let close = button(icon(Icon::Close, look.muted, 12.0))
-            .padding(3)
-            .style(look.plain())
-            .on_press(Message::CloseTab(tab.id));
-        let label = text(tab.label()).size(13).wrapping(text::Wrapping::None).ellipsis(text::Ellipsis::End);
-        let content = row![marker, container(label).width(Fill), close].spacing(8).align_y(Alignment::Center);
-        let tab_button = button(content)
-            .padding(Padding { top: 6.0, right: 6.0, bottom: 6.0, left: 10.0 })
-            .width(width)
-            .style(look.tab(active))
-            .on_press(Message::SelectTab(tab.id));
-        mouse_area(tab_button).on_middle_press(Message::CloseTab(tab.id)).boxed()
+        }
     }
 
     fn toolbar(&self, look: Look) -> Element<'_, Message> {
@@ -135,7 +180,13 @@ impl Browser {
                 .on_close(Message::ClosePopup)
                 .boxed()
         };
-        container(row![nav, self.address_field(look), self.extension_buttons(look), downloads, menu].spacing(8).align_y(Alignment::Center))
+        let mut bar = row![nav, self.address_field(look), self.extension_buttons(look), downloads, menu].spacing(8).align_y(Alignment::Center);
+        if self.settings.side_tabs {
+            // No tab strip: the toolbar is the title bar.
+            let grip = mouse_area(space().width(24).height(30)).on_press(Message::Drag).on_double_click(Message::ToggleMaximize);
+            bar = bar.push(grip.boxed()).push(self.window_controls(look));
+        }
+        container(bar)
             .padding(Padding { top: 6.0, right: 8.0, bottom: 6.0, left: 8.0 })
             .style(look.page())
             .boxed()
@@ -849,6 +900,8 @@ impl Browser {
                     .on_select(|t| Message::Set(SettingChange::Theme(t)))
                     .text_size(13)
                     .boxed()),
+            line("Tabs on the side", "A column on the left. Drag its edge to make it wider, or narrow down to icons.",
+                toggler(s.side_tabs).on_toggle(|on| Message::Set(SettingChange::SideTabs(on))).boxed()),
             line("Compact", "A lower tab strip.",
                 toggler(s.compact).on_toggle(|on| Message::Set(SettingChange::Compact(on))).boxed()),
         ]
