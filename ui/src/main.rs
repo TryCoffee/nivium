@@ -11,6 +11,7 @@ mod engine;
 mod icons;
 mod keys;
 mod passwords;
+mod places;
 mod pick;
 mod profile;
 mod remote;
@@ -78,6 +79,8 @@ pub enum Page {
     NewTab,
     Settings,
     Passwords,
+    History,
+    Bookmarks,
     Web,
 }
 
@@ -116,7 +119,19 @@ pub struct SaveLogin {
     pub update: bool,
 }
 
+/// A line under the address bar.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Offer {
+    /// An open tab with this address.
+    Tab(TabId, String, String),
+    Place(places::Suggestion),
+    /// A search the search engine suggests.
+    Search(String),
+}
+
 pub struct Tab {
+    /// The address last written into the history.
+    recorded: String,
     pub login_menu: Option<LoginMenu>,
     pub save_login: Option<SaveLogin>,
     /// The engine the user picked for this tab.
@@ -161,6 +176,8 @@ impl Tab {
             Page::NewTab => "New tab",
             Page::Settings => "Settings",
             Page::Passwords => "Passwords",
+            Page::History => "History",
+            Page::Bookmarks => "Bookmarks",
             Page::Web if !self.title.is_empty() => &self.title,
             Page::Web => &self.url,
         }
@@ -197,6 +214,13 @@ pub struct Browser {
     /// Newest first; gone when the browser closes.
     pub downloads: Vec<downloads::Download>,
     pub extensions: Vec<engine::Extension>,
+    /// What the address bar offers for the text being typed, and the line picked with the arrows.
+    pub offers: Vec<Offer>,
+    pub offer: Option<usize>,
+    /// The search engine's suggestions for this text.
+    suggested: (String, Vec<String>),
+    /// The history and bookmarks pages: their search.
+    pub places_query: String,
     /// The passwords page: its search, and the login whose password shows.
     pub passwords_query: String,
     pub password_shown: Option<(String, String)>,
@@ -296,6 +320,17 @@ pub enum Message {
     FindClose,
 
     PressExtension(String),
+    /// The search engine's suggestions for this text.
+    Suggested(String, Vec<String>),
+    /// The arrows in the address bar's list: down, or up.
+    OfferMove(bool),
+    TakeOffer(usize),
+    ToggleBookmark,
+    PlacesQuery(String),
+    ForgetVisit(String),
+    ForgetHistory,
+    ForgetBookmark(String),
+    OpenPage(Page),
     /// A saved login picked under a login field; `None`: a new password.
     PickLogin(Option<String>),
     /// Keep the login a form sent (`Some(true)`), not now (`Some(false)`), never for this site (`None`).
@@ -337,6 +372,7 @@ pub enum SettingChange {
     Theme(ThemeChoice),
     Compact(bool),
     SideTabs(bool),
+    SearchSuggestions(bool),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -360,6 +396,9 @@ pub enum Shortcut {
     ZoomOut,
     ZoomReset,
     Downloads,
+    Bookmark,
+    History,
+    Bookmarks,
     Quit,
 }
 
@@ -380,6 +419,10 @@ impl Browser {
             extensions: vec![],
             downloads_news: false,
             passwords_query: String::new(),
+            offers: vec![],
+            offer: None,
+            suggested: (String::new(), vec![]),
+            places_query: String::new(),
             password_shown: None,
             quit_asked: false,
             engines: Engines::start(tx),
@@ -404,6 +447,10 @@ impl Browser {
         };
         browser.configure_engines();
         passwords::open(|| {});
+        places::load();
+        if browser.settings.clear_on_exit {
+            places::forget_history();
+        }
         let url = std::env::args().nth(1).map(|a| address::resolve(&a, browser.settings.search));
         let focus = browser.new_tab(false, url);
         let window = window::latest().and_then(|id| Task::done(Message::Window(id)));
@@ -481,6 +528,7 @@ impl Browser {
         let id = TabId(self.next_tab);
         self.next_tab += 1;
         Tab {
+            recorded: String::new(),
             login_menu: None,
             save_login: None,
             picked: None,
@@ -519,6 +567,43 @@ impl Browser {
             Some(url) if !url.is_empty() => self.navigate(url),
             _ => operation::focus(NEW_TAB_SEARCH),
         }
+    }
+
+    /// The lines under the address bar for this text. `longer`: it was just typed further, so the best
+    /// match that begins with it may be taken by Enter.
+    fn offer_for(&mut self, text: &str, longer: bool) {
+        let typed = text.trim().to_lowercase();
+        let mut offers = vec![];
+        if !typed.is_empty() {
+            for (i, t) in self.tabs.iter().enumerate() {
+                if i != self.active && t.page == Page::Web && (t.url.to_lowercase().contains(&typed) || t.title.to_lowercase().contains(&typed)) && offers.len() < 2 {
+                    offers.push(Offer::Tab(t.id, t.title.clone(), t.url.clone()));
+                }
+            }
+            let places = places::suggest(text, 6);
+            let first = places.first().filter(|p| p.begins && longer).cloned();
+            offers.extend(places.into_iter().map(Offer::Place));
+            if self.suggested.0 == text {
+                offers.extend(self.suggested.1.iter().take(4).map(|s| Offer::Search(s.clone())));
+            }
+            offers.truncate(10);
+            self.offer = first.and_then(|f| offers.iter().position(|o| *o == Offer::Place(f.clone())));
+        } else {
+            self.offer = None;
+        }
+        self.offers = offers;
+    }
+
+    /// The search engine's suggestions, if the user wants them: what is typed goes to it.
+    fn ask_engine(&mut self, text: String) -> Task<Message> {
+        let Some(url) = self.settings.search.suggestions(&text).filter(|_| self.settings.search_suggestions && !self.tab().private) else { return Task::none() };
+        let (tx, rx) = iced::futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            let list = chromium::fetch_public(&url).and_then(|body| serde_json::from_slice::<serde_json::Value>(&body).ok());
+            let list = list.and_then(|v| v.get(1).and_then(|l| l.as_array()).map(|l| l.iter().filter_map(|s| s.as_str().map(str::to_owned)).collect()));
+            let _ = tx.send(list.unwrap_or_default());
+        });
+        Task::future(async move { Message::Suggested(text, rx.await.unwrap_or_default()) })
     }
 
     fn select(&mut self, index: usize) {
@@ -565,6 +650,12 @@ impl Browser {
         }
         if url == "browser://passwords" {
             return self.handle(Message::OpenPasswords);
+        }
+        if url == "browser://history" {
+            return self.handle(Message::OpenPage(Page::History));
+        }
+        if url == "browser://bookmarks" {
+            return self.handle(Message::OpenPage(Page::Bookmarks));
         }
         let site = address::site(&url);
         // A rule for the site, else what was picked for this tab, else the default.
@@ -709,9 +800,10 @@ impl Browser {
         let ready = page.filter(|_| self.waiting.is_none());
         let drawn = tab.menu.is_some() || tab.dialog.is_some() || tab.plain.is_some();
         let ours = drawn || self.popup.is_some() || self.editing.is_some() || self.address_pending.is_some();
+        let offering = self.editing.is_some() && !self.offers.is_empty() && tab.page == Page::Web;
         direct::aim(ready.filter(|_| !drawn), ready.filter(|_| self.page_focused && !ours));
         // The page lies on top of our window only while it is there and nothing of ours is over it.
-        let covered = page.is_none_or(|_| tab.painted.is_none()) || drawn || tab.login_menu.is_some() || tab.save_login.is_some() || self.popup.is_some() || self.find.is_some() || !tab.asks.is_empty();
+        let covered = page.is_none_or(|_| tab.painted.is_none()) || drawn || offering || tab.login_menu.is_some() || tab.save_login.is_some() || self.popup.is_some() || self.find.is_some() || !tab.asks.is_empty();
         let front = tab.asks.first().map(|a| a.id).filter(|_| tab.page == Page::Web);
         if self.asking.map(|a| a.0) != front {
             self.asking = front.map(|id| (id, std::time::Instant::now()));
@@ -753,10 +845,19 @@ impl Browser {
                     }
                     EngineEvent::Url(url) => {
                         tab.login_menu = None;
+                        if !tab.private && url != tab.recorded {
+                            places::visited(&url);
+                            tab.recorded.clone_from(&url);
+                        }
                         tab.shown = address::display(&url);
                         tab.url = url;
                     }
-                    EngineEvent::Title(title) => tab.title = title,
+                    EngineEvent::Title(title) => {
+                        if !tab.private {
+                            places::titled(&tab.url, &title);
+                        }
+                        tab.title = title;
+                    }
                     EngineEvent::Progress(p) => tab.progress = p,
                     EngineEvent::History { back, forward } => (tab.back, tab.forward) = (back, forward),
                     EngineEvent::Blocked(n) => tab.blocked = n,
@@ -854,6 +955,9 @@ impl Browser {
                 return self.handle(Message::DialogDone(id, true));
             }
             Message::Unclaimed { .. } if self.tab().dialog.is_some() => {}
+            Message::Unclaimed { code: Some(c @ (103 | 108)), .. } if self.editing.is_some() && !self.offers.is_empty() => {
+                return self.handle(Message::OfferMove(c == 108));
+            }
             Message::Unclaimed { code: Some(code), repeat, paste, .. } if self.page_focused && self.tab().page == Page::Web => {
                 let key = engine::Input::Key { code, pressed: true };
                 if paste && !repeat {
@@ -908,11 +1012,67 @@ impl Browser {
             Message::AddressEdited(text) => {
                 self.unfocus_page();
                 self.address_pending = None;
-                self.editing = Some(text);
+                let longer = self.editing.as_ref().is_some_and(|old| text.len() > old.len() && text.starts_with(old.as_str()));
+                self.editing = Some(text.clone());
+                self.offer_for(&text, longer);
+                return self.ask_engine(text);
+            }
+            Message::Suggested(query, list) => {
+                if self.editing.as_deref() == Some(query.as_str()) {
+                    self.suggested = (query.clone(), list);
+                    let longer = self.offer.is_some();
+                    self.offer_for(&query, longer);
+                }
+            }
+            Message::OfferMove(down) => {
+                let n = self.offers.len();
+                self.offer = match (self.offer, down) {
+                    (None, true) => Some(0),
+                    (Some(i), true) => Some((i + 1).min(n - 1)),
+                    (Some(0), false) | (None, false) => None,
+                    (Some(i), false) => Some(i - 1),
+                };
+            }
+            Message::TakeOffer(i) => {
+                self.offer = Some(i);
+                return self.handle(Message::AddressSubmitted);
+            }
+            Message::ToggleBookmark => {
+                let tab = self.tab();
+                if tab.page == Page::Web {
+                    places::toggle_bookmark(&tab.url, &tab.title);
+                }
+            }
+            Message::PlacesQuery(q) => self.places_query = q,
+            Message::ForgetVisit(url) => places::forget(&url),
+            Message::ForgetHistory => places::forget_history(),
+            Message::ForgetBookmark(url) => {
+                places::toggle_bookmark(&url, "");
+            }
+            Message::OpenPage(page) => {
+                self.popup = None;
+                self.places_query.clear();
+                if let Some(i) = self.tabs.iter().position(|t| t.page == page) {
+                    self.select(i);
+                } else {
+                    let task = self.new_tab(false, None);
+                    self.tab_mut().page = page;
+                    return task.discard();
+                }
             }
             Message::AddressSubmitted => {
                 self.address_pending = None;
+                let offer = self.offer.and_then(|i| self.offers.get(i).cloned());
+                (self.offers, self.offer) = (vec![], None);
                 let text = self.editing.take().unwrap_or_else(|| self.tab().url.clone());
+                if let Some(Offer::Tab(id, ..)) = offer {
+                    return self.handle(Message::SelectTab(id));
+                }
+                let text = match offer {
+                    Some(Offer::Place(p)) => p.url,
+                    Some(Offer::Search(q)) => self.settings.search.url(&q),
+                    _ => text,
+                };
                 let url = address::resolve(&text, self.settings.search);
                 if !url.is_empty() {
                     let task = self.navigate(url);
@@ -1204,6 +1364,7 @@ impl Browser {
                     SettingChange::Theme(t) => s.theme = t,
                     SettingChange::Compact(on) => s.compact = on,
                     SettingChange::SideTabs(on) => s.side_tabs = on,
+                    SettingChange::SearchSuggestions(on) => s.search_suggestions = on,
                 }
                 self.save();
             }
@@ -1232,6 +1393,11 @@ impl Browser {
                     self.quit_asked = true;
                     self.popup = Some(Popup::Downloads);
                     return Task::none();
+                }
+                places::flush();
+                if self.settings.clear_on_exit {
+                    places::forget_history();
+                    places::flush();
                 }
                 self.engines.close_all();
                 if let Some(c) = chromium::get() {
@@ -1274,6 +1440,7 @@ impl Browser {
                     Some(Message::FindClose)
                 } else if self.editing.is_some() {
                     self.editing = None;
+                    (self.offers, self.offer) = (vec![], None);
                     self.address_pending = None;
                     None
                 } else if self.tab().popups.is_empty() && self.tab().progress.is_some() {
@@ -1292,6 +1459,9 @@ impl Browser {
             Shortcut::ZoomOut => Some(Message::ZoomBy(-0.1)),
             Shortcut::ZoomReset => Some(Message::ZoomReset),
             Shortcut::Downloads => Some(Message::Toggle(Popup::Downloads)),
+            Shortcut::Bookmark => Some(Message::ToggleBookmark),
+            Shortcut::History => Some(Message::OpenPage(Page::History)),
+            Shortcut::Bookmarks => Some(Message::OpenPage(Page::Bookmarks)),
             Shortcut::Quit => Some(Message::Quit),
         };
         message.map_or_else(Task::none, |m| self.handle(m))
@@ -1389,6 +1559,9 @@ fn shortcut_for(key: &Key, m: keyboard::Modifiers) -> Option<Shortcut> {
             ("r", _) => S::Reload,
             ("f", _) => S::Find,
             ("j", _) => S::Downloads,
+            ("d", false) => S::Bookmark,
+            ("h", false) => S::History,
+            ("o", true) => S::Bookmarks,
             (",", _) => S::Settings,
             ("=", _) | ("+", _) => S::ZoomIn,
             ("-", _) => S::ZoomOut,

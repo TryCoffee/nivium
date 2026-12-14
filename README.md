@@ -87,6 +87,10 @@ per site. Chromium (CEF) and Servo show real pages; Ladybird is not connected ye
   Chrome's own password manager, form history, address and card autofill are off (`privacy.rs`), and so
   is its session restore (`prepare` deletes `Default/Sessions`). Tests: `withkeyring.sh`-style private
   bus with its own gnome-keyring, never the real keyring.
+- `ui/src/places.rs`: history and bookmarks for every engine, `$XDG_DATA_HOME/browser/places.json`,
+  written every few seconds off the UI thread. Private tabs record nothing; "clear data on exit" clears
+  history (not bookmarks) on quit and again at the next start. The address bar's list (`Offer`): open
+  tabs, bookmarks, history, and the search engine's suggestions only if the user switches them on.
 - `ui/src/downloads.rs`, `ui/src/chromium/download.rs`: downloads into the user's download folder without
   asking, as `name.part` until complete, never over an existing file. CEF stops reporting a download when
   its page closes, so a closed tab's page stays, emptied, until its downloads end.

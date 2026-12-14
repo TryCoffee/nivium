@@ -6,7 +6,7 @@ use crate::engine::{Answer, Ask, DialogKind, EngineKind, Extension, MenuItem, Pe
 use crate::icons::Icon;
 use crate::settings::{self, Drm, SearchEngine, ThemeChoice};
 use crate::style::Look;
-use crate::{LoginMenu, SaveLogin, passwords};
+use crate::{LoginMenu, Offer, SaveLogin, passwords, places};
 use crate::{ADDRESS, Browser, DIALOG, FIND, Message, NEW_TAB_SEARCH, Page, PageDialog, PageMenu, Popup, SettingChange, Tab, address, blocker};
 use iced::widget::{
     button, center, column, container, image, mouse_area, pick_list, popover, row, rule, scrollable, shader, space,
@@ -132,7 +132,7 @@ impl Browser {
                 })
                 .boxed()
         } else {
-            icon(match tab.page { Page::Settings => Icon::Settings, Page::Passwords => Icon::Key, _ => Icon::Search }, look.muted, 14.0)
+            icon(match tab.page { Page::Settings => Icon::Settings, Page::Passwords => Icon::Key, Page::History => Icon::Clock, Page::Bookmarks => Icon::Star, _ => Icon::Search }, look.muted, 14.0)
         }
     }
 
@@ -260,6 +260,8 @@ impl Browser {
             (None, Page::Web) => &tab.shown,
             (None, Page::Settings) => "browser://settings",
             (None, Page::Passwords) => "browser://passwords",
+            (None, Page::History) => "browser://history",
+            (None, Page::Bookmarks) => "browser://bookmarks",
             (None, Page::NewTab) => "",
         };
         let input = text_input(self.settings.search.placeholder(), value)
@@ -315,12 +317,72 @@ impl Browser {
             space().boxed()
         };
 
+        let star: Element<'_, Message> = if web && !editing {
+            let on = places::is_bookmarked(&tab.url);
+            button(icon(Icon::Star, if on { look.accent } else { look.muted }, 15.0)).padding(4).style(look.plain()).on_press(Message::ToggleBookmark).boxed()
+        } else {
+            space().boxed()
+        };
         let focused = editing;
-        container(row![lead, input, shield].spacing(6).align_y(Alignment::Center))
+        let field = container(row![lead, input, star, shield].spacing(6).align_y(Alignment::Center))
             .padding(Padding { top: 2.0, right: 6.0, bottom: 2.0, left: 8.0 })
             .width(Fill)
-            .style(look.field(focused))
-            .boxed()
+            .style(look.field(focused));
+        let offers = (editing && !self.offers.is_empty() && tab.page != Page::NewTab).then(|| self.offers_list(look, (self.size.width - 360.0).clamp(420.0, 960.0)));
+        popover(field, offers).position(popover::Position::Bottom).gap(4).on_close(Message::ClosePopup).boxed()
+    }
+
+    /// What the address bar offers for the text being typed.
+    fn offers_list(&self, look: Look, width: f32) -> Element<'_, Message> {
+        let mut list = column![].spacing(1);
+        for (i, offer) in self.offers.iter().enumerate() {
+            let (mark, title, detail) = match offer {
+                Offer::Tab(_, title, url) => (Icon::Tabs, title.clone(), format!("Switch to tab · {}", address::display(url))),
+                Offer::Place(p) => (if p.bookmark { Icon::Star } else { Icon::Clock }, if p.title.is_empty() { address::display(&p.url) } else { p.title.clone() }, address::display(&p.url)),
+                Offer::Search(q) => (Icon::Search, q.clone(), format!("Search with {}", self.settings.search)),
+            };
+            let line = row![
+                icon(mark, look.muted, 14.0),
+                text(title).size(13).wrapping(text::Wrapping::None).ellipsis(text::Ellipsis::End).width(Length::FillPortion(3)),
+                text(detail).size(12).color(look.muted).wrapping(text::Wrapping::None).ellipsis(text::Ellipsis::End).width(Length::FillPortion(2)),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center);
+            list = list.push(button(line).padding(Padding { top: 6.0, right: 10.0, bottom: 6.0, left: 10.0 }).width(Fill).style(look.row(self.offer == Some(i))).on_press(Message::TakeOffer(i)).boxed());
+        }
+        container(list).padding(4).width(width).style(look.popup()).boxed()
+    }
+
+    fn history_page(&self, look: Look) -> Element<'_, Message> {
+        let found = places::history(&self.places_query);
+        let mut list = column![].spacing(2);
+        let mut day = String::new();
+        for v in found.iter().take(500) {
+            let when = days_ago(v.last);
+            if when != day {
+                list = list.push(text(when.clone()).size(12).color(look.muted).boxed());
+                day = when;
+            }
+            list = list.push(place_line(look, &v.title, &v.url, (Message::Navigate(v.url.clone()), Message::ForgetVisit(v.url.clone()))));
+        }
+        if found.is_empty() {
+            list = list.push(text(if self.places_query.is_empty() { "Nothing yet. Private tabs are never kept here." } else { "Nothing found." }).size(13).color(look.muted).boxed());
+        }
+        let clear = button(text("Clear all history").size(12)).padding(Padding::from([5, 10])).style(look.row(false)).on_press(Message::ForgetHistory);
+        let note = if self.settings.clear_on_exit { "Cleared when the browser closes (Settings)." } else { "Kept on this computer only." };
+        library(look, "History", "Search history", note, &self.places_query, list, Some(clear.boxed()))
+    }
+
+    fn bookmarks_page(&self, look: Look) -> Element<'_, Message> {
+        let found = places::bookmarks(&self.places_query);
+        let mut list = column![].spacing(2);
+        for b in &found {
+            list = list.push(place_line(look, &b.title, &b.url, (Message::Navigate(b.url.clone()), Message::ForgetBookmark(b.url.clone()))));
+        }
+        if found.is_empty() {
+            list = list.push(text(if self.places_query.is_empty() { "No bookmarks yet. The star in the address bar, or Ctrl+D, keeps a page here." } else { "Nothing found." }).size(13).color(look.muted).boxed());
+        }
+        library(look, "Bookmarks", "Search bookmarks", "Kept on this computer only.", &self.places_query, list, None)
     }
 
     fn progress(&self, look: Look) -> Element<'_, Message> {
@@ -345,6 +407,8 @@ impl Browser {
             Page::NewTab => self.new_tab_page(look),
             Page::Settings => self.settings_page(look),
             Page::Passwords => self.passwords_page(look),
+            Page::History => self.history_page(look),
+            Page::Bookmarks => self.bookmarks_page(look),
             Page::Web => {
                 let Some(view) = tab.view else { return space().boxed() };
                 if let Some(why) = &tab.crashed {
@@ -578,7 +642,20 @@ impl Browser {
                 .size(13)
                 .color(look.muted)
         };
-        center(column![search, note].spacing(14).width(Fill.max(640)).align_x(Alignment::Center))
+        let mut tiles = row![].spacing(10);
+        for b in places::bookmarks("").into_iter().take(if private { 0 } else { 6 }) {
+            let name = if b.title.is_empty() { address::display(&b.url) } else { b.title.clone() };
+            let tile = column![
+                container(text(name.chars().next().unwrap_or('•').to_uppercase().to_string()).size(18)).center(40).style(look.card()),
+                text(name).size(11).color(look.muted).wrapping(text::Wrapping::None).ellipsis(text::Ellipsis::End),
+            ]
+            .spacing(6)
+            .align_x(Alignment::Center)
+            .width(96);
+            tiles = tiles.push(button(tile).padding(8).style(look.plain()).on_press(Message::Navigate(b.url.clone())).boxed());
+        }
+        let offers: Element<'_, Message> = if self.editing.is_some() && !self.offers.is_empty() { self.offers_list(look, 640.0) } else { tiles.boxed() };
+        center(column![search, note, offers].spacing(14).width(Fill.max(640)).align_x(Alignment::Center))
             .padding(Padding { top: 0.0, right: 24.0, bottom: 120.0, left: 24.0 })
             .boxed()
     }
@@ -777,6 +854,8 @@ impl Browser {
                 item("Downloads", "Ctrl+J", Message::Toggle(Popup::Downloads)),
                 item("Find in page", "Ctrl+F", Message::FindOpen),
                 zoom_row,
+                item("History", "Ctrl+H", Message::OpenPage(Page::History)),
+                item("Bookmarks", "Ctrl+Shift+O", Message::OpenPage(Page::Bookmarks)),
                 item("Passwords", "", Message::OpenPasswords),
                 item("Extensions", "", Message::OpenNew(EXTENSIONS)),
                 rule::horizontal(1),
@@ -900,6 +979,8 @@ impl Browser {
                     .on_select(|t| Message::Set(SettingChange::Theme(t)))
                     .text_size(13)
                     .boxed()),
+            line("Search suggestions", "Your search engine suggests searches while you type. It then hears everything typed in the address bar.",
+                toggler(s.search_suggestions).on_toggle(|on| Message::Set(SettingChange::SearchSuggestions(on))).boxed()),
             line("Tabs on the side", "A column on the left. Drag its edge to make it wider, or narrow down to icons.",
                 toggler(s.side_tabs).on_toggle(|on| Message::Set(SettingChange::SideTabs(on))).boxed()),
             line("Compact", "A lower tab strip.",
@@ -930,6 +1011,39 @@ fn extension_icon<'a>(look: Look, e: &Extension, size: f32, lit: bool) -> Elemen
         Some(path) if path.extension().is_some_and(|e| e == "svg") => svg(svg::Handle::from_path(path)).width(size).height(size).opacity(opacity).boxed(),
         Some(path) => image(path.clone()).width(size).height(size).opacity(opacity).boxed(),
         None => icon(Icon::Puzzle, look.muted, size),
+    }
+}
+
+/// A history or bookmarks page: a search over a list.
+fn library<'a>(look: Look, title: &'static str, placeholder: &'static str, note: &'static str, query: &'a str, list: iced::widget::Column<Element<'a, Message>>, extra: Option<Element<'a, Message>>) -> Element<'a, Message> {
+    let search = text_input(placeholder, query).on_input(Message::PlacesQuery).size(14).padding(10).style(look.input());
+    let head = row![column![text(title).size(24), text(note).size(12).color(look.muted)].spacing(4).width(Fill)].push(extra.unwrap_or_else(|| space().boxed())).align_y(Alignment::Center);
+    let content = column![head, search, container(list).padding(8).width(Fill).style(look.card())].spacing(16).width(Fill.max(820));
+    scrollable(container(content).center_x(Fill).padding(32)).boxed()
+}
+
+/// One page in a list: opens on a click, with a button that takes it out.
+fn place_line<'a>(look: Look, title: &str, url: &str, remove: (Message, Message)) -> Element<'a, Message> {
+    let title = if title.is_empty() { address::display(url) } else { title.to_owned() };
+    let open = button(row![text(title).size(13).wrapping(text::Wrapping::None).ellipsis(text::Ellipsis::End).width(Length::FillPortion(3)), text(address::display(url)).size(12).color(look.muted).wrapping(text::Wrapping::None).ellipsis(text::Ellipsis::End).width(Length::FillPortion(2))].spacing(12))
+        .padding(Padding::from([6, 8]))
+        .width(Fill)
+        .style(look.row(false))
+        .on_press(remove.0);
+    row![open, icon_button(look, Icon::Close, 12.0).on_press(remove.1)].spacing(4).align_y(Alignment::Center).boxed()
+}
+
+/// A day as people say it.
+fn days_ago(when: u64) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default();
+    // Days by the local calendar would need the time zone; whole days back from now are near enough.
+    match now.saturating_sub(when) / 86_400 {
+        0 => "Today".into(),
+        1 => "Yesterday".into(),
+        n @ 2..=6 => format!("{n} days ago"),
+        n @ 7..=13 => if n == 7 { "A week ago".into() } else { "Over a week ago".into() },
+        n if n < 60 => format!("{} weeks ago", n / 7),
+        n => format!("{} months ago", n / 30),
     }
 }
 

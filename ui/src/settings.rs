@@ -12,6 +12,8 @@ pub struct Settings {
     /// Site (host without "www.") -> engine. Wins over the default.
     pub site_engines: BTreeMap<String, EngineKind>,
     pub search: SearchEngine,
+    /// The search engine suggests searches while the user types (and so hears what is typed).
+    pub search_suggestions: bool,
     pub block_trackers: bool,
     /// Sites where trackers and foreign cookies are let through.
     pub trackers_allowed: Vec<String>,
@@ -38,6 +40,7 @@ impl Default for Settings {
             default_engine: EngineKind::Chromium,
             site_engines: BTreeMap::new(),
             search: SearchEngine::DuckDuckGo,
+            search_suggestions: false,
             block_trackers: true,
             trackers_allowed: vec![],
             block_foreign_cookies: true,
@@ -114,6 +117,19 @@ impl SearchEngine {
             SearchEngine::Ecosia => "Search with Ecosia or enter an address",
             SearchEngine::Google => "Search with Google or enter an address",
         }
+    }
+
+    /// Where its suggestions for typed text are (OpenSearch's JSON: `[query, [suggestions]]`).
+    pub fn suggestions(self, query: &str) -> Option<String> {
+        let (base, extra): (&str, &[(&str, &str)]) = match self {
+            SearchEngine::DuckDuckGo => ("https://duckduckgo.com/ac/", &[("type", "list")]),
+            SearchEngine::BraveSearch => ("https://search.brave.com/api/suggest", &[]),
+            SearchEngine::Ecosia => ("https://ac.ecosia.org/autocomplete", &[("type", "list")]),
+            SearchEngine::Google => ("https://suggestqueries.google.com/complete/search", &[("client", "firefox")]),
+            SearchEngine::Startpage => return None,
+        };
+        let query = query.trim();
+        (!query.is_empty() && query.len() < 200).then(|| url::Url::parse_with_params(base, extra.iter().copied().chain([("q", query)])).map(String::from).ok()).flatten()
     }
 
     pub fn url(self, query: &str) -> String {

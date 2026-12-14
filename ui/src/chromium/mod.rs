@@ -561,6 +561,12 @@ wrap_urlrequest_client! {
     }
 }
 
+/// Downloads something public (no cookies) over Chromium's network stack, off the UI thread.
+pub fn fetch_public(url: &str) -> Option<Vec<u8>> {
+    get()?;
+    fetch(url)
+}
+
 /// Downloads a file over Chromium's network stack, without cookies.
 fn fetch(url: &str) -> Option<Vec<u8>> {
     let (done, result) = std::sync::mpsc::channel();

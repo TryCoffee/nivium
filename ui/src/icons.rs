@@ -39,6 +39,9 @@ icons! {
     Puzzle => r#"<path d="M9 5a2 2 0 0 1 4 0v1h4a1 1 0 0 1 1 1v3.5h1a2 2 0 0 1 0 4h-1V19a1 1 0 0 1-1 1h-3.5v-1a2 2 0 0 0-4 0v1H6a1 1 0 0 1-1-1v-3.500h1a2 2 0 0 0 0-4H5V7a1 1 0 0 1 1-1h3z"/>"#,
     Pin => r#"<path d="M9 4h6l-1 6 3 3H7l3-3zM12 13v7"/>"#,
     Key => r#"<circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l3 3M14 9l2 2"/>"#,
+    Star => r#"<path d="M12 4l2.4 5 5.6.6-4.2 3.8 1.2 5.6L12 16.2 7 19l1.2-5.6L4 9.6l5.6-.6z"/>"#,
+    Clock => r#"<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>"#,
+    Tabs => r#"<rect x="4" y="7" width="16" height="12" rx="2"/><path d="M8 4h12v12"/>"#,
     Check => r#"<path d="M5 12l5 5 9-10"/>"#,
     Settings => r#"<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/>"#,
 }
