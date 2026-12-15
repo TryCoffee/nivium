@@ -1,0 +1,18 @@
+<!doctype html><title>trackers</title><body style="font:20px monospace"><pre id=o></pre><script>
+const GA='https://www.google-analytics.com/analytics.js', o=document.getElementById('o'), r={};
+const set=(k,v)=>{r[k]=v;o.textContent=Object.entries(r).map(([k,v])=>k.padEnd(34)+v).join('\n');navigator.sendBeacon('/log',k+'='+v)};
+const load=(k,tag,url)=>{const e=document.createElement(tag);set(k,'...');e.onload=()=>set(k,'LOADED');e.onerror=()=>set(k,'blocked');e.src=url;document.body.append(e)};
+const get=(k,url)=>{set(k,'...');fetch(url,{mode:'no-cors'}).then(()=>set(k,'LOADED'),()=>set(k,'blocked'))};
+load('own script','script','/ok.js');
+load('other site script (jquery)','script','https://code.jquery.com/jquery-3.7.1.min.js');
+load('tracker script','script',GA);
+load('ad script','script','https://securepubads.g.doubleclick.net/tag/js/gpt.js');
+load('tracker image','img','https://www.facebook.com/tr?id=1&ev=PageView');
+get('tracker fetch',GA+'?f');
+load('redirect to tracker','script','/redir');
+const f=document.createElement('iframe');f.src='/frame.html';f.width=600;f.height=60;document.body.append(f);
+const f2=document.createElement('iframe');f2.src='http://in.frames.localhost:8123/frame2.html';document.body.append(f2);
+onmessage=e=>set(e.data[0],e.data[1]);
+new Worker('/worker.js').onmessage=e=>set('tracker from worker',e.data);
+navigator.serviceWorker.register('/sw.js').then(()=>navigator.serviceWorker.ready).then(g=>{const c=new MessageChannel;c.port1.onmessage=e=>set('tracker from service worker',e.data);g.active.postMessage('go',[c.port2])});
+</script>

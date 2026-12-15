@@ -1,0 +1,8 @@
+<!doctype html><title>hide</title><meta http-equiv="Content-Security-Policy" content="style-src 'none'">
+<body><p class=normal>normal text</p><div class="foo ad-wrapper" id=a1>ad box at load</div><div id=late></div><iframe src="/hideframe.html"></iframe>
+<script>
+const gone=e=>getComputedStyle(e).display==='none'?'hidden':'SHOWN', log=(k,v)=>navigator.sendBeacon('/log',k+'='+v);
+const t0=performance.now();let first=0;const poll=()=>{if(gone(a1)==='hidden')log('hidden after ms',Math.round(performance.now()-t0));else if(performance.now()-t0<3000)requestAnimationFrame(poll);else log('hidden after ms','never')};poll();
+setTimeout(()=>{const d=document.createElement('div');d.innerHTML='<span><div class="ad-wrapper" id=a2>late</div></span>';late.append(d);const e=document.createElement('div');e.id='a3';e.textContent='turned into ad';late.append(e);setTimeout(()=>e.className='ad-wrapper',50)},500);
+setTimeout(()=>{log('at load',gone(a1));log('added later',gone(a2));log('class changed later',gone(a3));log('normal text',gone(document.querySelector('.normal')));log('globals seen by page',Object.keys(window).filter(k=>/hide|send|css/i.test(k)).join()||'none')},2500);
+</script>

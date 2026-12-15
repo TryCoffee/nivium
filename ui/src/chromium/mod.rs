@@ -164,7 +164,6 @@ wrap_app! {
     impl App {
         fn on_before_command_line_processing(&self, _process_type: Option<&CefStringUtf16>, command_line: Option<&mut CommandLine>) {
             let Some(cl) = command_line else { return };
-            cl.append_switch(Some(&"no-startup-window".into()));
             cl.append_switch_with_value(Some(&"ozone-platform".into()), Some(&"wayland".into()));
             // No desktop keyring prompts; the browser will keep its own password store.
             cl.append_switch_with_value(Some(&"password-store".into()), Some(&"basic".into()));
@@ -377,16 +376,17 @@ pub fn shutdown(clear: bool) {
             })
         }
     };
-    // In Chrome style CEF's shutdown can wait forever at its very end, for Chromium's zygote (with
-    // CEF on a thread of its own; not found further without Chromium's symbols). By then every page
-    // is closed and cookies are on disk: the process ends, and Chromium's helper processes end on
-    // their own once it is gone. Not by a signal to them: Chromium would see a crash.
+    // A safety net: Chromium ends only once nothing in it asks to be kept alive (a window left open,
+    // a download of its own ...). Every page is closed and cookies are on disk by now, so if that does
+    // not happen, the process ends without it. Its helper processes then end on their own; a signal
+    // to them would look like a crash to Chromium.
     let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
     {
         let (ended, last) = (ended.clone(), last.clone());
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(3));
+            std::thread::sleep(Duration::from_secs(8));
             if !ended.load(std::sync::atomic::Ordering::SeqCst) {
+                eprintln!("Chromium did not shut down by itself");
                 last();
                 // SAFETY: ends the process at once, without running anything more of it.
                 unsafe { libc::_exit(0) };
@@ -861,7 +861,12 @@ wrap_life_span_handler! {
     }
 
     impl LifeSpanHandler {
-        fn on_before_close(&self, _browser: Option<&mut Browser>) {
+        // The page is closed; the window around it is ours to close. Left open it would stay in memory
+        // for good, and keep Chromium from shutting down.
+        fn on_before_close(&self, browser: Option<&mut Browser>) {
+            if let Some(window) = browser_view_get_for_browser(browser).and_then(|v| v.window()) {
+                on_ui(move || window.close());
+            }
             ALIVE.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         }
 
@@ -988,6 +993,11 @@ wrap_window_delegate! {
             *self.page.lock().unwrap() = None;
         }
 
+        // Unanswered, this means no (the bindings' default), and the window would never go.
+        fn can_close(&self, _window: Option<&mut cef::Window>) -> ::std::os::raw::c_int {
+            1
+        }
+
         fn is_frameless(&self, _window: Option<&mut cef::Window>) -> ::std::os::raw::c_int {
             1
         }
@@ -1053,6 +1063,14 @@ impl Chromium {
     /// Where the page area begins in the window, in pixels.
     pub fn place(&self, x: i32, y: i32) {
         self.compositor.send(ToCompositor::Place(x, y));
+    }
+
+    /// Closing has been decided: a browser started from here on waits for this one to end, instead of
+    /// handing it addresses that nobody would see.
+    pub fn closing(&self) {
+        if let Some(lock) = self.lock.lock().unwrap().as_mut() {
+            lock.closing();
+        }
     }
 
     /// Where the desktop blurs behind our window (logical pixels), for "True glass".

@@ -75,9 +75,9 @@ per site. Chromium (CEF) and Servo show real pages; Ladybird is not connected ye
   (`--remote-debugging-pipe` on fds 3 and 4) and calls `Extensions.triggerAction`. Pages are not told
   (`AutomationControlled` off). Chromium's own windows: an extension's popup is a subsurface of the
   page window (`Shell::Bubble`, put under our toolbar's buttons); dialogs ("Add this extension?") are
-  toplevels with no name (`Shell::Dialog`, centred over the tab on screen); a window named
-  `chromium-browser` is a tab an extension opens and becomes a tab of ours (`on_before_browse`). Our tab
-  windows are also nameless: they are matched in the order asked for, at their first commit.
+  toplevels with no title (`Shell::Dialog`, centred over the tab on screen); a window `chromium-browser`
+  with a title is a tab an extension opens and becomes a tab of ours (`on_before_browse`). Our tab
+  windows have no title either: they are matched in the order asked for, at their first commit.
   Downloads of `.crx` files are left to Chromium's installer.
 - `ui/src/passwords.rs`: the password manager, Chromium pages only. One file,
   `$XDG_DATA_HOME/browser/passwords`, XChaCha20-Poly1305; the key is in the desktop's keyring (Secret
@@ -97,11 +97,14 @@ per site. Chromium (CEF) and Servo show real pages; Ladybird is not connected ye
   page source (Ctrl+U), tabs back after a restart (`session.rs`, off by default), making it the default
   browser (`desktop_file.rs`, writes `~/.local/share/applications/browser.desktop`).
 - Quitting (`chromium::shutdown`): cookies are flushed first, every browser is closed and waited for
-  (`ALIVE`), Chrome's spare page process is off. In Chrome style CEF's shutdown can still wait forever at
-  its very end for Chromium's zygote (with CEF on its own thread; cause not found without Chromium's
-  symbols): after 3 s the process ends with `_exit`, and Chromium's helpers end on their own. Never stop
-  the zygote by a signal (Chromium then crashes on a failed check), never hang up the DevTools pipe
-  first (Chrome style then closes all windows itself during shutdown and crashes).
+  (`ALIVE`), Chrome's spare page process is off. It takes 0.7 to 0.8 s. Chrome style ends its message loop
+  only when nothing keeps it alive, so `on_before_close` must close the window around each page
+  (`PageWindow::can_close` has to say yes: an unanswered question counts as no), and
+  `--no-startup-window` must not be used together with the DevTools pipe. Should it ever hang again, the
+  process ends with `_exit` after 8 s and says so; look at `KeepAliveRegistry` then. (A thread that waits
+  for the zygote is only Chromium's normal reaper.) Never stop the zygote by a signal (Chromium then
+  crashes on a failed check), never hang up the DevTools pipe first (Chrome style then closes all windows
+  itself during shutdown and crashes).
 - **True glass** (`Look::glassed`, setting `glass`): the window's own background is transparent
   (`Browser::style`), one tint for the whole frame (`Look::frame`), panes with a light gradient and a
   bright rim, the page inset. The desktop blurs behind all but the page (ext-background-effect-v1,
@@ -117,14 +120,29 @@ per site. Chromium (CEF) and Servo show real pages; Ladybird is not connected ye
 ## Build
 
 ```
-./setup-cef.sh             # links Arch's `cef` 158.0.7 into ./cef (rerun after a cef update)
+./setup-cef.sh DIR         # links our own CEF into ./cef; without DIR, Arch's `cef` package
 cargo build --release
 cargo test --release
 ./target/release/browser [address]
 ./build.sh                 # all of it, with the Servo helper
 ```
 
+### Our own CEF
+
+160.0.8195.19, built by `~/projects/cef-build` (`build.sh` there lists the options): H.264/AAC, and
+Chrome's own speed profiles (PGO), which Arch leaves out. That is worth 29 % in Speedometer 3.1: 12.7
+against 9.8 with Arch's 158 (2026-12-15, three runs each in turns, 12.1 to 13.0 and 9.6 to 9.9). A full
+build takes 2 h 42 min on 16 threads and 130 GB of disk. `libcef.so` keeps its function names, for `gdb`.
+
 ## Testing without touching the desktop
+
+`testing/kit`: run with `bash`, `WORK` is a scratch folder, `B` the browser to test.
+
+- `regress.sh [quick]`: everything that worked must still work, about 10 minutes.
+- `upgrade.sh OLD NEW`: a profile made by one version works in a newer one.
+- `quit.sh`: how long quitting takes. `speedometer.sh ROUNDS NAME=BROWSER...`: scores, taking turns.
+
+Below it:
 
 `~/projects/browser-latency` runs apps in a private headless sway; its probe follows scripts:
 

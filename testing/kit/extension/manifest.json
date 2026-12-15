@@ -1,0 +1,29 @@
+{
+ "manifest_version": 3,
+ "name": "probe",
+ "version": "1",
+ "permissions": [
+  "tabs",
+  "activeTab"
+ ],
+ "host_permissions": [
+  "<all_urls>"
+ ],
+ "background": {
+  "service_worker": "bg.js"
+ },
+ "action": {
+  "default_popup": "popup.html"
+ },
+ "content_scripts": [
+  {
+   "matches": [
+    "<all_urls>"
+   ],
+   "js": [
+    "c.js"
+   ],
+   "run_at": "document_start"
+  }
+ ]
+}

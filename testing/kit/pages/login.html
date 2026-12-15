@@ -1,0 +1,4 @@
+<!doctype html><title>log in</title><body style="font:20px sans-serif">
+<form action="/welcome.html" style="position:absolute;left:40px;top:40px">
+<input name=user autocomplete=username style="display:block;font-size:22px;width:400px;margin:10px"><input name=pass type=password style="display:block;font-size:22px;width:400px;margin:10px"><button style="font-size:22px;margin:10px">Log in</button></form>
+<script>addEventListener('submit',e=>navigator.sendBeacon('/log','form sent '+[...new FormData(e.target).values()].join(' / ')))</script>

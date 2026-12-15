@@ -1,0 +1,48 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>latency test</title>
+<style>
+  /* Fixed zones; the probe knows these coordinates (probe/src/main.rs). */
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #fff; }
+  body > * { position: absolute; top: 100px; width: 400px; height: 400px; box-sizing: border-box; }
+  #click { left: 100px; background: #c00; }
+  #type { left: 600px; border: 0; outline: 0; padding: 0; resize: none; caret-color: transparent;
+          font: 300px/400px monospace; overflow: hidden; background: #eee; }
+  #scroll { left: 1100px; height: 900px; overflow-y: scroll; scrollbar-width: none; }
+  #scroll div { height: 40px; }
+  #anim { left: 1600px; background: #000; }
+</style>
+<div id="click"></div>
+<textarea id="type" spellcheck="false" autofocus></textarea>
+<div id="scroll"></div>
+<div id="anim"></div>
+<script>
+  const click = document.getElementById("click"), anim = document.getElementById("anim");
+  let on = false;
+  click.addEventListener("mousedown", e => {
+    e.preventDefault();   // keeps the focus in the textarea
+    on = !on;
+    click.style.background = on ? "#0c0" : "#c00";
+  });
+  // Every row has its own colour, so any scroll movement changes the sampled pixels.
+  const rows = document.createDocumentFragment();
+  for (let i = 0; i < 3000; i++) {
+    const d = document.createElement("div");
+    d.style.background = `rgb(${i * 37 % 256},${i * 91 % 256},${i * 151 % 256})`;
+    rows.append(d);
+  }
+  document.getElementById("scroll").append(rows);
+  document.getElementById("scroll").scrollTop = 60000;
+  // Click to run: the colour counts requestAnimationFrame callbacks, 8 bits in each of two channels.
+  let frame = 0, running = false;
+  const step = () => {
+    if (!running) return;
+    frame++;
+    anim.style.background = `rgb(${frame & 255},${frame >> 8 & 255},0)`;
+    requestAnimationFrame(step);
+  };
+  anim.addEventListener("mousedown", e => {
+    e.preventDefault();
+    if (running = !running) requestAnimationFrame(step);
+  });
+</script>

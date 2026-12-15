@@ -715,8 +715,9 @@ impl CompositorHandler for State {
                 (d.app_id.clone().unwrap_or_default(), d.title.clone().unwrap_or_default())
             });
             match view_of(surface) {
-                // A tab's page: Chromium names them nothing, and makes them in the order asked for.
-                None if ours && app.is_empty() && title.is_empty() && let Some(view) = self.expected.pop_front() => {
+                // A tab's page: Chromium gives them no title, and makes them in the order asked for.
+                // (Their name is empty in 158, "chromium-browser" in 160.)
+                None if ours && title.is_empty() && let Some(view) = self.expected.pop_front() => {
                     self.ours.retain(|o| *o != surface.id());
                     let toplevel = self.unmapped.remove(i);
                     self.map(view, toplevel);

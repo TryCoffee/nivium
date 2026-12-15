@@ -1630,6 +1630,9 @@ impl Browser {
                     self.popup = Some(Popup::Downloads);
                     return Task::none();
                 }
+                if let Some(c) = chromium::get() {
+                    c.closing();
+                }
                 places::flush();
                 if self.settings.restore_tabs && !self.settings.clear_on_exit {
                     let open = self.tabs.iter().filter(|t| t.page == Page::Web && !t.private).map(|t| session::Saved { url: t.url.clone(), engine: t.engine, pinned: t.pinned });
