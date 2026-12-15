@@ -21,7 +21,7 @@ use std::time::Duration;
 use wayland_client::backend::{Backend, ObjectId};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{
-    wl_buffer, wl_callback, wl_compositor, wl_output, wl_region, wl_registry, wl_subcompositor, wl_subsurface, wl_surface,
+    wl_buffer, wl_callback, wl_compositor, wl_output, wl_region, wl_registry, wl_shm, wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface,
 };
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
@@ -184,6 +184,9 @@ pub struct Desktop {
     sync: Option<(sync_manager::WpLinuxDrmSyncobjManagerV1, DrmDeviceFd)>,
     /// Dropped before `page`: they are its children.
     popups: HashMap<u64, Layer>,
+    shm: Option<wl_shm::WlShm>,
+    /// Where the link under the pointer leads (`label.rs`).
+    label: Option<Layer>,
     page: Layer,
     window: wl_surface::WlSurface,
     known: HashMap<(u64, u64), Known>,
@@ -254,11 +257,14 @@ impl Desktop {
             exported
         });
         let _ = conn.flush();
+        let qh_shm = qh.clone();
         Ok(Self {
             exported,
             blur,
             conn, qh, source, handle, compositor, subcompositor, dmabuf, viewporter, presentation, sync,
             popups: HashMap::new(),
+            shm: globals.bind(&qh_shm, 1..=1, ()).ok(),
+            label: None,
             page,
             window,
             known: HashMap::new(),
@@ -392,6 +398,37 @@ impl Desktop {
         }
     }
 
+    /// Shows a label at this place on the page, or none any more.
+    pub fn label(&mut self, label: Option<(&super::label::Label, i32, i32)>) {
+        self.label = None;
+        if let (Some((label, x, y)), Some(shm)) = (label, &self.shm) {
+            let Ok(file) = memory(&label.pixels) else { return };
+            let size = label.pixels.len() as i32;
+            let pool = shm.create_pool(file.as_fd(), size, &self.qh, ());
+            let buffer = pool.create_buffer(0, label.width, label.height, label.width * 4, wl_shm::Format::Xrgb8888, &self.qh, ());
+            pool.destroy();
+            let layer = layer(&self.qh, &self.compositor, &self.subcompositor, None, None, &self.page.surface);
+            layer.subsurface.set_position(x, y);
+            layer.surface.attach(Some(&buffer), 0, 0);
+            layer.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+            layer.surface.commit();
+            self.label = Some(layer);
+        }
+        // A subsurface's place belongs to its parent's state.
+        self.page.surface.commit();
+        let _ = self.conn.flush();
+    }
+
+    /// Puts a popup elsewhere, with the picture it has.
+    pub fn move_popup(&self, popup: u64, x: i32, y: i32) {
+        if let Some(layer) = self.popups.get(&popup) {
+            layer.subsurface.set_position(x, y);
+            // A subsurface's place belongs to its parent's state.
+            self.page.surface.commit();
+            let _ = self.conn.flush();
+        }
+    }
+
     pub fn close_popup(&mut self, popup: u64) {
         self.popups.remove(&popup);
         let _ = self.conn.flush();
@@ -468,6 +505,19 @@ fn timeline(
     Ok(Timeline { device: device.clone(), handle, proxy, point: 0 })
 }
 
+/// Memory to share with the desktop.
+fn memory(bytes: &[u8]) -> std::io::Result<OwnedFd> {
+    use std::io::Write;
+    // SAFETY: a plain syscall; a valid result is a new fd that only we own.
+    let fd = unsafe { libc::memfd_create(c"label".as_ptr(), libc::MFD_CLOEXEC) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+    file.write_all(bytes)?;
+    Ok(file.into())
+}
+
 fn eventfd() -> std::io::Result<OwnedFd> {
     // SAFETY: a plain syscall; a valid result is a new fd that only we own.
     unsafe {
@@ -477,6 +527,7 @@ fn eventfd() -> std::io::Result<OwnedFd> {
 }
 
 ignore!(State:
+    wl_shm::WlShm => (), wl_shm_pool::WlShmPool => (),
     wl_registry::WlRegistry => GlobalListContents, wl_compositor::WlCompositor => (), wl_region::WlRegion => (), wl_subcompositor::WlSubcompositor => (),
     wl_subsurface::WlSubsurface => (), wl_surface::WlSurface => (), dmabuf_v1::ZwpLinuxDmabufV1 => (),
     params::ZwpLinuxBufferParamsV1 => (), wp_viewporter::WpViewporter => (), wp_viewport::WpViewport => (),
@@ -497,6 +548,15 @@ impl Dispatch<wl_buffer::WlBuffer, (u64, u64)> for State {
     fn event(s: &mut Self, _: &wl_buffer::WlBuffer, e: wl_buffer::Event, key: &(u64, u64), _: &Connection, _: &QueueHandle<Self>) {
         if let wl_buffer::Event::Release = e {
             s.desktop_released(*key, None);
+        }
+    }
+}
+
+/// A label's buffer: used once.
+impl Dispatch<wl_buffer::WlBuffer, ()> for State {
+    fn event(_: &mut Self, buffer: &wl_buffer::WlBuffer, e: wl_buffer::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let wl_buffer::Event::Release = e {
+            buffer.destroy();
         }
     }
 }

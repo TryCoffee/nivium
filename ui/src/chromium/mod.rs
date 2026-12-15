@@ -12,13 +12,14 @@ mod devtools;
 mod download;
 mod extensions;
 mod hide;
+pub mod label;
 mod logins;
 pub mod privacy;
 
-use crate::engine::{Command, EngineKind, Event, Input, MouseButton, ViewId};
+use crate::engine::{Command, EngineKind, Event, Input, MouseButton, PageKey, ViewId};
 use crate::profile;
 use cef::{args::Args, *};
-use compositor::ToCompositor;
+use compositor::{Coming, ToCompositor};
 use iced::futures::channel::mpsc;
 use crate::blocker::{self, Verdict};
 use std::collections::{HashMap, HashSet};
@@ -96,6 +97,13 @@ impl Shared {
         if let Some(tx) = self.events.lock().unwrap().as_ref() {
             let _ = tx.unbounded_send((view, event));
         }
+    }
+
+    /// Tells how the page's connection is protected. On CEF's UI thread.
+    fn tell_connection(&self, view: ViewId, browser: Option<&Browser>) {
+        let status = browser.and_then(|b| b.host()).and_then(|h| h.visible_navigation_entry()).and_then(|e| e.sslstatus());
+        let connection = status.filter(|s| s.is_secure_connection() == 1 || s.x509_certificate().is_some()).map(|s| Box::new(connection(&s)));
+        self.send(view, Event::Connection(connection));
     }
 
     /// Whether this is the tab's own page (or will be, before it is there).
@@ -656,7 +664,15 @@ wrap_client! {
             Some(PageLife::new(self.view, self.shared.clone()))
         }
         fn context_menu_handler(&self) -> Option<ContextMenuHandler> {
-            Some(PageMenu::new(self.view))
+            Some(PageMenu::new(self.view, self.shared.clone()))
+        }
+
+        fn jsdialog_handler(&self) -> Option<JsdialogHandler> {
+            Some(PageQuestions::new(self.view))
+        }
+
+        fn keyboard_handler(&self) -> Option<KeyboardHandler> {
+            Some(PageKeys::new(self.view, self.shared.clone()))
         }
         fn request_handler(&self) -> Option<RequestHandler> {
             Some(PageNavigation::new(self.view, self.shared.clone()))
@@ -693,7 +709,7 @@ wrap_display_handler! {
     impl DisplayHandler {
         fn on_address_change(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, url: Option<&CefString>) {
             if let (Some(frame), Some(url)) = (frame, url)
-                && browser.is_some_and(|b| self.shared.owns(self.view, b))
+                && browser.as_deref().is_some_and(|b| self.shared.owns(self.view, b))
                 && frame.is_main() == 1
             {
                 let url = url.to_string();
@@ -703,7 +719,14 @@ wrap_display_handler! {
                     self.shared.page_changed(self.view, view, url.clone(), false);
                 }
                 self.shared.send(self.view, Event::Url(url));
+                self.shared.tell_connection(self.view, browser.as_deref());
                 self.shared.tell_permissions(self.view);
+            }
+        }
+
+        fn on_status_message(&self, browser: Option<&mut Browser>, value: Option<&CefString>) {
+            if browser.is_some_and(|b| self.shared.owns(self.view, b)) {
+                label::hover(self.view, value.map(|v| v.to_string()).unwrap_or_default());
             }
         }
 
@@ -778,10 +801,11 @@ wrap_load_handler! {
         }
 
         fn on_loading_state_change(&self, browser: Option<&mut Browser>, is_loading: ::std::os::raw::c_int, can_go_back: ::std::os::raw::c_int, can_go_forward: ::std::os::raw::c_int) {
-            if browser.is_none_or(|b| !self.shared.owns(self.view, b)) {
+            if browser.as_deref().is_none_or(|b| !self.shared.owns(self.view, b)) {
                 return;
             }
             self.shared.send(self.view, Event::History { back: can_go_back == 1, forward: can_go_forward == 1 });
+            self.shared.tell_connection(self.view, browser.as_deref());
             if is_loading == 0 {
                 self.shared.send(self.view, Event::Progress(None));
             }
@@ -922,18 +946,106 @@ wrap_life_span_handler! {
     }
 }
 
+/// Chromium's numbers for entries of the page's menu (`chrome/app/chrome_command_ids.h`).
+mod menu_ids {
+    pub const VIEW_SOURCE: i32 = 35002;
+    pub const OPEN_PRIVATE: i32 = 50102;
+    pub const SEARCH: i32 = 50191;
+    pub const INSPECT: i32 = 50162;
+    /// What we have no place for (new windows, a split view), and what hands the page or a picture on it
+    /// to Google (image search, Lens, Gemini, translation).
+    pub const NOT_OURS: [i32; 13] = [50101, 50111, 50124, 50127, 50128, 50134, 50135, 50161, 50174, 50193, 50234, 50235, 54034];
+}
+
 wrap_context_menu_handler! {
     struct PageMenu {
         view: ViewId,
+        shared: Arc<Shared>,
     }
 
     impl ContextMenuHandler {
         fn on_before_context_menu(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, _params: Option<&mut ContextMenuParams>, model: Option<&mut MenuModel>) {
-            // These open windows of Chromium's own, which have no place in our UI yet.
-            if let Some(model) = model {
-                model.remove(MenuId::PRINT.get_raw() as _);
-                model.remove(MenuId::VIEW_SOURCE.get_raw() as _);
+            let Some(model) = model else { return };
+            for id in menu_ids::NOT_OURS {
+                model.remove(id);
             }
+            // Ours, not Chromium's (Google).
+            if model.index_of(menu_ids::SEARCH) >= 0 {
+                let label = CefString::from(&model.label(menu_ids::SEARCH)).to_string();
+                let label = label.replace("Google", &privacy::search_name());
+                model.set_label(menu_ids::SEARCH, Some(&label.as_str().into()));
+            }
+        }
+
+        fn on_context_menu_command(
+            &self,
+            browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            params: Option<&mut ContextMenuParams>,
+            command_id: ::std::os::raw::c_int,
+            _event_flags: EventFlags,
+        ) -> ::std::os::raw::c_int {
+            let Some(params) = params else { return 0 };
+            let event = match command_id {
+                menu_ids::INSPECT => {
+                    if let Some(host) = browser.and_then(|b| b.host()) {
+                        show_dev_tools(self.view, &host, Some(Point { x: params.xcoord(), y: params.ycoord() }));
+                    }
+                    return 1;
+                }
+                menu_ids::VIEW_SOURCE => Event::Source,
+                menu_ids::OPEN_PRIVATE => Event::OpenPrivate(CefString::from(&params.link_url()).to_string()),
+                menu_ids::SEARCH => Event::Search(CefString::from(&params.selection_text()).to_string()),
+                _ => return 0,
+            };
+            self.shared.send(self.view, event);
+            1
+        }
+    }
+}
+
+/// On CEF's UI thread. `at`: the element there is picked.
+fn show_dev_tools(view: ViewId, host: &BrowserHost, at: Option<Point>) {
+    if let Some(c) = get().filter(|_| host.has_dev_tools() != 1) {
+        c.compositor.send(ToCompositor::Coming(view, Coming::DevTools));
+    }
+    host.show_dev_tools(None, None, None, at.as_ref());
+}
+
+wrap_jsdialog_handler! {
+    struct PageQuestions {
+        view: ViewId,
+    }
+
+    impl JsdialogHandler {
+        /// Chromium asks by itself ("Leave this page?"): its window must be known when it comes.
+        fn on_before_unload_dialog(&self, _browser: Option<&mut Browser>, _message_text: Option<&CefString>, _is_reload: ::std::os::raw::c_int, _callback: Option<&mut JsdialogCallback>) -> ::std::os::raw::c_int {
+            if let Some(c) = get() {
+                c.compositor.send(ToCompositor::Coming(self.view, Coming::Question));
+            }
+            0
+        }
+    }
+}
+
+wrap_keyboard_handler! {
+    struct PageKeys {
+        view: ViewId,
+        shared: Arc<Shared>,
+    }
+
+    impl KeyboardHandler {
+        /// A key the page has seen and left alone.
+        fn on_key_event(&self, _browser: Option<&mut Browser>, event: Option<&KeyEvent>, _os_event: Option<&mut cef::sys::_XEvent>) -> ::std::os::raw::c_int {
+            const CTRL: u32 = 1 << 2;
+            let Some(event) = event.filter(|e| e.type_ == KeyEventType::RAWKEYDOWN && e.modifiers & 0b1110 == CTRL) else { return 0 };
+            let key = match event.windows_key_code as u8 {
+                b'P' => PageKey::Print,
+                b'S' => PageKey::Save,
+                _ => return 0,
+            };
+            self.shared.send(self.view, Event::Unused(key));
+            1
         }
     }
 }
@@ -1211,7 +1323,19 @@ impl Chromium {
             Command::Back => browser.go_back(),
             Command::Forward => browser.go_forward(),
             Command::Reload => browser.reload(),
+            Command::ReloadFresh => browser.reload_ignore_cache(),
             Command::Stop => browser.stop_load(),
+            Command::Print | Command::Save | Command::DevTools => on_ui(move || {
+                // Chromium's own command (IDC_SAVE_PAGE): it asks where, through `asks.rs`.
+                const SAVE: i32 = 35004;
+                let Some(host) = browser.host() else { return };
+                match command {
+                    Command::Print => host.print(),
+                    Command::Save => host.execute_chrome_command(SAVE, WindowOpenDisposition::CURRENT_TAB),
+                    _ if host.has_dev_tools() == 1 => host.close_dev_tools(),
+                    _ => show_dev_tools(view, &host, None),
+                }
+            }),
             Command::Stay => {
                 let shared = self.shared.clone();
                 on_ui(move || shared.still_here(view, Some(browser)));
@@ -1267,4 +1391,40 @@ impl Chromium {
             _ => {}
         }
     }
+}
+
+fn connection(status: &Sslstatus) -> crate::certificate::Connection {
+    let bits = status.cert_status().get_raw() as u32;
+    // `cef_cert_status_t`; the worst first.
+    const PROBLEMS: [(u32, &str); 7] = [
+        (1 << 6, "Not safe: this site's certificate has been revoked"),
+        (1, "Not safe: this certificate belongs to another site"),
+        (1 << 2, "Not safe: nobody trustworthy vouches for this site"),
+        (1 << 1, "Not safe: this site's certificate is expired, or not valid yet"),
+        (1 << 8 | 1 << 11, "Not safe: this site's certificate is too weak"),
+        (1 << 7 | 1 << 14 | 1 << 15, "Not safe: this site's certificate is not valid"),
+        (1 << 13, "Not safe: this is not the certificate this site should have"),
+    ];
+    let problem = PROBLEMS.iter().find(|(mask, _)| bits & mask != 0).map(|p| p.1);
+    let protocol = match status.sslversion().get_raw() as u32 {
+        3 => "TLS 1.0 (outdated)",
+        4 => "TLS 1.1 (outdated)",
+        5 => "TLS 1.2",
+        6 => "TLS 1.3",
+        7 => "QUIC (TLS 1.3)",
+        _ => "Unknown",
+    };
+    let bytes = |value: BinaryValue| {
+        let mut bytes = vec![0; value.size()];
+        value.data(Some(&mut bytes), 0);
+        bytes
+    };
+    let certificate = status.x509_certificate();
+    let own = certificate.as_ref().and_then(|c| c.derencoded()).map(bytes);
+    let mut above = vec![None; certificate.as_ref().map_or(0, |c| c.issuer_chain_size())];
+    if let Some(c) = certificate.as_ref().filter(|_| !above.is_empty()) {
+        c.derencoded_issuer_chain(Some(&mut above));
+    }
+    let chain = own.into_iter().chain(above.into_iter().flatten().map(bytes));
+    crate::certificate::Connection::new(protocol.into(), problem, status.content_status().get_raw() as u32 != 0, chain)
 }

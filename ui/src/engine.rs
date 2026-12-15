@@ -48,6 +48,11 @@ impl EngineKind {
         }
     }
 
+    /// Whether it can print, save pages and show developer tools.
+    pub fn has_tools(self) -> bool {
+        self == EngineKind::Chromium
+    }
+
     /// Whether it can search in the page.
     pub fn finds(self) -> bool {
         self == EngineKind::Chromium
@@ -171,7 +176,14 @@ pub enum Command {
     Back,
     Forward,
     Reload,
+    /// Also what is kept from before is fetched again.
+    ReloadFresh,
     Stop,
+    Print,
+    /// Asks where to save the page.
+    Save,
+    /// Shows the developer tools, or closes them.
+    DevTools,
     /// Size in physical pixels.
     Resize { width: u32, height: u32 },
     Zoom(f32),
@@ -226,12 +238,29 @@ pub enum MouseButton {
 }
 
 /// What a view tells the UI.
+/// Keys of ours that web apps may want for themselves (an editor's Ctrl+S): the page gets them first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageKey {
+    Print,
+    Save,
+}
+
 #[derive(Debug, Clone)]
 pub enum Event {
     Url(String),
     Title(String),
     /// `None` when the page has finished loading.
     Progress(Option<f32>),
+    /// How the connection to the page is protected; `None`: not encrypted.
+    Connection(Option<Box<crate::certificate::Connection>>),
+    /// The page had these keys and did nothing with them.
+    Unused(PageKey),
+    /// Search for this text, which the user selected on the page.
+    Search(String),
+    /// The user wants this address in a private tab.
+    OpenPrivate(String),
+    /// The user asked for the page's source, in its menu.
+    Source,
     History { back: bool, forward: bool },
     /// How many trackers (distinct hosts) were blocked on the page so far.
     Blocked(u32),

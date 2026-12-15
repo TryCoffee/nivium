@@ -24,6 +24,8 @@ go q plain "wait 4000" $U/cookie.html; check "cookie kept over a restart" "$(has
 go p plain "wait 5000; move 260 160; click; wait 300; type me@test.pl; move 260 210; click; wait 300; type hunter2!; key 28; wait 2500; move 352 219; click; wait 2500; ctrl 38; wait 300; type $U/login.html; key 28; wait 3000; move 260 160; click; wait 1200; move 300 225; click; wait 800; key 28; wait 1500" $U/login.html
 check "password saved and filled" "$(count 'form sent me@test.pl / hunter2!')" 2
 check "password file sealed" "$(grep -c hunter "$WORK/data-p/browser/passwords")" 0
+go a plain "wait 5000; move 310 147; click; wait 400; ctrl 19; wait 1500; key 28; wait 2500; move 100 240; press; wait 200; move 120 270; wait 100; move 140 310; wait 100; move 160 350; wait 300; release; wait 700" $U/daily.html
+check "unsaved changes: asked, then reloaded" "$(count 'daily loaded')" 2; check "dragging in a page" "$(has 'dropped dragged')" yes
 go x plain "wait 6000; move 2460 64; click; wait 3500; shot @/s3.raw; move 2265 183; click; wait 3500; shot @/s4.raw" $U/ext.html --load-extension="$K/extension"
 check "extension in the page" "$(has 'EXT page script=pong')" yes; check "extension popup knows the page" "$(has "EXT popup sees=$U/ext.html")" yes
 check "extension opens a tab" "$(has "welcome opened")" yes; check "pages see no automation" "$(has 'webdriver=false')" yes

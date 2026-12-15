@@ -146,6 +146,14 @@ impl View {
         }
     }
 
+    fn tell_connection(&self) {
+        let url = Url::parse(&self.url.borrow()).ok().filter(|u| u.scheme() == "https");
+        if let Some((protocol, chain)) = url.and_then(|u| net_traits::privacy::connection(u.host_str()?)) {
+            let hex = |der: &Vec<u8>| der.iter().map(|b| format!("{b:02x}")).collect();
+            tell(FromHelper::Connection { view: self.id, protocol, chain: chain.iter().map(hex).collect() });
+        }
+    }
+
     /// Looks for ad boxes if it is time; else tells when it will be.
     fn look(&self) -> Option<Instant> {
         let next = |ads: &Ads| Some(ads.since? + Duration::from_millis(*LOOKS.get(ads.looks)?));
@@ -426,6 +434,10 @@ impl WebViewDelegate for View {
         tell(FromHelper::Url(self.id, url.into()));
     }
 
+    fn notify_status_text_changed(&self, _: WebView, text: Option<String>) {
+        tell(FromHelper::Link(self.id, text.unwrap_or_default()));
+    }
+
     fn notify_page_title_changed(&self, _: WebView, title: Option<String>) {
         tell(FromHelper::Title(self.id, title.unwrap_or_default()));
     }
@@ -441,6 +453,7 @@ impl WebViewDelegate for View {
                 Some(0.1)
             }
             LoadStatus::HeadParsed => {
+                self.tell_connection();
                 self.ads.borrow_mut().since = Some(Instant::now());
                 Some(0.5)
             }

@@ -96,6 +96,15 @@ per site. Chromium (CEF) and Servo show real pages; Ladybird is not connected ye
   Chrome's own password manager, form history, address and card autofill are off (`privacy.rs`), and so
   is its session restore (`prepare` deletes `Default/Sessions`). Tests: `withkeyring.sh`-style private
   bus with its own gnome-keyring, never the real keyring.
+- `ui/src/certificate.rs`: the lock in the address bar: the certificate, read from what the engine got (DER)
+  in the same way for both engines. A bad one turns the lock into a warning, also after "open anyway".
+- `ui/src/chromium/label.rs`: where a link leads. Drawn without the GPU, shown by our compositor as a small
+  layer: a redraw of the UI's window at every link would cost speed.
+- Printing, saving a page, the developer tools and the page's menu are Chromium's. Entries that hand
+  something to Google are taken out (`menu_ids::NOT_OURS`; the numbers may change with CEF), searching for
+  selected text uses the user's engine. Ctrl+P and Ctrl+S go to the page first (`engine::PageKey`).
+- Chromium's own windows do not say what they are ("Leave this page?", the developer tools): the compositor
+  is told before one comes (`Coming`). Before that, the question stayed invisible and the page was stuck.
 - `ui/src/places.rs`: history and bookmarks for every engine, `$XDG_DATA_HOME/browser/places.json`,
   written every few seconds off the UI thread. Private tabs record nothing; "clear data on exit" clears
   history (not bookmarks) on quit and again at the next start. The address bar's list (`Offer`): open
@@ -223,8 +232,10 @@ In a real page, after that fix, runs interleaved:
 - Protected media does nothing on real pages (the UI says so).
 - Trackers: WebSockets (CEF does not show them to us), trackers behind a site's own subdomain (CNAME).
   Ad boxes with scrambled class names stay (wp.pl). The tab's own address is never blocked.
-- Location, clicks on a page's notifications (they show as "Chromium"), resuming downloads after a restart, printing, page source (the last two are taken out of the
-  context menu). Copying anything but text to other apps; middle-click paste; drag and drop; cursors
+- Location, clicks on a page's notifications (they show as "Chromium"), resuming downloads after a restart. Closing a tab does not ask about unsaved changes (leaving and
+  reloading do). Copying anything but text to other apps; middle-click paste; dragging files in, or anything out of the
+  page, and the picture of what is dragged; more than one window; clearing data without closing; importing
+  bookmarks and passwords; cursors
   that are a page's own picture (the arrow stands in).
 - Display scaling other than 1.
 - Linux/Wayland only. Data: `$XDG_DATA_HOME/browser/chromium`.

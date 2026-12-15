@@ -31,6 +31,17 @@ pub struct Privacy {
     pub fingerprinting_allowed: Vec<String>,
 }
 
+/// The user's search engine, for the page's menu.
+static SEARCH: Mutex<String> = Mutex::new(String::new());
+
+pub fn set_search_name(name: String) {
+    *SEARCH.lock().unwrap() = name;
+}
+
+pub fn search_name() -> String {
+    SEARCH.lock().unwrap().clone()
+}
+
 const RESIST: &str = "cef.fingerprint_protection";
 static CAN_RESIST: AtomicBool = AtomicBool::new(false);
 

@@ -113,7 +113,20 @@
          // Substep 2
          if !http_request.headers.contains_key(header::AUTHORIZATION) {
              // Substep 3
-@@ -2506,7 +2508,7 @@
+@@ -2332,7 +2334,11 @@
+             // max-age > 0 enables HSTS, max-age = 0 disables it (RFC 6797 Section 6.1.1)
+             hsts_enabled = strict_transport_security.max_age().as_secs() > 0;
+         }
+-        response.tls_security_info = Some(build_tls_security_info(handshake_info, hsts_enabled));
++        let security = build_tls_security_info(handshake_info, hsts_enabled);
++        if request.destination == Destination::Document {
++            net_traits::privacy::note_connection(&url, &security);
++        }
++        response.tls_security_info = Some(security);
+     }
+ 
+     let status_text = response_stream
+@@ -2506,7 +2512,7 @@
  
      // TODO this step isn't possible yet
      // Step 15
@@ -200,7 +213,7 @@
  pub mod request;
 --- a/servo-net-traits/privacy.rs
 +++ b/servo-net-traits/privacy.rs
-@@ -0,0 +1,296 @@
+@@ -0,0 +1,318 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -240,6 +253,28 @@
 +
 +/// The site of the page each webview shows.
 +static TOPS: LazyLock<RwLock<HashMap<WebViewId, Site>>> = LazyLock::new(Default::default);
++
++/// How the last page of a host was encrypted, for the browser to show: the protocol, and the
++/// certificates (DER), the site's own first.
++static CONNECTIONS: LazyLock<RwLock<HashMap<String, (String, Vec<Vec<u8>>)>>> =
++    LazyLock::new(Default::default);
++
++pub fn note_connection(url: &ServoUrl, security: &crate::TlsSecurityInfo) {
++    let Some(host) = url.host_str() else { return };
++    let protocol = match &security.protocol_version {
++        Some(version) => format!("{version:?}"),
++        None => String::from("Unknown"),
++    };
++    let chain = security.certificate_chain_der.clone();
++    CONNECTIONS
++        .write()
++        .unwrap()
++        .insert(host.to_owned(), (protocol, chain));
++}
++
++pub fn connection(host: &str) -> Option<(String, Vec<Vec<u8>>)> {
++    CONNECTIONS.read().unwrap().get(host).cloned()
++}
 +
 +pub fn configure(wanted: Privacy) {
 +    *WANTED.write().unwrap() = wanted;

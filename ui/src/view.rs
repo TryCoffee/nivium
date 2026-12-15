@@ -7,7 +7,7 @@ use crate::icons::Icon;
 use crate::settings::{self, Drm, SearchEngine, ThemeChoice};
 use crate::style::Look;
 use crate::{LoginMenu, Offer, SaveLogin, TabAction, TabMenu, passwords, places};
-use crate::{ADDRESS, Browser, DIALOG, FIND, Message, NEW_TAB_SEARCH, Page, PageDialog, PageMenu, Popup, SettingChange, Tab, address, blocker};
+use crate::{ADDRESS, Browser, DIALOG, FIND, Message, NEW_TAB_SEARCH, Page, PageDialog, PageMenu, Popup, SettingChange, Tab, address, blocker, certificate};
 use iced::widget::{
     button, center, column, container, image, mouse_area, pick_list, popover, row, rule, scrollable, shader, space,
     stack, svg, text, text_input, toggler,
@@ -321,7 +321,7 @@ impl Browser {
                 .position(popover::Position::Bottom)
                 .gap(8)
                 .on_close(Message::ClosePopup);
-            let security = if address::is_secure(&tab.url) {
+            let security = if address::is_secure(&tab.url) && tab.connection.as_ref().is_none_or(|c| c.is_fine()) {
                 icon(Icon::Lock, look.muted, 14.0)
             } else {
                 icon(Icon::Warning, look.danger, 14.0)
@@ -766,8 +766,13 @@ impl Browser {
 
     fn site_popup(&self, look: Look) -> Element<'_, Message> {
         let tab = self.tab();
+        let connection = tab.connection.as_deref().filter(|_| tab.url.starts_with("https://"));
         let title = if !address::is_secure(&tab.url) {
             text("Not secure: others on the network can read and change this page").size(14).color(look.danger)
+        } else if let Some(problem) = connection.and_then(|c| c.problem) {
+            text(problem).size(14).color(look.danger)
+        } else if connection.is_some_and(|c| c.mixed) {
+            text("Parts of this page are not encrypted: others on the network can read or change them").size(14).color(look.danger)
         } else if tab.url.starts_with("https://") {
             text("The connection to this site is encrypted").size(14)
         } else {
@@ -789,7 +794,48 @@ impl Browser {
         if tab.permissions.is_empty() {
             list = list.push(text("It has no special permissions.").size(12).color(look.muted).boxed());
         }
-        popup_box(look, column![title, rule::horizontal(1), list].spacing(10), 320.0)
+        let certificate = connection.map(|c| self.certificate(look, c));
+        let wide = self.certificate_details && certificate.is_some();
+        popup_box(look, column![title, certificate, rule::horizontal(1), list].spacing(10), if wide { 460.0 } else { 320.0 })
+    }
+
+    /// Who the site is, and who says so.
+    fn certificate(&self, look: Look, connection: &certificate::Connection) -> Element<'_, Message> {
+        let fact = |label: &'static str, value: String| {
+            row![text(label).size(12).color(look.muted).width(90), text(value).size(12).width(Fill).wrapping(text::Wrapping::WordOrGlyph)].spacing(8).boxed()
+        };
+        let Some(site) = connection.chain.first() else {
+            return fact("Encryption", connection.protocol.clone());
+        };
+        let when = match site.days_left {
+            ..0 => format!("{} (expired)", site.until),
+            0 => format!("{} (today)", site.until),
+            1 => format!("{} (1 day left)", site.until),
+            n => format!("{} ({n} days left)", site.until),
+        };
+        let mut facts = column![fact("Certificate", site.name.clone())].spacing(5);
+        if let Some(organization) = &site.organization {
+            facts = facts.push(fact("Belongs to", organization.clone()));
+        }
+        facts = facts.push(fact("Issued by", site.issuer.clone())).push(fact("Valid until", when));
+        if self.certificate_details {
+            let mut sites = site.sites.iter().take(12).cloned().collect::<Vec<_>>().join(", ");
+            if site.sites.len() > 12 {
+                sites += &format!(" and {} more", site.sites.len() - 12);
+            }
+            facts = facts
+                .push(fact("Valid from", site.from.clone()))
+                .push(fact("For", sites))
+                .push(fact("Encryption", connection.protocol.clone()))
+                .push(fact("Key", site.key.clone()))
+                .push(fact("Serial", site.serial.clone()))
+                .push(fact("SHA-256", site.fingerprint.clone()));
+            for (i, above) in connection.chain.iter().skip(1).enumerate() {
+                facts = facts.push(fact(if i == 0 { "Vouched by" } else { "" }, format!("{}, valid until {}", above.name, above.until)));
+            }
+        }
+        let more = button(text(if self.certificate_details { "Less" } else { "Certificate details" }).size(12).color(look.accent)).padding(Padding::from([2, 0])).style(look.plain()).on_press(Message::CertificateDetails);
+        facts.push(more.boxed()).boxed()
     }
 
     fn shield_popup(&self, look: Look) -> Element<'_, Message> {
@@ -906,7 +952,10 @@ impl Browser {
                 item("Downloads", "Ctrl+J", Message::Toggle(Popup::Downloads)),
                 item("Find in page", "Ctrl+F", Message::FindOpen),
                 item("Full screen", "F11", Message::ToggleFullscreen),
+                item("Print", "Ctrl+P", Message::Print),
+                item("Save page", "Ctrl+S", Message::SavePage),
                 item("Page source", "Ctrl+U", Message::ViewSource),
+                item("Developer tools", "F12", Message::DevTools),
                 zoom_row,
                 item("History", "Ctrl+H", Message::OpenPage(Page::History)),
                 item("Bookmarks", "Ctrl+Shift+O", Message::OpenPage(Page::Bookmarks)),

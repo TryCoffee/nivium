@@ -1,0 +1,9 @@
+<!doctype html><meta charset=utf-8><title>daily</title><body style="font:20px sans-serif;margin:40px">
+<p><a href="/ok.js" id=l>a link</a> &nbsp; <button onclick="rep('alert '+alert('Hello from the page'))">alert</button> <button onclick="rep('confirm '+confirm('Really?'))">confirm</button> <button onclick="rep('prompt '+prompt('Your name?','Ann'))">prompt</button> <button onclick="onbeforeunload=e=>e.preventDefault();rep('armed')">unsaved</button> <button onclick="print();rep('print returned')">print</button></p>
+<p><input id=i size=30 placeholder="text"> some plain words to select</p>
+<div id=d draggable=true style="width:150px;height:60px;background:#9cf">drag me</div><div id=t style="width:300px;height:80px;margin-top:20px;background:#fc9">drop here</div>
+<img src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='120' height='80'><rect width='120' height='80' fill='teal'/></svg>" alt=picture>
+<div style="height:3000px"></div><script>
+const rep=s=>navigator.sendBeacon('/log','daily '+s);
+d.ondragstart=e=>{e.dataTransfer.setData('text/plain','dragged');rep('dragstart')};t.ondragover=e=>e.preventDefault();t.ondrop=e=>{e.preventDefault();rep('dropped '+e.dataTransfer.getData('text/plain'))};
+rep('loaded');</script>

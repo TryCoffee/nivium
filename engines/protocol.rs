@@ -52,6 +52,10 @@ pub enum FromHelper {
     /// `behind`: the tab on screen stays.
     NewTab { view: u64, url: String, behind: bool },
     Copied(u64, String),
+    /// How the page is encrypted: the protocol, and the certificates (hexadecimal), the site's first.
+    Connection { view: u64, protocol: String, chain: Vec<String> },
+    /// Where the link under the pointer leads, or nothing.
+    Link(u64, String),
     /// How many hosts were blocked on the page.
     Blocked(u64, u32),
     /// The page opened a dropdown or a menu, which the browser draws: at this box on the page, in

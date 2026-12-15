@@ -10,7 +10,8 @@ use iced::mouse::Interaction;
 use smithay::backend::allocator::{Buffer, Format, Fourcc, Modifier, dmabuf::Dmabuf};
 use smithay::backend::drm::DrmDeviceFd;
 use smithay::input::keyboard::{FilterResult, Keycode};
-use smithay::input::pointer::{AxisFrame, ButtonEvent, CursorIcon, CursorImageStatus, MotionEvent};
+use smithay::input::dnd::{DnDGrab, DndGrabHandler, GrabType, Source};
+use smithay::input::pointer::{AxisFrame, ButtonEvent, CursorIcon, CursorImageStatus, Focus, MotionEvent};
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::output::{Mode as OutputMode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::reexports::calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction, channel, generic::Generic};
@@ -68,6 +69,10 @@ pub enum ToCompositor {
     Place(i32, i32),
     /// The next bubble of this page is an extension's popup: it goes under the toolbar's buttons.
     Corner(ViewId),
+    /// Chromium is about to open a window of its own for this page. Its windows do not say what they are.
+    Coming(ViewId, Coming),
+    /// Where the link under the pointer leads; `None`: there is none.
+    Label(ViewId, Option<super::label::Label>),
     /// The UI's own window shows in the page area (or no longer does). Answered once the
     /// request is on its way, so that it precedes the UI's next frame.
     Beneath(bool, std::sync::mpsc::Sender<()>),
@@ -84,6 +89,13 @@ pub enum ToCompositor {
 }
 
 pub use crate::remote::protocol::APP_ID_PREFIX;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Coming {
+    /// "Leave this page?"
+    Question,
+    DevTools,
+}
 
 /// One frame of a page (`popup` 0) or of one of its popups.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -161,6 +173,19 @@ struct PagePopup {
     place: Rectangle<i32, Logical>,
     /// It asked for the keyboard (menus do).
     grabbed: bool,
+    /// Where the user, or we, put a dialog; else it is in the middle.
+    put: Option<Point<i32, Logical>>,
+}
+
+/// A dialog (the developer tools, say) the user moves or resizes by its frame.
+struct Dragged {
+    view: ViewId,
+    popup: u64,
+    /// Where the pointer and the dialog (without its shadow) were at first.
+    from: Point<f64, Logical>,
+    place: Rectangle<i32, Logical>,
+    /// The edges pulled (left, top, right, bottom); none: it is moved.
+    edges: [bool; 4],
 }
 
 struct InFlight {
@@ -196,6 +221,7 @@ pub struct State {
     blurred: Vec<[i32; 4]>,
     /// See `ToCompositor::Corner`.
     corner: Option<(ViewId, Instant)>,
+    coming: Option<(ViewId, Coming, Instant)>,
     beneath: bool,
     /// Chromium's requests for display times, by the frame they ask about.
     awaiting: HashMap<FrameId, Vec<PresentationFeedbackCallback>>,
@@ -210,6 +236,7 @@ pub struct State {
     sizes: HashMap<ViewId, (i32, i32)>,
     active: Option<ViewId>,
     next_popup: u64,
+    dragged: Option<Dragged>,
     data_device: DataDeviceState,
     _cursor_shape: CursorShapeManagerState,
     /// Explicit sync (linux-drm-syncobj): the GPU tells us when the client's drawing is done.
@@ -313,6 +340,9 @@ impl State {
                 }
             }
             ToCompositor::Motion(view, x, y) => {
+                if self.dragged.is_some() {
+                    return self.drag((x, y).into());
+                }
                 let Some(pointer) = self.seat.get_pointer() else { return };
                 let focus = self.under(view, x, y);
                 pointer.motion(self, focus, &MotionEvent { location: (x, y).into(), serial, time });
@@ -330,6 +360,7 @@ impl State {
                     self.focus();
                 }
                 use smithay::backend::input::ButtonState;
+                self.dragged = None;
                 let state = if pressed { ButtonState::Pressed } else { ButtonState::Released };
                 pointer.button(self, &ButtonEvent { serial, time, button, state });
                 pointer.frame(self);
@@ -366,6 +397,9 @@ impl State {
                 {
                     win.popups.iter().filter(|p| !matches!(p.surface, Shell::Popup(_))).for_each(|p| d.close_popup(p.id));
                 }
+                if let Some(d) = self.desktop.as_mut().filter(|_| self.active != Some(view)) {
+                    d.label(None);
+                }
                 self.active = Some(view);
                 self.show_page();
                 self.focus();
@@ -387,6 +421,21 @@ impl State {
                 }
             }
             ToCompositor::Corner(view) => self.corner = Some((view, Instant::now())),
+            ToCompositor::Label(view, label) => {
+                if self.active != Some(view) {
+                    return;
+                }
+                let at = self.seat.get_pointer().map(|p| p.current_location()).unwrap_or_default();
+                let (w, h) = self.sizes.get(&view).copied().unwrap_or((1280, 800));
+                if let Some(d) = &mut self.desktop {
+                    d.label(label.as_ref().map(|l| {
+                        // In the other corner if the pointer is in this one.
+                        let near = at.y as i32 > h - l.height - 30 && (at.x as i32) < l.width + 30;
+                        (l, if near { w - l.width } else { 0 }, h - l.height)
+                    }));
+                }
+            }
+            ToCompositor::Coming(view, what) => self.coming = Some((view, what, Instant::now())),
             ToCompositor::Place(x, y) => {
                 self.place = (x, y);
                 if let Some(d) = &self.desktop {
@@ -427,6 +476,9 @@ impl State {
                 set_data_device_selection(&self.dh, &self.seat, types, Arc::new(text));
             }
             ToCompositor::Forget(view) => {
+                if let Some(d) = self.desktop.as_mut().filter(|_| self.active == Some(view)) {
+                    d.label(None);
+                }
                 if let (Some(win), Some(d)) = (self.windows.remove(&view), &mut self.desktop) {
                     win.popups.iter().for_each(|p| d.close_popup(p.id));
                 }
@@ -436,13 +488,61 @@ impl State {
         }
     }
 
-    fn dialog(&mut self, view: ViewId, dialog: ToplevelSurface) {
+    fn dialog(&mut self, view: ViewId, dialog: ToplevelSurface, tools: bool) {
         let id = self.next_popup;
         self.next_popup += 1;
-        dialog.with_pending_state(|s| s.states.set(xdg_toplevel::State::Activated));
-        let popup = PagePopup { id, surface: Shell::Dialog(dialog), layer: Layer::new(), place: Rectangle::default(), grabbed: true };
+        // Chromium would make the developer tools small. They get the lower half of the page.
+        let half = tools.then(|| {
+            let (w, h) = self.sizes.get(&view).copied().unwrap_or((1280, 800));
+            Rectangle::<i32, Logical>::new((0, h / 2).into(), (w, h - h / 2).into())
+        });
+        dialog.with_pending_state(|s| {
+            s.states.set(xdg_toplevel::State::Activated);
+            s.size = half.map(|h| h.size);
+        });
+        let put = half.map(|h| h.loc);
+        let popup = PagePopup { id, surface: Shell::Dialog(dialog), layer: Layer::new(), place: Rectangle::default(), grabbed: true, put };
         self.windows.get_mut(&view).unwrap().popups.push(popup);
         self.focus();
+    }
+
+    /// The pointer moved while a dialog's frame is held.
+    fn drag(&mut self, to: Point<f64, Logical>) {
+        let Some(d) = &self.dragged else { return };
+        let moved: Point<i32, Logical> = (to - d.from).to_i32_round();
+        let ([left, top, right, bottom], mut at, mut size) = (d.edges, d.place.loc, d.place.size);
+        let area = self.sizes.get(&d.view).copied().unwrap_or((1280, 800));
+        if d.edges == [false; 4] {
+            // Some of its title bar must stay in reach.
+            at = ((at.x + moved.x).clamp(100 - size.w, area.0 - 100), (at.y + moved.y).clamp(0, area.1 - 40)).into();
+        } else {
+            let (w, h) = (size.w, size.h);
+            size.w = (w + if right { moved.x } else if left { -moved.x } else { 0 }).max(300);
+            size.h = (h + if bottom { moved.y } else if top { -moved.y } else { 0 }).max(200);
+            at.x += if left { w - size.w } else { 0 };
+            at.y += if top { h - size.h } else { 0 };
+        }
+        let (view, popup, moves) = (d.view, d.popup, d.edges == [false; 4]);
+        let Some(p) = self.windows.get_mut(&view).and_then(|w| w.popups.iter_mut().find(|p| p.id == popup)) else { return };
+        p.put = Some(at);
+        if moves {
+            p.place.loc = at - window_geometry(p.surface.wl_surface());
+            if let Some(desktop) = &self.desktop {
+                desktop.move_popup(popup, p.place.loc.x, p.place.loc.y);
+            }
+        } else if let Shell::Dialog(dialog) = &p.surface {
+            // It moves with its next frame, which has the new size.
+            dialog.with_pending_state(|s| s.size = Some(size));
+            dialog.send_pending_configure();
+        }
+    }
+
+    fn start_drag(&mut self, surface: &WlSurface, edges: [bool; 4]) {
+        let Some((view, popup)) = self.layer_of(surface).filter(|l| l.1 != 0) else { return };
+        let (Some(p), Some(pointer)) = (self.windows[&view].popups.iter().find(|p| p.id == popup), self.seat.get_pointer()) else { return };
+        let window = with_states(surface, |s| s.cached_state.get::<SurfaceCachedState>().current().geometry).unwrap_or(Rectangle::from_size(p.place.size));
+        let place = Rectangle::new(p.place.loc + window.loc, window.size);
+        self.dragged = Some(Dragged { view, popup, from: pointer.current_location(), place, edges });
     }
 
     /// The surface under a point of the page, and its corner: the topmost popup there, or the page.
@@ -704,7 +804,7 @@ impl CompositorHandler for State {
             let corner = self.corner.take_if(|(v, since)| *v == view || since.elapsed() > Duration::from_secs(5)).is_some_and(|(_, since)| since.elapsed() <= Duration::from_secs(5));
             let id = self.next_popup;
             self.next_popup += 1;
-            let bubble = PagePopup { id, surface: Shell::Bubble { surface: surface.clone(), corner }, layer: Layer::new(), place: Rectangle::default(), grabbed: false };
+            let bubble = PagePopup { id, surface: Shell::Bubble { surface: surface.clone(), corner }, layer: Layer::new(), place: Rectangle::default(), grabbed: false, put: None };
             self.windows.get_mut(&view).unwrap().popups.push(bubble);
         }
         // A window we could not match yet: by its app id, if the client sets one.
@@ -722,6 +822,12 @@ impl CompositorHandler for State {
                     let toplevel = self.unmapped.remove(i);
                     self.map(view, toplevel);
                 }
+                // One we were told about.
+                None if ours && let Some((view, what, since)) = self.coming.take() && since.elapsed() < Duration::from_secs(5) && self.windows.contains_key(&view) => {
+                    self.ours.retain(|o| *o != surface.id());
+                    let dialog = self.unmapped.remove(i);
+                    self.dialog(view, dialog, what == Coming::DevTools);
+                }
                 // A window of its own for an extension's page: a tab of ours takes over (see
                 // `PageNavigation::on_before_browse`); never shown.
                 None if ours && app == "chromium-browser" && !title.is_empty() => {
@@ -735,15 +841,15 @@ impl CompositorHandler for State {
                 None if ours && let Some(view) = self.active.filter(|v| self.windows.contains_key(v)) => {
                     self.ours.retain(|o| *o != surface.id());
                     let dialog = self.unmapped.remove(i);
-                    self.dialog(view, dialog);
+                    self.dialog(view, dialog, false);
+                }
+                None if let Some((view, _)) = self.unmapped[i].parent().and_then(|p| self.layer_of(&p)) => {
+                    let dialog = self.unmapped.remove(i);
+                    self.dialog(view, dialog, false);
                 }
                 Some(view) => {
                     let toplevel = self.unmapped.remove(i);
                     self.map(view, toplevel);
-                }
-                None if let Some((view, _)) = self.unmapped[i].parent().and_then(|p| self.layer_of(&p)) => {
-                    let dialog = self.unmapped.remove(i);
-                    self.dialog(view, dialog);
                 }
                 None => {
                     // Unknown window: configure it anyway, or it waits for us forever.
@@ -818,6 +924,9 @@ impl CompositorHandler for State {
             let shell = match &p.surface {
                 Shell::Popup(p) => p,
                 Shell::Dialog(_) => {
+                    if let Some(put) = p.put {
+                        return put - window_geometry(surface);
+                    }
                     let area = self.sizes.get(&view).copied().unwrap_or((1280, 800));
                     return Point::from(((area.0 - size.w).max(0) / 2, (area.1 - size.h).max(0) / 3));
                 }
@@ -910,6 +1019,17 @@ impl XdgShellHandler for State {
         self.windows.retain(|_, w| w.toplevel != surface);
     }
 
+    fn move_request(&mut self, surface: ToplevelSurface, _seat: wl_seat::WlSeat, _serial: Serial) {
+        self.start_drag(surface.wl_surface(), [false; 4]);
+    }
+
+    fn resize_request(&mut self, surface: ToplevelSurface, _seat: wl_seat::WlSeat, _serial: Serial, edges: xdg_toplevel::ResizeEdge) {
+        use xdg_toplevel::ResizeEdge as E;
+        let has = |sides: &[E]| sides.contains(&edges);
+        let sides = [has(&[E::Left, E::TopLeft, E::BottomLeft]), has(&[E::Top, E::TopLeft, E::TopRight]), has(&[E::Right, E::TopRight, E::BottomRight]), has(&[E::Bottom, E::BottomLeft, E::BottomRight])];
+        self.start_drag(surface.wl_surface(), sides);
+    }
+
     fn new_popup(&mut self, surface: PopupSurface, positioner: PositionerState) {
         let parent = surface.get_parent_surface();
         let Some((parent, (view, _))) = parent.and_then(|p| self.layer_of(&p).map(|l| (p, l))) else {
@@ -923,7 +1043,7 @@ impl XdgShellHandler for State {
         });
         let id = self.next_popup;
         self.next_popup += 1;
-        let popup = PagePopup { id, surface: Shell::Popup(surface), layer: Layer::new(), place: Rectangle::default(), grabbed: false };
+        let popup = PagePopup { id, surface: Shell::Popup(surface), layer: Layer::new(), place: Rectangle::default(), grabbed: false, put: None };
         self.windows.get_mut(&view).unwrap().popups.push(popup);
     }
 
@@ -1023,9 +1143,22 @@ impl DataDeviceHandler for State {
     }
 }
 
-// Dragging out of or between pages is not supported yet: the default refuses it.
-impl smithay::input::dnd::DndGrabHandler for State {}
-impl WaylandDndGrabHandler for State {}
+impl DndGrabHandler for State {}
+
+/// Dragging within a page. What is dragged is not shown under the pointer (Chromium draws that picture
+/// without the GPU, which we do not take). Between pages and other programs: not yet.
+impl WaylandDndGrabHandler for State {
+    fn dnd_requested<S: Source>(&mut self, source: S, _icon: Option<WlSurface>, seat: Seat<Self>, serial: Serial, type_: GrabType) {
+        let start = seat.get_pointer().and_then(|p| Some((p.grab_start_data()?, p)));
+        match (start, type_) {
+            (Some((start, pointer)), GrabType::Pointer) => {
+                let grab = DnDGrab::new_pointer(&self.dh, start, source, seat);
+                pointer.set_grab(self, grab, serial, Focus::Keep);
+            }
+            _ => source.cancel(),
+        }
+    }
+}
 
 impl OutputHandler for State {}
 // The cursor shape protocol is shared with drawing tablets; we have none.
@@ -1127,6 +1260,7 @@ pub fn start(
                     desktop: None,
                     place: (0, 0),
                     corner: None,
+                    coming: None,
                     blurred: vec![],
                     ours: vec![],
                     beneath: true,
@@ -1137,6 +1271,7 @@ pub fn start(
                     sizes: HashMap::new(),
                     active: None,
                     next_popup: 1,
+                    dragged: None,
                     data_device: DataDeviceState::new::<State>(&dh),
                     _cursor_shape: CursorShapeManagerState::new::<State>(&dh),
                     events,

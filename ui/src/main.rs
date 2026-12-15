@@ -3,6 +3,7 @@
 
 mod address;
 mod blocker;
+mod certificate;
 mod chromium;
 mod content;
 mod direct;
@@ -173,6 +174,8 @@ pub struct Tab {
     pub zoom: f32,
     /// The site's icon.
     pub icon: Option<iced::widget::image::Handle>,
+    /// How its page is encrypted.
+    pub connection: Option<Box<certificate::Connection>>,
     pub pinned: bool,
     pub muted: bool,
 }
@@ -248,6 +251,8 @@ pub struct Browser {
     pub password_shown: Option<(String, String)>,
     /// Downloads ended since the list was last open.
     pub downloads_news: bool,
+    /// The lock shows all about the certificate.
+    pub certificate_details: bool,
     /// Closing was asked for while downloads run; asking again closes.
     pub quit_asked: bool,
     engines: Engines,
@@ -312,7 +317,13 @@ pub enum Message {
     Back,
     Forward,
     Reload,
+    ReloadFresh,
     Stop,
+    Print,
+    SavePage,
+    DevTools,
+    /// All there is to know about the certificate, or only the main things.
+    CertificateDetails,
 
     Page(engine::Input),
     PagePlace(ViewId, iced::Rectangle<u32>),
@@ -453,6 +464,11 @@ pub enum Shortcut {
     Bookmarks,
     Fullscreen,
     ViewSource,
+    ReloadFresh,
+    Print,
+    Save,
+    DevTools,
+    FindNext(bool),
     Quit,
 }
 
@@ -472,6 +488,7 @@ impl Browser {
             downloads: vec![],
             extensions: vec![],
             downloads_news: false,
+            certificate_details: false,
             passwords_query: String::new(),
             fullscreen: false,
             default_note: None,
@@ -562,6 +579,8 @@ impl Browser {
 
     fn configure_engines(&mut self) {
         blocker::configure(self.settings.block_trackers, &self.settings.trackers_allowed);
+        chromium::label::DARK.store(self.look().dark, std::sync::atomic::Ordering::Relaxed);
+        chromium::privacy::set_search_name(self.settings.search.to_string());
         if let Some(c) = chromium::get() {
             c.configure(chromium::privacy::Privacy {
                 block_cookies: self.settings.block_foreign_cookies,
@@ -640,6 +659,7 @@ impl Browser {
             blocked: 0,
             zoom: 1.0,
             icon: None,
+            connection: None,
             pinned: false,
             muted: false,
         }
@@ -978,6 +998,7 @@ impl Browser {
                         tab.login_menu = None;
                         if address::site(&url) != address::site(&tab.url) {
                             tab.icon = None;
+                            tab.connection = None;
                             // The zoom kept for the site, as other browsers do.
                             let zoom = address::site(&url).and_then(|s| self.settings.site_zoom.get(&s).copied()).filter(|_| !tab.private).unwrap_or(1.0);
                             if zoom != tab.zoom {
@@ -1006,6 +1027,19 @@ impl Browser {
                         tab.title = title;
                     }
                     EngineEvent::Progress(p) => tab.progress = p,
+                    EngineEvent::Connection(c) => tab.connection = c,
+                    EngineEvent::Unused(key) => {
+                        return self.handle(match key {
+                            engine::PageKey::Print => Message::Print,
+                            engine::PageKey::Save => Message::SavePage,
+                        });
+                    }
+                    EngineEvent::Search(text) => {
+                        let (url, private) = (self.settings.search.url(&text), tab.private);
+                        return self.open_like(url, private, None);
+                    }
+                    EngineEvent::OpenPrivate(url) => return self.open_like(url, true, None),
+                    EngineEvent::Source => return self.handle(Message::ViewSource),
                     EngineEvent::History { back, forward } => (tab.back, tab.forward) = (back, forward),
                     EngineEvent::Blocked(n) => tab.blocked = n,
                     EngineEvent::Find { matches, active } => {
@@ -1336,7 +1370,19 @@ impl Browser {
                 return self.navigate(url);
             }
             Message::Reload => self.send_active(Command::Reload),
+            Message::ReloadFresh => self.send_active(Command::ReloadFresh),
             Message::Stop => self.send_active(Command::Stop),
+            Message::Print | Message::SavePage | Message::DevTools => {
+                self.popup = None;
+                if self.tab().page == Page::Web && self.tab().engine.has_tools() {
+                    self.send_active(match message {
+                        Message::Print => Command::Print,
+                        Message::SavePage => Command::Save,
+                        _ => Command::DevTools,
+                    });
+                }
+            }
+            Message::CertificateDetails => self.certificate_details ^= true,
 
             Message::Page(input) => {
                 if let engine::Input::MouseButton { pressed: true, button, .. } = input {
@@ -1732,6 +1778,18 @@ impl Browser {
             Shortcut::Bookmark => Some(Message::ToggleBookmark),
             Shortcut::Fullscreen => Some(Message::ToggleFullscreen),
             Shortcut::ViewSource => Some(Message::ViewSource),
+            Shortcut::ReloadFresh => Some(Message::ReloadFresh),
+            Shortcut::DevTools => Some(Message::DevTools),
+            Shortcut::FindNext(forward) => Some(if self.find.is_some() { Message::FindNext(forward) } else { Message::FindOpen }),
+            // Web apps may want these: see `engine::PageKey`.
+            Shortcut::Print | Shortcut::Save if self.page_focused => {
+                let code = if matches!(shortcut, Shortcut::Print) { 25 } else { 31 };
+                self.page_input(engine::Input::Key { code, pressed: true });
+                self.page_input(engine::Input::Key { code, pressed: false });
+                None
+            }
+            Shortcut::Print => Some(Message::Print),
+            Shortcut::Save => Some(Message::SavePage),
             Shortcut::History => Some(Message::OpenPage(Page::History)),
             Shortcut::Bookmarks => Some(Message::OpenPage(Page::Bookmarks)),
             Shortcut::Quit => Some(Message::Quit),
@@ -1837,7 +1895,13 @@ fn shortcut_for(key: &Key, m: keyboard::Modifiers) -> Option<Shortcut> {
             ("p", true) | ("n", true) => S::NewPrivateTab,
             ("w", _) => S::CloseTab,
             ("l", _) => S::FocusAddress,
-            ("r", _) => S::Reload,
+            ("r", false) => S::Reload,
+            ("r", true) => S::ReloadFresh,
+            ("p", false) => S::Print,
+            ("s", false) => S::Save,
+            ("i", true) => S::DevTools,
+            ("g", back) => S::FindNext(!back),
+            ("k", false) => S::FocusAddress,
             ("f", _) => S::Find,
             ("j", _) => S::Downloads,
             ("d", false) => S::Bookmark,
@@ -1859,7 +1923,10 @@ fn shortcut_for(key: &Key, m: keyboard::Modifiers) -> Option<Shortcut> {
         Key::Named(Named::PageUp) if ctrl => S::PreviousTab,
         Key::Named(Named::ArrowLeft) if m.alt() => S::Back,
         Key::Named(Named::ArrowRight) if m.alt() => S::Forward,
+        Key::Named(Named::F5) if ctrl => S::ReloadFresh,
         Key::Named(Named::F5) => S::Reload,
+        Key::Named(Named::F3) => S::FindNext(!m.shift()),
+        Key::Named(Named::F12) => S::DevTools,
         Key::Named(Named::F11) => S::Fullscreen,
         Key::Named(Named::F6) => S::FocusAddress,
         Key::Named(Named::Escape) => S::Escape,

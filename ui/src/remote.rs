@@ -204,6 +204,13 @@ fn receive(message: FromHelper, to: &Arc<Mutex<ChildStdin>>, events: &mpsc::Unbo
         FromHelper::Progress(v, p) => (v, Event::Progress(p)),
         FromHelper::History { view, back, forward } => (view, Event::History { back, forward }),
         FromHelper::NewTab { view, url, behind } => (view, Event::NewTab { url, behind }),
+        FromHelper::Connection { view, protocol, chain } => {
+            let bytes = |hex: String| (0..hex.len() / 2).filter_map(|i| u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok()).collect();
+            // Servo opens no page whose certificate is not in order, nor unencrypted parts of one.
+            let connection = crate::certificate::Connection::new(protocol, None, false, chain.into_iter().map(bytes));
+            (view, Event::Connection(Some(Box::new(connection))))
+        }
+        FromHelper::Link(v, address) => return crate::chromium::label::hover(ViewId(v), address),
         FromHelper::Copied(v, text) => (v, Event::Copied(text)),
         FromHelper::Blocked(v, n) => (v, Event::Blocked(n)),
         FromHelper::Menu { view, id, at, items } => {
