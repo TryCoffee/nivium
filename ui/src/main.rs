@@ -324,6 +324,7 @@ pub enum Message {
     UseEngine(EngineKind),
     RememberEngine(bool),
     AllowTrackers(bool),
+    AllowFingerprinting(bool),
 
     /// Opens the page without encryption, or gives up.
     OpenPlain(bool),
@@ -415,6 +416,7 @@ pub enum SettingChange {
     BlockTrackers(bool),
     ForeignCookies(bool),
     HttpsOnly(bool),
+    ResistFingerprinting(bool),
     Drm(bool),
     ClearOnExit(bool),
     Theme(ThemeChoice),
@@ -565,6 +567,8 @@ impl Browser {
                 block_cookies: self.settings.block_foreign_cookies,
                 allowed: self.settings.trackers_allowed.clone(),
                 https_only: self.settings.https_only,
+                resist_fingerprinting: self.settings.resist_fingerprinting,
+                fingerprinting_allowed: self.settings.fingerprinting_allowed.clone(),
             });
         }
         let rules = remote::Rules { https_only: self.settings.https_only, dark: self.look().dark, block: self.settings.block_trackers, allowed: self.settings.trackers_allowed.clone() };
@@ -1435,6 +1439,13 @@ impl Browser {
                 }
             }
 
+            Message::AllowFingerprinting(allow) => {
+                if let Some(site) = self.tab().site() {
+                    toggle_site(&mut self.settings.fingerprinting_allowed, site, allow);
+                    self.save();
+                    self.send_active(Command::Reload);
+                }
+            }
             Message::OpenPlain(yes) => {
                 let tab = self.tab_mut();
                 if let Some((url, left)) = tab.plain.take() {
@@ -1593,6 +1604,7 @@ impl Browser {
                     SettingChange::BlockTrackers(on) => s.block_trackers = on,
                     SettingChange::ForeignCookies(on) => s.block_foreign_cookies = on,
                     SettingChange::HttpsOnly(on) => s.https_only = on,
+                    SettingChange::ResistFingerprinting(on) => s.resist_fingerprinting = on,
                     SettingChange::Drm(ask) => s.drm = if ask { Drm::Ask } else { Drm::Never },
                     SettingChange::ClearOnExit(on) => s.clear_on_exit = on,
                     SettingChange::Theme(t) => s.theme = t,

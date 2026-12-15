@@ -817,7 +817,18 @@ impl Browser {
             .label("Block trackers and foreign cookies on this site")
             .text_size(13)
             .on_toggle_maybe(self.settings.block_trackers.then_some(|on: bool| Message::AllowTrackers(!on)));
-        popup_box(look, column![header, rule::horizontal(1), trackers].spacing(10), 320.0)
+        let mut switches = column![trackers.boxed()].spacing(10);
+        if tab.engine.resists_fingerprinting() {
+            let s = &self.settings;
+            switches = switches.push(
+                toggler(s.resist_fingerprinting && !s.fingerprinting_allowed.contains(&site))
+                    .label("Protect from fingerprinting on this site")
+                    .text_size(13)
+                    .on_toggle_maybe(s.resist_fingerprinting.then_some(|on: bool| Message::AllowFingerprinting(!on)))
+                    .boxed(),
+            );
+        }
+        popup_box(look, column![header, rule::horizontal(1), switches].spacing(10), 320.0)
     }
 
     fn downloads_popup(&self, look: Look) -> Element<'_, Message> {
@@ -1002,6 +1013,10 @@ impl Browser {
                 .boxed(),
         );
 
+        let fingerprinting = EngineKind::Chromium.resists_fingerprinting().then(|| {
+            line("Protect from fingerprinting", "Sites recognize a computer by its graphics, sound and fonts. Each gets slightly different values, new ones each time the browser starts. Chromium pages only; if a site misbehaves, switch it off there with the shield.",
+                toggler(s.resist_fingerprinting).on_toggle(|on| Message::Set(SettingChange::ResistFingerprinting(on))).boxed())
+        });
         let privacy = column![
             line("Block trackers", "And most ads, which track too. Lists: EasyList, EasyPrivacy and those for your language.",
                 toggler(s.block_trackers).on_toggle(|on| Message::Set(SettingChange::BlockTrackers(on))).boxed()),
@@ -1009,6 +1024,7 @@ impl Browser {
                 toggler(s.block_foreign_cookies).on_toggle(|on| Message::Set(SettingChange::ForeignCookies(on))).boxed()),
             line("HTTPS only", "Encrypted connections, except on your own network. Asks before opening a site that has none.",
                 toggler(s.https_only).on_toggle(|on| Message::Set(SettingChange::HttpsOnly(on))).boxed()),
+            fingerprinting,
             line("Protected media", "Not connected to real pages yet.",
                 toggler(s.drm == Drm::Ask).on_toggle(|on| Message::Set(SettingChange::Drm(on))).boxed()),
             line("Clear data on exit", "Cookies, logins, history, cache and permission answers go when you close the browser.",

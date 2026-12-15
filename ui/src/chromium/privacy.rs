@@ -1,9 +1,12 @@
-//! Cookies of other sites, and https only.
+//! Cookies of other sites, https only, and protection from fingerprinting.
 //!
 //! Cookies are Chromium's own business, its settings are kept in step with ours. They belong to a
 //! profile, so private tabs, which have one each, get them separately. Chromium's own https-only mode
 //! is of no use: where a site has no https it asks on a page that CEF cannot show. So we turn the
 //! requests over ourselves, and the UI asks (`Event::NoHttps`).
+//!
+//! The protection itself is in our own build of CEF (`engines/cef/fingerprint.patch`), here are its switch and its
+//! exceptions. Arch's CEF does not know them.
 //!
 //! Left alone: `webrtc.ip_handling_policy`. By default a site learns the local addresses only once it may
 //! use the camera or microphone. `default_public_and_private_interfaces` shows one to every site, and
@@ -14,6 +17,7 @@ use crate::engine::{Event, ViewId};
 use crate::site::{is_local, site};
 use cef::*;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Privacy {
@@ -22,18 +26,32 @@ pub struct Privacy {
     /// except on pages of these sites (as in `site::site`).
     pub allowed: Vec<String>,
     pub https_only: bool,
+    pub resist_fingerprinting: bool,
+    /// Sites (as above) that get the true values.
+    pub fingerprinting_allowed: Vec<String>,
+}
+
+const RESIST: &str = "cef.fingerprint_protection";
+static CAN_RESIST: AtomicBool = AtomicBool::new(false);
+
+/// Whether this CEF has the protection. Known once Chromium runs.
+pub fn can_resist_fingerprinting() -> bool {
+    CAN_RESIST.load(Ordering::Relaxed)
 }
 
 /// Sites the user opens without encryption, with all below them, until the browser closes.
 static PLAIN: Mutex<Vec<String>> = Mutex::new(vec![]);
 
-static WANTED: Mutex<Privacy> = Mutex::new(Privacy { block_cookies: true, allowed: vec![], https_only: true });
+static WANTED: Mutex<Privacy> = Mutex::new(Privacy { block_cookies: true, allowed: vec![], https_only: true, resist_fingerprinting: true, fingerprinting_allowed: vec![] });
 
 /// On CEF's UI thread, before the first page of a profile loads.
 pub fn apply(context: &RequestContext) {
     let wanted = WANTED.lock().unwrap().clone();
     let exceptions: serde_json::Map<_, _> =
         wanted.allowed.iter().map(|site| (format!("*,[*.]{site}"), serde_json::json!({ "setting": 1 }))).collect();
+    let resists = context.has_preference(Some(&RESIST.into())) == 1;
+    CAN_RESIST.store(resists, Ordering::Relaxed);
+    let resist = [(RESIST, serde_json::json!(wanted.resist_fingerprinting)), ("cef.fingerprint_exceptions", serde_json::json!(wanted.fingerprinting_allowed))];
     for (name, value) in [
         ("profile.cookie_controls_mode", serde_json::json!(if wanted.block_cookies { 1 } else { 0 })),
         ("profile.content_settings.exceptions.cookies", serde_json::Value::Object(exceptions)),
@@ -46,7 +64,10 @@ pub fn apply(context: &RequestContext) {
         ("autofill.enabled", serde_json::json!(false)),
         ("autofill.profile_enabled", serde_json::json!(false)),
         ("autofill.credit_card_enabled", serde_json::json!(false)),
-    ] {
+    ]
+    .into_iter()
+    .chain(resist.into_iter().filter(|_| resists))
+    {
         let mut value = parse_json(Some(&value.to_string().as_str().into()), JsonParserOptions::default());
         // Not the default, which is no string at all: CEF then refuses without a word.
         let mut error = CefString::from("");

@@ -39,6 +39,11 @@ impl EngineKind {
         matches!(self, EngineKind::Chromium | EngineKind::Servo)
     }
 
+    /// Whether its pages can be protected from fingerprinting. Only our own build of CEF can do it.
+    pub fn resists_fingerprinting(self) -> bool {
+        self == EngineKind::Chromium && crate::chromium::privacy::can_resist_fingerprinting()
+    }
+
     /// Whether it can search in the page.
     pub fn finds(self) -> bool {
         self == EngineKind::Chromium

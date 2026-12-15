@@ -20,6 +20,10 @@ pub struct Settings {
     /// Cookies of other sites embedded in a page.
     pub block_foreign_cookies: bool,
     pub https_only: bool,
+    /// Pages get slightly changed values where the true ones would tell computers apart.
+    pub resist_fingerprinting: bool,
+    /// Sites that get the true ones.
+    pub fingerprinting_allowed: Vec<String>,
     pub drm: Drm,
     /// Sites allowed to play DRM-protected media (only when `drm` is Ask).
     pub drm_allowed: Vec<String>,
@@ -51,6 +55,8 @@ impl Default for Settings {
             trackers_allowed: vec![],
             block_foreign_cookies: true,
             https_only: true,
+            resist_fingerprinting: true,
+            fingerprinting_allowed: vec![],
             drm: Drm::Ask,
             drm_allowed: vec![],
             clear_on_exit: false,

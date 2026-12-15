@@ -1,0 +1,47 @@
+<!doctype html><meta charset=utf-8><title>fingerprint</title><body><pre id=o></pre><script>
+// What fingerprinting scripts read. Reports one line "fp NAME=VALUE" each to the server.
+const hash=a=>{let h=0xcbf29ce484222325n;for(const b of new Uint8Array(a.buffer??a))h=BigInt.asUintN(64,(h^BigInt(b))*0x100000001b3n);return h.toString(16)}
+const text=s=>hash(new TextEncoder().encode(s))
+const rep=(n,v)=>{o.textContent+=`${n} = ${v}\n`;return fetch('/',{method:'POST',body:`fp ${n}=${v}`})}
+const tried=async(n,f)=>{let v;try{v=await f()}catch(e){v='error '+e.message}return rep(n,v)}
+function draw(c){const x=c.getContext('2d');c.width=300;c.height=80;x.fillStyle='#fff';x.fillRect(0,0,300,80);x.fillStyle='#f60';x.fillRect(125,1,62,20);
+ x.fillStyle='#069';x.font='14px Arial';x.fillText('Cwm fjordbank glyphs vext quiz, \u{1F603}',2,15);x.fillStyle='rgba(102,204,0,.7)';x.font='18px Times';x.fillText('Cwm fjordbank',4,45);
+ x.beginPath();x.arc(250,50,20,0,7);x.fill();return x}
+const pixels=x=>x.getImageData(0,0,300,80).data
+function gl(){const c=document.createElement('canvas');c.width=c.height=64;const g=c.getContext('webgl',{preserveDrawingBuffer:true});
+ const s=(t,k)=>{const h=g.createShader(t);g.shaderSource(h,k);g.compileShader(h);return h},p=g.createProgram();
+ g.attachShader(p,s(g.VERTEX_SHADER,'attribute vec2 a;varying vec2 v;void main(){v=a;gl_Position=vec4(a,0,1);}'));
+ g.attachShader(p,s(g.FRAGMENT_SHADER,'precision highp float;varying vec2 v;void main(){gl_FragColor=vec4(sin(v.x*9.),cos(v.y*7.),v.x*v.y,1);}'));
+ g.linkProgram(p);g.useProgram(p);g.bindBuffer(g.ARRAY_BUFFER,g.createBuffer());g.bufferData(g.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,0,1]),g.STATIC_DRAW);g.enableVertexAttribArray(0);g.vertexAttribPointer(0,2,g.FLOAT,false,0,0);g.drawArrays(g.TRIANGLES,0,3);return [c,g]}
+function read(g,n){const b=new Uint8Array(4*n*n);g.readPixels(0,0,n,n,g.RGBA,g.UNSIGNED_BYTE,b);return b}
+async function sound(){const a=new OfflineAudioContext(1,44100,44100),s=a.createOscillator(),c=a.createDynamicsCompressor();s.type='triangle';s.frequency.value=1e4;s.connect(c);c.connect(a.destination);s.start();
+ const b=(await a.startRendering()).getChannelData(0);let t=0;for(let i=4500;i<5000;i++)t+=Math.abs(b[i]);return t}
+const FONTS=['Arial','Inter','Roboto','Ubuntu','Cantarell','Fira Code','Fira Sans','JetBrains Mono','Hack','Noto Sans','Noto Sans Mono','DejaVu Sans','Open Sans','Lato','Montserrat','Source Code Pro','Comic Sans MS','Verdana','Segoe UI','Adwaita Sans','Iosevka','Font Awesome 6 Free','Liberation Sans','Carlito','Gelasio','Nimbus Sans','FreeSans','Oxygen','Breeze Sans','Hack Nerd Font','JetBrainsMono Nerd Font','Symbols Nerd Font']
+function fonts(){const s=document.createElement('span');s.textContent='mmmmmmmmmmlliWQ@';s.style.fontSize='72px';document.body.append(s);const w=f=>{s.style.fontFamily=f;return s.offsetWidth+'x'+s.offsetHeight};
+ const b={monospace:w('monospace'),serif:w('serif'),'sans-serif':w('sans-serif')};const r=FONTS.filter(f=>Object.keys(b).some(k=>w(`"${f}",${k}`)!==b[k]));s.remove();return r.join(',')}
+const WORKER=`onmessage=async()=>{const c=new OffscreenCanvas(300,80);${draw.toString()};const x=draw(c);postMessage([navigator.hardwareConcurrency,navigator.deviceMemory,(${hash.toString()})(x.getImageData(0,0,300,80).data)])}`
+const worker=()=>new Promise((ok,no)=>{const w=new Worker(URL.createObjectURL(new Blob([WORKER])));w.onmessage=e=>ok(e.data.join(' '));w.onerror=e=>no(e);w.postMessage(0)})
+const shared=()=>new Promise((ok,no)=>{const w=new SharedWorker(URL.createObjectURL(new Blob([`onconnect=e=>{const self2=e.ports[0];const postMessage=m=>self2.postMessage(m);let onmessage;${WORKER.replace('onmessage=','onmessage=')};onmessage()}`])));w.port.onmessage=e=>ok(e.data.join(' '));w.onerror=no;setTimeout(()=>no(new Error('silent')),3000)})
+;(async()=>{
+ const c=document.createElement('canvas'),x=draw(c),p=pixels(x)
+ await tried('canvas',()=>hash(p)); await tried('canvas again',()=>hash(pixels(x))===hash(p)?'same':'DIFFERENT')
+ await tried('dataurl',()=>text(c.toDataURL())); await tried('blob',async()=>hash(await(await new Promise(r=>c.toBlob(r))).arrayBuffer()))
+ await tried('frame',()=>{const f=document.createElement('iframe');document.body.append(f);const d=f.contentDocument.createElement('canvas');const h=f.contentWindow.navigator.hardwareConcurrency+' '+(hash(pixels(draw(d)))===hash(p)?'like the page':'DIFFERENT');f.remove();return h})
+ await tried('white stays',()=>[...p.slice(4*(300*70+5),4*(300*70+60))].every(v=>v===255)?'yes':'NO'); await tried('opaque stays',()=>p.every((v,i)=>i%4<3||v===255)?'yes':'NO')
+ await tried('single pixel',()=>{const d=document.createElement('canvas').getContext('2d');let bad=0;for(let i=0;i<200;i++){const k=[i*37%256,i*91%256,i*13%256];d.fillStyle=`rgb(${k})`;d.fillRect(i,0,1,1);if(d.getImageData(i,0,1,1).data.slice(0,3).join()!==k.join())bad++}return bad?bad+' WRONG':'exact'})
+ await tried('float16',()=>hash(x.getImageData(0,0,300,80,{pixelFormat:'rgba-float16'}).data))
+ await tried('webgl',()=>{const[c,g]=gl();return hash(read(g,64))+' '+text(c.toDataURL())}); await tried('webgl own buffer',()=>{const[,g]=gl(),t=g.createTexture();g.bindTexture(g.TEXTURE_2D,t);g.texImage2D(g.TEXTURE_2D,0,g.RGBA,64,64,0,g.RGBA,g.UNSIGNED_BYTE,null);g.bindFramebuffer(g.FRAMEBUFFER,g.createFramebuffer());g.framebufferTexture2D(g.FRAMEBUFFER,g.COLOR_ATTACHMENT0,g.TEXTURE_2D,t,0);g.drawArrays(g.TRIANGLES,0,3);return hash(read(g,64))})
+ await tried('gpu',()=>{const[,g]=gl(),e=g.getExtension('WEBGL_debug_renderer_info');return g.getParameter(e.UNMASKED_VENDOR_WEBGL)+' | '+g.getParameter(e.UNMASKED_RENDERER_WEBGL)})
+ await tried('webgpu',async()=>{const a=await navigator.gpu?.requestAdapter();return a?`${a.info.vendor} '${a.info.architecture}'`:'none'})
+ await tried('sound',sound); await tried('threads',()=>navigator.hardwareConcurrency); await tried('memory',()=>navigator.deviceMemory)
+ await tried('fonts',fonts); await tried('fonts.check',()=>FONTS.filter(f=>document.fonts.check(`12px "${f}"`)).length)
+ await tried('local()',async()=>{const r=[];for(const f of FONTS)try{await new FontFace('t',`local("${f}")`).load();r.push(f)}catch{}return r.join(',')})
+ await tried('measureText',()=>x.measureText('Cwm fjordbank glyphs vext quiz').width)
+ await tried('rects',()=>{const s=document.createElement('span');s.style.font='17px Arial';document.body.append(s);const r=['Cwm','fjordbank','glyphs','vext','quiz'].map(t=>{s.textContent=t;return s.getBoundingClientRect().width+'/'+s.getClientRects()[0].width});s.remove();return r.join(' ')})
+ await tried('box',()=>{const d=document.createElement('div');d.style.cssText='width:123.5px;height:77px';document.body.append(d);const r=d.getBoundingClientRect();d.remove();return r.width+'x'+r.height})
+ await tried('worker',worker); await tried('shared worker',shared)
+ await tried('speed',()=>{const d=document.createElement('canvas');d.width=d.height=1000;const y=d.getContext('2d',{willReadFrequently:true});const g=y.createLinearGradient(0,0,1000,1000);g.addColorStop(0,'red');g.addColorStop(1,'blue');y.fillStyle=g;y.fillRect(0,0,1000,1000);y.getImageData(0,0,1000,1000);const t=performance.now();for(let i=0;i<20;i++)y.getImageData(0,0,1000,1000);return ((performance.now()-t)/20).toFixed(2)+' ms per million pixels'})
+ await tried('agent',async()=>{const h=await navigator.userAgentData?.getHighEntropyValues(['platformVersion','architecture','model','fullVersionList']);return navigator.userAgent+' '+JSON.stringify(h)})
+ await tried('rest',async()=>`${screen.width}x${screen.height} ${devicePixelRatio} ${Intl.DateTimeFormat().resolvedOptions().timeZone} ${navigator.languages} plugins ${navigator.plugins.length} voices ${speechSynthesis.getVoices().length} quota ${(await navigator.storage?.estimate())?.quota} keyboard ${(await navigator.keyboard?.getLayoutMap())?.get('KeyA')}`)
+ await rep('done','yes')})()
+</script>
