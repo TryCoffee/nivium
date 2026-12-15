@@ -23,12 +23,23 @@ per site. Chromium (CEF) and Servo show real pages; Ladybird is not connected ye
 - `ui/src/direct.rs`: sends page input straight to the engine when the UI has nothing to decide; a
   message to the UI would redraw the whole window just when the page needs the GPU.
 - `ui/src/blocker.rs`: tracker blocking. Every http(s) request of a page is checked against EasyList and
-  EasyPrivacy, plus the companion lists for the system's languages, with Brave's `adblock` crate
-  (MPL-2.0). The lists are downloaded on first use into `$XDG_DATA_HOME/browser/filters` and renewed
+  EasyPrivacy, uBlock Origin's lists and those the user chose, with Brave's `adblock` crate (MPL-2.0).
+  `ui/src/lists.rs` is the catalogue for `browser://filters` (after Brave's); the one for the system's
+  language is on by itself. Which are in use is written to `filters/in-use.json`, for Servo's helper, too.
+  Rules CSS cannot express (`:has-text()` and the like) are carried out in `hide.js`, not in Servo yet.
+  `$removeparam` takes tracking codes out of addresses. Test: `testing/kit/rules.sh`. The lists are downloaded on first use into `$XDG_DATA_HOME/browser/filters` and renewed
   as often as they ask; they are not shipped (GPL-3.0 / CC BY-SA 3.0).
   On the first run requests wait for them, at most 5 s. Chromium asks through `Network` in
   `chromium/mod.rs`: CEF takes that handler only from a request context, so each tab has its own handle
   to the shared profile. The shield counts distinct hosts.
+- `ui/src/scriptlets.rs`: scripts for sites where blocking is not enough. YouTube's ads come from the same
+  servers as its videos; a script takes them out of what its player is told. uBlock Origin's lists
+  (`blocker::UBLOCK`) say which script runs where, the scripts are uBlock Origin's, too: GPL-3.0, so not
+  shipped but downloaded, one pinned version, every file checked by its SHA-256. Update them now and then
+  (`SOURCE`, `FILES`, `VERSION`; `cargo test scriptlets -- --include-ignored` compares our reading of them
+  with uBlock's). Our own CEF asks for a page's script when it commits (`cef_set_page_script_source`) and
+  runs it before any of the page's, in frames, too. Arch's CEF cannot, nor can Servo yet. Test:
+  `testing/kit/youtube.sh`.
 - `ui/src/chromium/hide.rs`, `hide.js`: hides the boxes blocked ads leave. The script runs in each page
   (renderer process) before the page's own, reports new class names and ids, and gets back only the CSS
   that applies. It listens for the first change only, then looks at the whole page once it is idle: looking

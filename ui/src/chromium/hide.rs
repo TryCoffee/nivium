@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 /// From a page: its address, class names (by spaces), ids (by lines).
 const SEEN: &str = "hide-seen";
-/// To a page: CSS, and whether to report (more) class names and ids.
+/// To a page: CSS, whether to report (more) class names and ids, and the rules that are no CSS.
 const CSS: &str = "hide-css";
 
 // ---------------------------------------------------------------- in the page's process
@@ -61,7 +61,8 @@ wrap_render_process_handler! {
                 && context.enter() == 1
             {
                 let css = v8_value_create_string(Some(&CefString::from(&args.string(0))));
-                take_css.execute_function(None, Some(&[css, v8_value_create_bool(args.bool(1))]));
+                let special = v8_value_create_string(Some(&CefString::from(&args.string(2))));
+                take_css.execute_function(None, Some(&[css, v8_value_create_bool(args.bool(1)), special]));
                 context.exit();
             }
             1
@@ -124,9 +125,9 @@ pub fn answer(browser: Option<&mut Browser>, frame: Option<&mut Frame>, message:
     let frame = frame.clone();
     // On the first start the rules may still be on their way.
     blocker::when_ready(move || {
-        let Some((selectors, watch)) = blocker::hide(&page, &url, &classes, &ids) else { return };
+        let Some(blocker::Hidden { selectors, special, watch }) = blocker::hide(&page, &url, &classes, &ids) else { return };
         let first = classes.is_empty() && ids.is_empty();
-        if selectors.is_empty() && !(first && watch) {
+        if selectors.is_empty() && !(first && (watch || !special.is_empty())) {
             return;
         }
         let Some(mut message) = process_message_create(Some(&CSS.into())) else { return };
@@ -135,6 +136,9 @@ pub fn answer(browser: Option<&mut Browser>, frame: Option<&mut Frame>, message:
         if let Some(args) = message.argument_list() {
             args.set_string(0, Some(&css.as_str().into()));
             args.set_bool(1, watch as _);
+            if !special.is_empty() {
+                args.set_string(2, Some(&format!("[{}]", special.iter().map(|s| serde_json::json!(s).to_string()).collect::<Vec<_>>().join(",")).as_str().into()));
+            }
         }
         super::on_ui(move || frame.send_process_message(ProcessId::RENDERER, Some(&mut message)));
     });

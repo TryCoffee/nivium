@@ -310,10 +310,38 @@ pub fn start(clear: bool) -> Result<Started, String> {
         lock = profile::Lock::take(&root.with_file_name("lock")).ok().flatten();
     }
     let shared = Arc::new(Shared { events, views: Default::default(), downloads: Default::default(), next_download: Default::default(), asks: Default::default(), next_ask: Default::default() });
+    let told = shared.clone();
+    blocker::on_load(move || told.send(ViewId(0), Event::Rules));
     let _ = CHROMIUM.set(Chromium { compositor, shared, lock: Mutex::new(lock) });
     run_glib();
-    blocker::start(root.with_file_name("filters"), fetch);
+    blocker::start(root.with_file_name("filters"), fetch, crate::scriptlets::renew);
+    page_scripts();
     Ok(Started::Here)
+}
+
+/// Has our own CEF ask for a script for each page (`blocker::script`), which it runs before any of the
+/// page's. Other builds of CEF do not know this, and get none.
+fn page_scripts() {
+    use std::ffi::{CStr, CString, c_char};
+    type Source = extern "C" fn(*const c_char, *const c_char) -> *mut c_char;
+    type Release = extern "C" fn(*mut c_char);
+    extern "C" fn source(url: *const c_char, page: *const c_char) -> *mut c_char {
+        // SAFETY: CEF passes two strings that live as long as this call.
+        let [url, page] = [url, page].map(|s| unsafe { CStr::from_ptr(s) }.to_string_lossy());
+        let script = blocker::script(&page, &url).and_then(|s| CString::new(s).ok());
+        script.map_or(std::ptr::null_mut(), CString::into_raw)
+    }
+    extern "C" fn release(script: *mut c_char) {
+        // SAFETY: it comes from `source`.
+        drop(unsafe { CString::from_raw(script) });
+    }
+    // SAFETY: the function, if there, has this signature (`engines/cef/fingerprint.patch`).
+    unsafe {
+        let set = libc::dlsym(libc::RTLD_DEFAULT, c"cef_set_page_script_source".as_ptr());
+        if !set.is_null() {
+            std::mem::transmute::<*mut libc::c_void, extern "C" fn(Source, Release)>(set)(source, release);
+        }
+    }
 }
 
 /// Runs GLib's main loop. Parts of Chromium (screen sharing, for one) wait for their D-Bus answers
@@ -505,7 +533,14 @@ wrap_resource_request_handler! {
                 request.set_url(Some(&secure.as_str().into()));
                 return ReturnValue::CONTINUE;
             }
-            let Some(kind) = kind(request.resource_type()) else { return ReturnValue::CONTINUE };
+            let kind = match request.resource_type() {
+                // Only for tracking codes in it.
+                ResourceType::MAIN_FRAME => "document",
+                other => match kind(other) {
+                    Some(kind) => kind,
+                    None => return ReturnValue::CONTINUE,
+                },
+            };
             let url = CefString::from(&request.url()).to_string();
             if !(url.starts_with("http:") || url.starts_with("https:")) {
                 return ReturnValue::CONTINUE;
@@ -519,10 +554,16 @@ wrap_resource_request_handler! {
             let tab = browser.map(|b| b.identifier());
             match blocker::check(&url, &page, &source, kind, &method) {
                 Verdict::Allow => ReturnValue::CONTINUE,
+                Verdict::Instead(address) => {
+                    request.set_url(Some(&address.as_str().into()));
+                    ReturnValue::CONTINUE
+                }
                 Verdict::Block => {
                     count_blocked(tab, &page, &url);
                     ReturnValue::CANCEL
                 }
+                // A page itself does not wait for the rules.
+                Verdict::Wait if kind == "document" => ReturnValue::CONTINUE,
                 Verdict::Wait => {
                     let Some(callback) = callback.map(|c| c.clone()) else { return ReturnValue::CONTINUE };
                     blocker::when_ready(move || {

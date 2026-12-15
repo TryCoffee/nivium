@@ -15,6 +15,12 @@ pub struct Settings {
     /// The search engine suggests searches while the user types (and so hears what is typed).
     pub search_suggestions: bool,
     pub block_trackers: bool,
+    /// Filter lists (`lists.rs`) switched on or off by the user, by their `id`.
+    pub filter_lists: BTreeMap<String, bool>,
+    /// Addresses of lists the user added.
+    pub own_lists: Vec<String>,
+    /// Rules of the user's own, in the form lists have.
+    pub own_rules: Vec<String>,
     /// Sites where trackers and foreign cookies are let through.
     pub trackers_allowed: Vec<String>,
     /// Cookies of other sites embedded in a page.
@@ -52,6 +58,9 @@ impl Default for Settings {
             search: SearchEngine::DuckDuckGo,
             search_suggestions: false,
             block_trackers: true,
+            filter_lists: BTreeMap::new(),
+            own_lists: vec![],
+            own_rules: vec![],
             trackers_allowed: vec![],
             block_foreign_cookies: true,
             https_only: true,

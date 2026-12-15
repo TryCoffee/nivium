@@ -1,7 +1,7 @@
 diff -urN a/cef/libcef/browser/chrome/chrome_content_browser_client_cef.cc b/cef/libcef/browser/chrome/chrome_content_browser_client_cef.cc
 --- a/cef/libcef/browser/chrome/chrome_content_browser_client_cef.cc
 +++ b/cef/libcef/browser/chrome/chrome_content_browser_client_cef.cc
-@@ -8,7 +8,11 @@
+@@ -8,7 +8,12 @@
  #include <tuple>
  
  #include "base/command_line.h"
@@ -10,10 +10,11 @@ diff -urN a/cef/libcef/browser/chrome/chrome_content_browser_client_cef.cc b/cef
 +#include "base/numerics/byte_conversions.h"
  #include "base/path_service.h"
 +#include "base/strings/strcat.h"
++#include "cef/include/internal/cef_export.h"
  #include "cef/include/wrapper/cef_library_loader.h"
  #include "cef/libcef/browser/browser_frame.h"
  #include "cef/libcef/browser/browser_host_base.h"
-@@ -23,6 +27,7 @@
+@@ -23,6 +28,7 @@
  #include "cef/libcef/browser/net_service/proxy_url_loader_factory.h"
  #include "cef/libcef/browser/net_service/resource_request_handler_wrapper.h"
  #include "cef/libcef/browser/prefs/browser_prefs.h"
@@ -21,7 +22,7 @@ diff -urN a/cef/libcef/browser/chrome/chrome_content_browser_client_cef.cc b/cef
  #include "cef/libcef/browser/prefs/renderer_prefs.h"
  #include "cef/libcef/browser/x509_certificate_impl.h"
  #include "cef/libcef/common/app_manager.h"
-@@ -35,6 +40,7 @@
+@@ -35,6 +41,7 @@
  #include "chrome/common/chrome_paths.h"
  #include "chrome/common/chrome_switches.h"
  #include "components/performance_manager/embedder/performance_manager_registry.h"
@@ -29,7 +30,7 @@ diff -urN a/cef/libcef/browser/chrome/chrome_content_browser_client_cef.cc b/cef
  #include "content/public/browser/client_certificate_delegate.h"
  #include "content/public/browser/navigation_throttle.h"
  #include "content/public/browser/render_process_host.h"
-@@ -43,6 +49,9 @@
+@@ -43,6 +50,9 @@
  #include "content/public/browser/render_widget_host_view.h"
  #include "content/public/browser/weak_document_ptr.h"
  #include "content/public/common/content_switches.h"
@@ -39,10 +40,40 @@ diff -urN a/cef/libcef/browser/chrome/chrome_content_browser_client_cef.cc b/cef
  #include "net/ssl/ssl_cert_request_info.h"
  #include "net/ssl/ssl_private_key.h"
  #include "third_party/blink/public/common/web_preferences/web_preferences.h"
-@@ -311,6 +320,51 @@
+@@ -311,6 +321,81 @@
    }
  }
  
++namespace {
++char* (*g_page_script)(const char* url, const char* top_level) = nullptr;
++void (*g_release_script)(char* script) = nullptr;
++}  // namespace
++
++// Not a part of CEF's API: the application looks this up by its name. `source`
++// is called on the UI thread for each document that is about to be shown. It
++// returns a script for it (UTF-8), which is given back to `release`, or null.
++extern "C" CEF_EXPORT void cef_set_page_script_source(
++    char* (*source)(const char* url, const char* top_level),
++    void (*release)(char* script)) {
++  g_page_script = source;
++  g_release_script = release;
++}
++
++std::string ChromeContentBrowserClientCef::GetPageScript(
++    const GURL& url,
++    const GURL& top_level) {
++  if (!g_page_script || !url.SchemeIsHTTPOrHTTPS()) {
++    return std::string();
++  }
++  char* script = g_page_script(url.spec().c_str(), top_level.spec().c_str());
++  if (!script) {
++    return std::string();
++  }
++  std::string copy(script);
++  g_release_script(script);
++  return copy;
++}
++
 +uint64_t ChromeContentBrowserClientCef::GetFingerprintToken(
 +    content::BrowserContext* browser_context,
 +    const GURL& top_level,
@@ -94,13 +125,14 @@ diff -urN a/cef/libcef/browser/chrome/chrome_content_browser_client_cef.cc b/cef
 diff -urN a/cef/libcef/browser/chrome/chrome_content_browser_client_cef.h b/cef/libcef/browser/chrome/chrome_content_browser_client_cef.h
 --- a/cef/libcef/browser/chrome/chrome_content_browser_client_cef.h
 +++ b/cef/libcef/browser/chrome/chrome_content_browser_client_cef.h
-@@ -39,6 +39,9 @@
+@@ -39,6 +39,10 @@
        bool is_integration_test) override;
    void AppendExtraCommandLineSwitches(base::CommandLine* command_line,
                                        int child_process_id) override;
 +  uint64_t GetFingerprintToken(content::BrowserContext* browser_context,
 +                               const GURL& top_level,
 +                               bool whole_site) override;
++  std::string GetPageScript(const GURL& url, const GURL& top_level) override;
    void RenderProcessWillLaunch(content::RenderProcessHost* host) override;
    void AllowCertificateError(
        content::WebContents* web_contents,
@@ -134,7 +166,7 @@ diff -urN a/cef/libcef/browser/prefs/pref_names.h b/cef/libcef/browser/prefs/pre
 diff -urN a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
 --- a/content/browser/renderer_host/navigation_request.cc
 +++ b/content/browser/renderer_host/navigation_request.cc
-@@ -10515,6 +10515,19 @@
+@@ -10515,6 +10515,24 @@
  #endif
    }
  
@@ -149,6 +181,11 @@ diff -urN a/content/browser/renderer_host/navigation_request.cc b/content/browse
 +            GetRenderFrameHost()->GetBrowserContext(),
 +            top_level.GetTupleOrPrecursorTupleIfOpaque().GetURL(),
 +            /*whole_site=*/false);
++    if (!is_error) {
++      commit_params_->content_settings->page_script =
++          GetContentClient()->browser()->GetPageScript(
++              GetURL(), top_level.GetTupleOrPrecursorTupleIfOpaque().GetURL());
++    }
 +  }
 +
  #if !BUILDFLAG(IS_ANDROID)
@@ -186,7 +223,7 @@ diff -urN a/content/browser/worker_host/shared_worker_host.cc b/content/browser/
 diff -urN a/content/public/browser/content_browser_client.cc b/content/public/browser/content_browser_client.cc
 --- a/content/public/browser/content_browser_client.cc
 +++ b/content/public/browser/content_browser_client.cc
-@@ -463,6 +463,13 @@
+@@ -463,6 +463,18 @@
    return true;
  }
  
@@ -197,13 +234,18 @@ diff -urN a/content/public/browser/content_browser_client.cc b/content/public/br
 +  return 0;
 +}
 +
++std::string ContentBrowserClient::GetPageScript(const GURL& url,
++                                                const GURL& top_level) {
++  return std::string();
++}
++
  bool ContentBrowserClient::ForceSniffingFileUrlsForHtml() {
    return false;
  }
 diff -urN a/content/public/browser/content_browser_client.h b/content/public/browser/content_browser_client.h
 --- a/content/public/browser/content_browser_client.h
 +++ b/content/public/browser/content_browser_client.h
-@@ -915,6 +915,14 @@
+@@ -915,6 +915,18 @@
    virtual void AppendExtraCommandLineSwitches(base::CommandLine* command_line,
                                                int child_process_id) {}
  
@@ -214,6 +256,10 @@ diff -urN a/content/public/browser/content_browser_client.h b/content/public/bro
 +  virtual uint64_t GetFingerprintToken(BrowserContext* browser_context,
 +                                       const GURL& top_level,
 +                                       bool whole_site);
++
++  // Returns JavaScript to run in the document at `url`, in a page of
++  // `top_level`, before any of the page's own; empty for none.
++  virtual std::string GetPageScript(const GURL& url, const GURL& top_level);
 +
    // Returns a client GUID used for virus scanning.
    virtual std::string GetApplicationClientGUIDForQuarantineCheck();
@@ -241,7 +287,7 @@ diff -urN a/third_party/blink/common/navigation/navigation_params.cc b/third_par
        /*allow_script=*/true, /*allow_image=*/true, /*allow_popup=*/false,
 -      /*allow_mixed_content=*/false, /*allow_controlled_frame=*/false);
 +      /*allow_mixed_content=*/false, /*allow_controlled_frame=*/false,
-+      /*fingerprint_token=*/0);
++      /*fingerprint_token=*/0, /*page_script=*/std::string());
  }
  
  }  // namespace blink
@@ -286,12 +332,14 @@ diff -urN a/third_party/blink/public/common/renderer_preferences/renderer_prefer
 diff -urN a/third_party/blink/public/mojom/navigation/renderer_content_settings.mojom b/third_party/blink/public/mojom/navigation/renderer_content_settings.mojom
 --- a/third_party/blink/public/mojom/navigation/renderer_content_settings.mojom
 +++ b/third_party/blink/public/mojom/navigation/renderer_content_settings.mojom
-@@ -12,4 +12,6 @@
+@@ -12,4 +12,8 @@
    bool allow_popup;
    bool allow_mixed_content;
    bool allow_controlled_frame;
 +  // See ContentBrowserClient::GetFingerprintToken.
 +  uint64 fingerprint_token = 0;
++  // See ContentBrowserClient::GetPageScript.
++  string page_script;
  };
 diff -urN a/third_party/blink/public/mojom/renderer_preferences.mojom b/third_party/blink/public/mojom/renderer_preferences.mojom
 --- a/third_party/blink/public/mojom/renderer_preferences.mojom
@@ -526,6 +574,45 @@ diff -urN a/third_party/blink/renderer/core/exported/web_shared_worker_impl.cc b
    // Console messages generated while parsing the Permissions-Policy header.
    // They are reported to the worker global scope once it has been created.
    std::vector<std::pair<mojom::blink::ConsoleMessageLevel, std::string>>
+diff -urN a/third_party/blink/renderer/core/frame/local_frame_client_impl.cc b/third_party/blink/renderer/core/frame/local_frame_client_impl.cc
+--- a/third_party/blink/renderer/core/frame/local_frame_client_impl.cc
++++ b/third_party/blink/renderer/core/frame/local_frame_client_impl.cc
+@@ -31,6 +31,7 @@
+ 
+ #include "third_party/blink/renderer/core/frame/local_frame_client_impl.h"
+ 
++#include <string>
+ #include <utility>
+ #include <vector>
+ 
+@@ -70,6 +71,7 @@
+ #include "third_party/blink/public/web/web_node.h"
+ #include "third_party/blink/public/web/web_plugin.h"
+ #include "third_party/blink/public/web/web_plugin_params.h"
++#include "third_party/blink/public/web/web_script_source.h"
+ #include "third_party/blink/public/web/web_view_client.h"
+ #include "third_party/blink/renderer/bindings/core/v8/capture_source_location.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_microtasks_scope.h"
+@@ -216,6 +218,19 @@
+     // Do not run microtasks while invoking the callback.
+     {
+       V8DoNotRunMicrotasksScope microtasks(window);
++      // Once per document.
++      DocumentLoader* loader =
++          web_frame_->GetFrame()->Loader().GetDocumentLoader();
++      const std::string script =
++          loader ? std::exchange(loader->GetContentSettings()->page_script, {})
++                 : std::string();
++      if (!script.empty()) {
++        web_frame_->ExecuteScript(
++            WebScriptSource(WebString::FromUtf8(script)));
++        if (!web_frame_ || !web_frame_->Client()) {
++          return;
++        }
++      }
+       web_frame_->Client()->DidClearWindowObject();
+     }
+     Document* document = web_frame_->GetFrame()->GetDocument();
 diff -urN a/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc b/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc
 --- a/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc
 +++ b/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc

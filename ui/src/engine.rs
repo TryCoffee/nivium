@@ -297,6 +297,8 @@ pub enum Event {
     Fullscreen(bool),
     /// Which extensions there are (not from a view).
     Extensions(Vec<Extension>),
+    /// The blocker has read its rules anew (not from a view).
+    Rules,
     /// The browser was started once more, with this address (not from a view).
     OpenedAgain(Option<String>),
     /// The page uses the camera, the microphone or the screen right now, or has stopped.

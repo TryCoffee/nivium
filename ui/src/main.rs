@@ -12,6 +12,8 @@ mod engine;
 mod icons;
 mod desktop_file;
 mod keys;
+mod lists;
+mod scriptlets;
 mod session;
 mod passwords;
 mod places;
@@ -83,6 +85,8 @@ pub enum Page {
     NewTab,
     Settings,
     Passwords,
+    /// Which filter lists to block by.
+    Filters,
     History,
     Bookmarks,
     Web,
@@ -186,6 +190,7 @@ impl Tab {
             Page::NewTab => "New tab",
             Page::Settings => "Settings",
             Page::Passwords => "Passwords",
+            Page::Filters => "Filter lists",
             Page::History => "History",
             Page::Bookmarks => "Bookmarks",
             Page::Web if !self.title.is_empty() => &self.title,
@@ -237,6 +242,8 @@ pub struct Browser {
     suggested: (String, Vec<String>),
     /// The history and bookmarks pages: their search.
     pub places_query: String,
+    /// A filter list or rule being typed.
+    pub filter_typed: String,
     /// The window is fullscreen: for a page (a video), or by F11.
     pub fullscreen: bool,
     pub tab_menu: Option<TabMenu>,
@@ -376,6 +383,12 @@ pub enum Message {
     TakeOffer(usize),
     ToggleBookmark,
     PlacesQuery(String),
+    /// A filter list (by its id) is switched on or off.
+    ChooseList(&'static str, bool),
+    FilterEdited(String),
+    /// Adds what was typed: the address of a list, or a rule.
+    AddFilter,
+    ForgetFilter(String),
     ForgetVisit(String),
     ForgetHistory,
     ForgetBookmark(String),
@@ -481,6 +494,7 @@ impl Browser {
         *EVENTS.lock().unwrap() = Some(rx);
         let settings = Settings::load();
         blocker::configure(settings.block_trackers, &settings.trackers_allowed);
+        blocker::choose(lists::files(&settings.filter_lists, &settings.own_lists), settings.own_rules.clone());
         let mut browser = Self {
             opened_behind: 0,
             page_size: (0.0, 0.0),
@@ -499,6 +513,7 @@ impl Browser {
             offer: None,
             suggested: (String::new(), vec![]),
             places_query: String::new(),
+            filter_typed: String::new(),
             password_shown: None,
             quit_asked: false,
             engines: Engines::start(tx),
@@ -579,6 +594,7 @@ impl Browser {
 
     fn configure_engines(&mut self) {
         blocker::configure(self.settings.block_trackers, &self.settings.trackers_allowed);
+        blocker::choose(lists::files(&self.settings.filter_lists, &self.settings.own_lists), self.settings.own_rules.clone());
         chromium::label::DARK.store(self.look().dark, std::sync::atomic::Ordering::Relaxed);
         chromium::privacy::set_search_name(self.settings.search.to_string());
         if let Some(c) = chromium::get() {
@@ -977,6 +993,8 @@ impl Browser {
                 return Task::batch([self.new_tab(false, url), attention]);
             }
             Message::Engine(_, EngineEvent::Extensions(list)) => self.extensions = list,
+            // Only to draw the window again: the lists' page shows them.
+            Message::Engine(_, EngineEvent::Rules) => {}
             Message::Engine(ViewId(0), EngineEvent::NewTab { url, .. }) => return self.open_like(url, false, Some(EngineKind::Chromium)),
             Message::Engine(_, EngineEvent::Download(new)) => {
                 self.downloads_news |= new.state != downloads::State::Running && self.popup != Some(Popup::Downloads);
@@ -1082,7 +1100,7 @@ impl Browser {
                     EngineEvent::AskOver(id) => tab.asks.retain(|a| a.id != id),
                     EngineEvent::Recording(on) => tab.recording = on,
                     EngineEvent::Permissions(list) => tab.permissions = list,
-                    EngineEvent::Download(_) | EngineEvent::OpenedAgain(_) | EngineEvent::Extensions(_) => {}
+                    EngineEvent::Download(_) | EngineEvent::OpenedAgain(_) | EngineEvent::Extensions(_) | EngineEvent::Rules => {}
                     EngineEvent::NothingToShow => {
                         // Back to the tab it was opened from, which is the one before.
                         tab.page = Page::NewTab;
@@ -1322,6 +1340,25 @@ impl Browser {
                 }
             }
             Message::PlacesQuery(q) => self.places_query = q,
+            Message::ChooseList(id, on) => {
+                self.settings.filter_lists.insert(id.to_owned(), on);
+                self.save();
+            }
+            Message::FilterEdited(text) => self.filter_typed = text,
+            Message::AddFilter => {
+                let typed = std::mem::take(&mut self.filter_typed).trim().to_owned();
+                let to = if typed.starts_with("https://") { &mut self.settings.own_lists } else { &mut self.settings.own_rules };
+                // "http://" would let others on the network write the rules; "!" begins a remark.
+                if !typed.is_empty() && !typed.starts_with("http://") && !typed.starts_with('!') && !to.contains(&typed) {
+                    to.push(typed);
+                    self.save();
+                }
+            }
+            Message::ForgetFilter(filter) => {
+                self.settings.own_lists.retain(|f| *f != filter);
+                self.settings.own_rules.retain(|f| *f != filter);
+                self.save();
+            }
             Message::ForgetVisit(url) => places::forget(&url),
             Message::ForgetHistory => places::forget_history(),
             Message::ForgetBookmark(url) => {

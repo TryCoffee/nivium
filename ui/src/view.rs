@@ -7,9 +7,9 @@ use crate::icons::Icon;
 use crate::settings::{self, Drm, SearchEngine, ThemeChoice};
 use crate::style::Look;
 use crate::{LoginMenu, Offer, SaveLogin, TabAction, TabMenu, passwords, places};
-use crate::{ADDRESS, Browser, DIALOG, FIND, Message, NEW_TAB_SEARCH, Page, PageDialog, PageMenu, Popup, SettingChange, Tab, address, blocker, certificate};
+use crate::{ADDRESS, Browser, DIALOG, FIND, Message, NEW_TAB_SEARCH, Page, PageDialog, PageMenu, Popup, SettingChange, Tab, address, blocker, certificate, lists};
 use iced::widget::{
-    button, center, column, container, image, mouse_area, pick_list, popover, row, rule, scrollable, shader, space,
+    button, center, checkbox, column, container, image, mouse_area, pick_list, popover, row, rule, scrollable, shader, space,
     stack, svg, text, text_input, toggler,
 };
 use iced::{Alignment, Element, Fill, Length, Padding, Widget, mouse, window};
@@ -172,7 +172,7 @@ impl Browser {
                 })
                 .boxed()
         } else {
-            icon(match tab.page { Page::Settings => Icon::Settings, Page::Passwords => Icon::Key, Page::History => Icon::Clock, Page::Bookmarks => Icon::Star, _ => Icon::Search }, look.muted, 14.0)
+            icon(match tab.page { Page::Settings => Icon::Settings, Page::Passwords => Icon::Key, Page::Filters => Icon::Shield, Page::History => Icon::Clock, Page::Bookmarks => Icon::Star, _ => Icon::Search }, look.muted, 14.0)
         }
     }
 
@@ -300,6 +300,7 @@ impl Browser {
             (None, Page::Web) => &tab.shown,
             (None, Page::Settings) => "browser://settings",
             (None, Page::Passwords) => "browser://passwords",
+            (None, Page::Filters) => "browser://filters",
             (None, Page::History) => "browser://history",
             (None, Page::Bookmarks) => "browser://bookmarks",
             (None, Page::NewTab) => "",
@@ -425,6 +426,58 @@ impl Browser {
         library(look, "Bookmarks", "Search bookmarks", "Kept on this computer only.", &self.places_query, list, None)
     }
 
+    fn filters_page(&self, look: Look) -> Element<'_, Message> {
+        let s = &self.settings;
+        let query = self.places_query.to_lowercase();
+        let fits = |texts: [&str; 2]| query.is_empty() || texts.iter().any(|t| t.to_lowercase().contains(&query));
+        // How many rules; "on their way" until the list is there.
+        let rules = |urls: &[&str]| match blocker::count(urls) {
+            Some(n) => format!("{} rules", thousands(n)),
+            None => "on its way".to_owned(),
+        };
+        let entry = |on: bool, name: &str, about: &str, count: Option<String>, change: Option<Message>| {
+            let words = column![text(name.to_owned()).size(13), text(about.to_owned()).size(12).color(look.muted)].spacing(1).width(Fill);
+            let line = row![checkbox(on).size(16).on_toggle_maybe(change.clone().map(|m| move |_: bool| m.clone())), words, text(count.unwrap_or_default()).size(12).color(look.muted)].spacing(12).align_y(Alignment::Center);
+            button(line).padding(Padding::from([7, 12])).width(Fill).style(look.row(false)).on_press_maybe(change).boxed()
+        };
+        let mut list = column![].spacing(2);
+        let heading = |name: &'static str| container(text(name).size(12).color(look.muted)).padding(Padding { top: 12.0, right: 0.0, bottom: 4.0, left: 12.0 }).boxed();
+        if fits(["always in use", "easylist easyprivacy ublock origin"]) {
+            list = list.push(entry(s.block_trackers, "Ads and trackers", "Always in use. EasyList, EasyPrivacy, uBlock Origin", None, None));
+        }
+        for group in lists::Group::ALL {
+            let some: Vec<_> = lists::ALL.iter().filter(|l| l.group == group && fits([l.name, l.about])).collect();
+            if some.is_empty() {
+                continue;
+            }
+            list = list.push(heading(group.name()));
+            for l in some {
+                let on = l.is_on(&s.filter_lists);
+                list = list.push(entry(on, l.name, l.about, (on && s.block_trackers).then(|| rules(l.from)), Some(Message::ChooseList(l.id, !on))));
+            }
+        }
+        list = list.push(heading("Your own"));
+        for own in s.own_lists.iter().chain(&s.own_rules) {
+            let count = s.own_lists.contains(own).then(|| rules(&[own]));
+            list = list.push(
+                row![
+                    text(own.clone()).size(13).width(Fill).wrapping(text::Wrapping::WordOrGlyph),
+                    text(count.unwrap_or_default()).size(12).color(look.muted),
+                    button(text("Remove").size(12)).padding(Padding::from([4, 8])).style(look.row(false)).on_press(Message::ForgetFilter(own.clone())),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center)
+                .padding(Padding::from([3, 12]))
+                .boxed(),
+            );
+        }
+        let typed = text_input("Address of a list (https://...), or a rule such as  example.com##.banner", &self.filter_typed).on_input(Message::FilterEdited).on_submit(Message::AddFilter).size(13).padding(9).style(look.input());
+        let add = button(text("Add").size(13)).padding(Padding::from([8, 14])).style(look.row(false)).on_press(Message::AddFilter);
+        list = list.push(container(row![typed, add].spacing(8).align_y(Alignment::Center)).padding(Padding::from([4, 12])).boxed());
+        let note = if s.block_trackers { "Each list makes pages a little slower to check: choose what you need. They are fetched from those who keep them, and renewed by themselves." } else { "Tracker blocking is off in Settings: no list is in use." };
+        library(look, "Filter lists", "Search filter lists", note, &self.places_query, list, None)
+    }
+
     fn progress(&self, look: Look) -> Element<'_, Message> {
         let line = match self.tab().progress {
             Some(p) => {
@@ -447,6 +500,7 @@ impl Browser {
             Page::NewTab => self.new_tab_page(look),
             Page::Settings => self.settings_page(look),
             Page::Passwords => self.passwords_page(look),
+            Page::Filters => self.filters_page(look),
             Page::History => self.history_page(look),
             Page::Bookmarks => self.bookmarks_page(look),
             Page::Web => {
@@ -1067,8 +1121,10 @@ impl Browser {
                 toggler(s.resist_fingerprinting).on_toggle(|on| Message::Set(SettingChange::ResistFingerprinting(on))).boxed())
         });
         let privacy = column![
-            line("Block trackers", "And most ads, which track too. Lists: EasyList, EasyPrivacy and those for your language.",
+            line("Block trackers", "And most ads, which track too. Lists: EasyList, EasyPrivacy, uBlock Origin's and those for your language.",
                 toggler(s.block_trackers).on_toggle(|on| Message::Set(SettingChange::BlockTrackers(on))).boxed()),
+            line("Filter lists", "Cookie notices, YouTube Shorts, newsletters, other languages and more.",
+                button(text("Choose").size(13)).padding(Padding::from([6, 12])).style(look.row(false)).on_press(Message::OpenPage(Page::Filters)).boxed()),
             line("Block cookies from other sites", "They follow you from site to site. Some logins need them: allow them per site with the shield.",
                 toggler(s.block_foreign_cookies).on_toggle(|on| Message::Set(SettingChange::ForeignCookies(on))).boxed()),
             line("HTTPS only", "Encrypted connections, except on your own network. Asks before opening a site that has none.",
@@ -1150,6 +1206,13 @@ fn place_line<'a>(look: Look, title: &str, url: &str, remove: (Message, Message)
 }
 
 /// A day as people say it.
+/// "12,345"
+fn thousands(n: usize) -> String {
+    let digits = n.to_string();
+    let groups: Vec<&str> = (0..digits.len()).rev().step_by(3).map(|end| &digits[end.saturating_sub(2)..=end]).collect();
+    groups.into_iter().rev().collect::<Vec<_>>().join(",")
+}
+
 fn days_ago(when: u64) -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default();
     // Days by the local calendar would need the time zone; whole days back from now are near enough.

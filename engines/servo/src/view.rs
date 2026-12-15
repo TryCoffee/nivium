@@ -1,5 +1,6 @@
 //! One view: a window in the browser's compositor with a page of Servo's in it.
 
+use crate::blocker::Hidden;
 use crate::protocol::{APP_ID_PREFIX, DialogKind, FromHelper, Item};
 use crate::{Shared, block, blocker, keys, tell};
 use servo::{
@@ -175,7 +176,7 @@ impl View {
         let first = self.ads.borrow().seen.is_empty();
         if first {
             // The rules for the site itself.
-            let Some((selectors, _)) = blocker::hide(&url, &url, "", "") else { return };
+            let Some(Hidden { selectors, .. }) = blocker::hide(&url, &url, "", "") else { return };
             self.ads.borrow_mut().selectors = selectors;
         }
         let Some(page) = self.page.borrow().clone() else { return };
@@ -199,7 +200,7 @@ impl View {
         if classes.is_empty() && ids.is_empty() {
             return false;
         }
-        let Some((selectors, _)) = blocker::hide(url, url, &classes.join(" "), &ids.join("\n")) else { return false };
+        let Some(Hidden { selectors, .. }) = blocker::hide(url, url, &classes.join(" "), &ids.join("\n")) else { return false };
         let more = !selectors.is_empty();
         ads.selectors.extend(selectors);
         more

@@ -1,14 +1,17 @@
 //! Tracker blocking: decides for every request of a page whether it may go out ([`check`]), and what
 //! to hide of the space blocked ads leave ([`hide`]). Which sites are exempt comes from the settings.
 //!
-//! The rules are EasyList (ad networks, which track too), EasyPrivacy, and the companion lists for
-//! the languages of the system, matched by Brave's `adblock` crate. The lists are not part of the
+//! The rules are EasyList (ad networks, which track too), EasyPrivacy and uBlock Origin's own lists,
+//! those the user chose (`lists.rs`; on by itself: that for the language of the system), matched by Brave's `adblock` crate. uBlock's
+//! also name scripts for sites where blocking is not enough ([`script`]). The lists are not part of the
 //! browser: it downloads them on first use into `$XDG_DATA_HOME/browser/filters` and renews them as
-//! often as they ask (EasyList: every four days).
+//! often as they ask (EasyList: every four days, uBlock's quick fixes: every eight hours).
 
 use adblock::Engine;
 use adblock::lists::{ExpiresInterval, FilterSet, ParseOptions, read_list_metadata};
 use adblock::request::Request;
+use adblock::resources::{PermissionMask, Resource};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, RwLock};
@@ -18,28 +21,83 @@ const LISTS: [(&str, &str); 2] = [
     ("easylist.txt", "https://easylist.to/easylist/easylist.txt"),
     ("easyprivacy.txt", "https://easylist.to/easylist/easyprivacy.txt"),
 ];
-/// Companion lists, for sites in these languages.
-const REGIONAL: [(&str, &str); 10] = [
-    ("cs", "easylistczechslovak.txt"),
-    ("de", "easylistgermany.txt"),
-    ("es", "easylistspanish.txt"),
-    ("fr", "liste_fr.txt"),
-    ("it", "easylistitaly.txt"),
-    ("lt", "easylistlithuania.txt"),
-    ("nl", "easylistdutch.txt"),
-    ("pl", "easylistpolish.txt"),
-    ("pt", "easylistportuguese.txt"),
-    ("sk", "easylistczechslovak.txt"),
-];
-const REGIONAL_SOURCE: &str = "https://easylist-downloads.adblockplus.org/";
+/// uBlock Origin's lists. More of them are named in the first one (`!#include`). Only these may use the
+/// scripts that can do more than take something away.
+const UBLOCK: [&str; 4] = ["filters.txt", "quick-fixes.txt", "unbreak.txt", "privacy.txt"];
+const UBLOCK_SOURCE: &str = "https://ublockorigin.github.io/uAssets/filters/";
+/// What the files are called here.
+const UBLOCK_PREFIX: &str = "ublock-";
+/// The scripts those lists name, next to the lists (`scriptlets.rs`).
+pub const SCRIPTS: &str = "scripts.json";
 /// How long the first requests may wait for the rules: pages must load even if the lists cannot.
 const PATIENCE: Duration = Duration::from_secs(5);
 
+/// A list the user chose, or added.
+#[derive(Debug, Clone, PartialEq)]
+pub struct File {
+    pub url: String,
+    /// It may use the scripts that can do more than take something away.
+    pub scripts: bool,
+}
+
+impl File {
+    #[allow(dead_code)] // not in engine helpers
+    pub fn new(url: &str, scripts: bool) -> Self {
+        Self { url: url.to_owned(), scripts }
+    }
+
+    /// What it is called here.
+    fn name(&self) -> String {
+        // FNV-1a: the same in each version of the browser.
+        let hash = self.url.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
+        format!("{CHOSEN_PREFIX}{hash:016x}.txt")
+    }
+}
+
+const CHOSEN_PREFIX: &str = "list-";
+/// Which of the files here are in use, and the user's own rules: for engine helpers, too.
+const INDEX: &str = "in-use.json";
+
+/// The chosen lists, and the user's own rules.
+static CHOSEN: Mutex<(Vec<File>, Vec<String>)> = Mutex::new((vec![], vec![]));
+/// Rules in each file that was read.
+static COUNTS: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
+
+static ON_LOAD: Mutex<Option<Box<dyn Fn() + Send>>> = Mutex::new(None);
+
+/// Calls `f` whenever rules were read anew.
+#[allow(dead_code)] // not in engine helpers
+pub fn on_load(f: impl Fn() + Send + 'static) {
+    *ON_LOAD.lock().unwrap() = Some(Box::new(f));
+}
+
+/// Takes over which lists to use; fetches them if need be.
+#[allow(dead_code)] // not in engine helpers
+pub fn choose(files: Vec<File>, rules: Vec<String>) {
+    let new = (files, rules);
+    if std::mem::replace(&mut *CHOSEN.lock().unwrap(), new.clone()) != new
+        && let Some(wake) = WAKE.lock().unwrap().as_ref()
+    {
+        let _ = wake.send(());
+    }
+}
+
+/// How many rules of these lists are in use; `None`: none yet, they are on their way.
+#[allow(dead_code)] // not in engine helpers
+pub fn count(urls: &[&str]) -> Option<usize> {
+    let counts = COUNTS.lock().unwrap();
+    let counts = counts.as_ref()?;
+    let found: Vec<usize> = urls.iter().filter_map(|url| counts.get(&File::new(url, false).name()).copied()).collect();
+    (!found.is_empty()).then(|| found.iter().sum())
+}
+
 /// What to do with a request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     Allow,
     Block,
+    /// It may go out, but to this address: the same without tracking codes.
+    Instead(String),
     /// The rules are not there yet: ask again from [`when_ready`].
     Wait,
 }
@@ -97,16 +155,19 @@ pub fn check(url: &str, page: &str, source: &str, kind: &str, method: &str) -> V
             _ => return Verdict::Allow,
         }
     };
-    match Request::new(url, source, kind, method) {
-        Ok(request) if engine.check_network_request(&request).should_block() => Verdict::Block,
-        _ => Verdict::Allow,
+    let Ok(request) = Request::new(url, source, kind, method) else { return Verdict::Allow };
+    let result = engine.check_network_request(&request);
+    // The tab's own address is never blocked.
+    if result.should_block() && kind != "document" {
+        return Verdict::Block;
     }
+    result.rewritten_url.filter(|new| new != url && method.eq_ignore_ascii_case("GET")).map_or(Verdict::Allow, Verdict::Instead)
 }
 
 /// The CSS selectors to hide in the document at `url`, inside the tab's `page`: those for its site
 /// if nothing was seen yet, else those for the class names (by spaces) and ids (by lines) seen. Also
 /// whether it is worth reporting more of those. `None`: nothing is hidden there.
-pub fn hide(page: &str, url: &str, classes: &str, ids: &str) -> Option<(Vec<String>, bool)> {
+pub fn hide(page: &str, url: &str, classes: &str, ids: &str) -> Option<Hidden> {
     let engine = {
         let s = STATE.read().unwrap();
         if !s.applies(page) {
@@ -115,14 +176,41 @@ pub fn hide(page: &str, url: &str, classes: &str, ids: &str) -> Option<(Vec<Stri
         s.engine.clone()?
     };
     let site = engine.url_cosmetic_resources(url);
-    let selectors = if classes.is_empty() && ids.is_empty() {
+    let first = classes.is_empty() && ids.is_empty();
+    let special = if first { site.procedural_actions.into_iter().collect() } else { vec![] };
+    let selectors = if first {
         site.hide_selectors.into_iter().collect()
     } else if site.generichide {
         vec![]
     } else {
         engine.hidden_class_id_selectors(classes.split(' '), ids.lines(), &site.exceptions)
     };
-    Some((selectors, !site.generichide))
+    Some(Hidden { selectors, special, watch: !site.generichide })
+}
+
+pub struct Hidden {
+    pub selectors: Vec<String>,
+    /// Rules that CSS cannot express ("a box with this text"), as JSON: see `hide.js`. Only with the first
+    /// answer.
+    #[allow(dead_code)] // not in engine helpers
+    pub special: Vec<String>,
+    #[allow(dead_code)]
+    pub watch: bool,
+}
+
+/// The script to run in the document at `url`, inside the tab's `page`, before any of its own.
+#[allow(dead_code)] // not in engine helpers
+pub fn script(page: &str, url: &str) -> Option<String> {
+    let engine = {
+        let s = STATE.read().unwrap();
+        if !s.applies(page) {
+            return None;
+        }
+        s.engine.clone()?
+    };
+    let script = engine.url_cosmetic_resources(url).injected_script;
+    // A scope of its own: pages find no trace of it. The scripts share `scriptletGlobals`.
+    (!script.is_empty()).then(|| format!("(()=>{{const scriptletGlobals={{}};\n{script}\n}})();"))
 }
 
 /// Runs `f` once the rules are there, or the wait for them is over.
@@ -143,9 +231,12 @@ fn release() {
     }
 }
 
+/// `scriptlets::renew`; engine helpers do not fetch.
+pub type RenewScripts = fn(&Path, &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<bool, String>;
+
 /// Starts the thread that loads the rules and keeps them fresh. `fetch` downloads an address
 /// (blocking).
-pub fn start(dir: PathBuf, fetch: impl Fn(&str) -> Option<Vec<u8>> + Send + 'static) {
+pub fn start(dir: PathBuf, fetch: impl Fn(&str) -> Option<Vec<u8>> + Send + 'static, scripts: RenewScripts) {
     let (tx, rx) = channel();
     *WAKE.lock().unwrap() = Some(tx);
     STATE.write().unwrap().patience = Some(Instant::now() + PATIENCE);
@@ -153,7 +244,7 @@ pub fn start(dir: PathBuf, fetch: impl Fn(&str) -> Option<Vec<u8>> + Send + 'sta
         .name("blocklists".into())
         .spawn(move || {
             load(&dir);
-            keep_fresh(&dir, fetch, rx);
+            keep_fresh(&dir, fetch, scripts, rx);
         })
         .expect("blocklist thread");
     // Whatever becomes of the download, nobody waits longer than this.
@@ -163,33 +254,60 @@ pub fn start(dir: PathBuf, fetch: impl Fn(&str) -> Option<Vec<u8>> + Send + 'sta
     });
 }
 
-/// The companion lists for the languages the system is set to.
-fn regional() -> Vec<&'static str> {
-    let vars = ["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"].map(|v| std::env::var(v).unwrap_or_default());
-    let languages: Vec<&str> = vars.iter().flat_map(|v| v.split(':')).filter_map(|l| l.get(..2)).collect();
-    let mut lists: Vec<_> = REGIONAL.iter().filter(|(l, _)| languages.contains(l)).map(|(_, name)| *name).collect();
-    lists.dedup();
-    lists
-}
-
-fn keep_fresh(dir: &Path, fetch: impl Fn(&str) -> Option<Vec<u8>>, wake: Receiver<()>) {
+fn keep_fresh(dir: &Path, fetch: impl Fn(&str) -> Option<Vec<u8>>, scripts: RenewScripts, wake: Receiver<()>) {
     loop {
         let mut failed = false;
         if STATE.read().unwrap().on {
-            let mut changed = false;
-            let companions = regional().into_iter().map(|name| (name, format!("{REGIONAL_SOURCE}{name}")));
-            for (name, url) in LISTS.map(|(name, url)| (name, url.to_owned())).into_iter().chain(companions) {
-                let path = dir.join(name);
+            let (files, rules) = CHOSEN.lock().unwrap().clone();
+            let mut changed = match index(dir, &files, &rules) {
+                Ok(changed) => changed,
+                Err(e) => {
+                    eprintln!("could not save which lists are in use: {e}");
+                    false
+                }
+            };
+            // At once, not only after the new lists are there: some may have been switched off.
+            if changed {
+                load(dir);
+                changed = false;
+            }
+            let ublock = |name: &str| (format!("{UBLOCK_PREFIX}{name}"), format!("{UBLOCK_SOURCE}{name}"));
+            let chosen = files.iter().map(|f| (f.name(), f.url.clone()));
+            let main = LISTS.map(|(name, url)| (name.to_owned(), url.to_owned())).into_iter().chain(chosen);
+            let mut wanted: std::collections::VecDeque<_> = main.chain(UBLOCK.map(ublock)).collect();
+            while let Some((name, url)) = wanted.pop_front() {
+                let path = dir.join(&name);
+                // Once it is there, or if it was: the lists it names.
+                let more = |wanted: &mut std::collections::VecDeque<_>| {
+                    if name.starts_with(UBLOCK_PREFIX) {
+                        wanted.extend(std::fs::read_to_string(&path).iter().flat_map(|text| included(text)).map(|n| ublock(&n)));
+                    }
+                };
                 if fresh(&path) {
+                    more(&mut wanted);
                     continue;
                 }
-                match fetch(&url).filter(|text| plausible(text)).map(|text| save(&path, &text)) {
-                    Some(Ok(())) => changed = true,
+                match fetch(&url).filter(|text| plausible(text, LISTS.iter().any(|(n, _)| *n == name))).map(|text| save(&path, &text)) {
+                    Some(Ok(())) => {
+                        changed = true;
+                        more(&mut wanted);
+                    }
                     Some(Err(e)) => {
                         eprintln!("could not save {}: {e}", path.display());
                         failed = true;
                     }
-                    None => failed = true,
+                    None => {
+                        // Better an old one than none.
+                        more(&mut wanted);
+                        failed = true;
+                    }
+                }
+            }
+            match scripts(dir, &fetch) {
+                Ok(new) => changed |= new,
+                Err(e) => {
+                    eprintln!("no scripts against ads: {e}");
+                    failed = true;
                 }
             }
             if changed {
@@ -215,8 +333,10 @@ fn fresh(path: &Path) -> bool {
 }
 
 /// Not an error page or half a list: blocking would silently stop.
-fn plausible(text: &[u8]) -> bool {
-    text.starts_with(b"[Adblock") && text.len() > 10_000 && std::str::from_utf8(text).is_ok()
+fn plausible(text: &[u8], main: bool) -> bool {
+    let Ok(text) = std::str::from_utf8(text) else { return false };
+    let text = text.trim_start_matches('\u{feff}');
+    if main { text.starts_with("[Adblock") && text.len() > 10_000 } else { text.starts_with(['!', '[', '@', '|', '#']) }
 }
 
 /// Writes to a temporary file first, so a crash never leaves half a list.
@@ -236,21 +356,118 @@ pub fn reload(dir: &Path) {
 /// Builds the rules from the saved lists. With a main list missing there are no rules: the UI then says
 /// that nothing is blocked.
 fn load(dir: &Path) {
-    let read = |name: &str| std::fs::read_to_string(dir.join(name)).ok();
+    let mut counts = HashMap::new();
+    let mut read = |name: &str| {
+        let text = std::fs::read_to_string(dir.join(name)).ok()?;
+        counts.insert(name.to_owned(), text.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('!')).count());
+        Some(text)
+    };
     let mut lists: Vec<String> = LISTS.iter().filter_map(|(name, _)| read(name)).collect();
     if lists.len() < LISTS.len() {
         return;
     }
-    lists.extend(regional().into_iter().filter_map(read));
-    let engine = Arc::new(build(lists));
+    let mut trusted = vec![];
+    let (files, rules) = read_index(dir);
+    for (name, scripts) in files {
+        if let Some(text) = read(&name) {
+            if scripts { &mut trusted } else { &mut lists }.push(for_us(&text));
+        }
+    }
+    lists.push(rules.join("\n"));
+    let mut names: Vec<String> = UBLOCK.map(str::to_owned).into();
+    while let Some(name) = names.pop() {
+        if let Some(text) = read(&format!("{UBLOCK_PREFIX}{name}")) {
+            names.extend(included(&text));
+            trusted.push(for_us(&text));
+        }
+    }
+    let mut engine = build(lists, trusted);
+    if let Some(scripts) = read(SCRIPTS).and_then(|s| serde_json::from_str::<Vec<Resource>>(&s).ok()) {
+        engine.use_resources(scripts);
+    }
+    let engine = Arc::new(engine);
     STATE.write().unwrap().engine = Some(engine);
+    *COUNTS.lock().unwrap() = Some(counts);
+    if let Some(f) = ON_LOAD.lock().unwrap().as_ref() {
+        f();
+    }
     release();
 }
 
-fn build(lists: Vec<String>) -> Engine {
+/// Writes down which lists are in use, and removes those that no longer are. Whether that is new.
+fn index(dir: &Path, files: &[File], rules: &[String]) -> std::io::Result<bool> {
+    let names: Vec<(String, bool)> = files.iter().map(|f| (f.name(), f.scripts)).collect();
+    let text = serde_json::json!({ "files": names, "rules": rules }).to_string();
+    let path = dir.join(INDEX);
+    if std::fs::read_to_string(&path).is_ok_and(|old| old == text) {
+        return Ok(false);
+    }
+    save(&path, text.as_bytes())?;
+    for entry in std::fs::read_dir(dir)?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with(CHOSEN_PREFIX) && !names.iter().any(|(n, _)| *n == name) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    Ok(true)
+}
+
+fn read_index(dir: &Path) -> (Vec<(String, bool)>, Vec<String>) {
+    #[derive(serde::Deserialize, Default)]
+    struct Index {
+        files: Vec<(String, bool)>,
+        rules: Vec<String>,
+    }
+    let index: Index = std::fs::read_to_string(dir.join(INDEX)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    (index.files, index.rules)
+}
+
+/// The lists a list names.
+fn included(text: &str) -> Vec<String> {
+    let names = text.lines().filter_map(|l| l.strip_prefix("!#include ")).map(str::trim);
+    // Nothing but a plain name: it becomes a file here.
+    names.filter(|n| n.strip_suffix(".txt").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))).map(str::to_owned).collect()
+}
+
+/// uBlock's lists have parts for certain browsers (`!#if`, `!#else`, `!#endif`): leaves those that fit.
+fn for_us(text: &str) -> String {
+    // Whether the parts we are in apply, the innermost last.
+    let mut open: Vec<bool> = vec![];
+    let mut kept = String::with_capacity(text.len());
+    for line in text.lines() {
+        if let Some(condition) = line.strip_prefix("!#if ") {
+            open.push(applies_to_us(condition));
+        } else if line.starts_with("!#else") {
+            if let Some(last) = open.last_mut() {
+                *last = !*last;
+            }
+        } else if line.starts_with("!#endif") {
+            open.pop();
+        } else if open.iter().all(|o| *o) {
+            kept.push_str(line);
+            kept.push('\n');
+        }
+    }
+    kept
+}
+
+/// `a && !b || c`, without brackets: the lists have none.
+fn applies_to_us(condition: &str) -> bool {
+    let one = |word: &str| match word.trim() {
+        "env_chromium" | "cap_user_stylesheet" | "true" => true,
+        word => word.strip_prefix('!').is_some_and(|word| !matches!(word.trim(), "env_chromium" | "cap_user_stylesheet" | "true")),
+    };
+    condition.split("||").any(|all| all.split("&&").all(one))
+}
+
+/// `trusted`: lists that may use all scripts.
+fn build(lists: Vec<String>, trusted: Vec<String>) -> Engine {
     let mut set = FilterSet::new(false);
     for text in lists {
         set.add_filter_list(text, ParseOptions::default());
+    }
+    for text in trusted {
+        set.add_filter_list(text, ParseOptions { permissions: PermissionMask::from_bits(1), ..Default::default() });
     }
     Engine::new_with_filter_set(set)
 }
@@ -262,7 +479,7 @@ mod tests {
     #[test]
     fn blocks_by_rule_site_and_setting() {
         STATE.write().unwrap().engine =
-            Some(Arc::new(build(vec!["||tracker.test^$third-party\n||frames.test^$subdocument\n@@||tracker.test/ok.js".into()])));
+            Some(Arc::new(build(vec!["||tracker.test^$third-party\n||frames.test^$subdocument\n@@||tracker.test/ok.js".into()], vec![])));
         let page = "https://www.news.test/a";
         let check = |url, source, kind| check(url, page, source, kind, "GET");
 
@@ -283,7 +500,7 @@ mod tests {
 
     #[test]
     fn hides_by_site_and_class() {
-        let engine = build(vec!["##.ad-box\n##.ad-box > .inner\nnews.test###side-ad\nfine.test#@#.ad-box".into()]);
+        let engine = build(vec!["##.ad-box\n##.ad-box > .inner\nnews.test###side-ad\nfine.test#@#.ad-box".into()], vec![]);
         // Not through STATE: the other test uses it.
         let seen = |url: &str| {
             let site = engine.url_cosmetic_resources(url);
@@ -295,7 +512,37 @@ mod tests {
 
     #[test]
     fn refuses_broken_lists() {
-        assert!(!plausible(b"<html>Not found</html>"));
-        assert!(!plausible(b"[Adblock Plus 2.0]\n! cut short"));
+        assert!(!plausible(b"<html>Not found</html>", false));
+        assert!(!plausible(b"[Adblock Plus 2.0]\n! cut short", true));
+        assert!(plausible("\u{feff}! Title: small\na.test##.x".as_bytes(), false));
+    }
+
+    #[test]
+    fn takes_codes_out_of_addresses() {
+        let engine = build(vec!["$removeparam=utm_source\n||shop.test^$removeparam=ref".into()], vec![]);
+        let clean = |url: &str| engine.check_network_request(&Request::new(url, url, "document", "GET").unwrap()).rewritten_url;
+        assert_eq!(clean("https://news.test/a?utm_source=x&id=1").as_deref(), Some("https://news.test/a?id=1"));
+        assert_eq!(clean("https://news.test/a?ref=x"), None);
+    }
+
+    #[test]
+    fn takes_the_parts_for_us() {
+        let text = "a\n!#if env_firefox\nb\n!#else\nc\n!#if !cap_html_filtering && env_chromium\nd\n!#endif\n!#endif\n!#if env_mobile || ext_ubol\ne\n!#endif\nf\n!#include more-1.txt\n!#include ../evil.txt";
+        assert_eq!(for_us(text).lines().take(4).collect::<Vec<_>>(), ["a", "c", "d", "f"]);
+        assert_eq!(included(text), ["more-1.txt"]);
+    }
+
+    #[test]
+    fn scripts_by_site_and_trust() {
+        let scripts = r#"[{"name":"trusted-x.js","aliases":["tx.js"],"kind":{"mime":"application/javascript"},"content":"ZnVuY3Rpb24geChhKXt9","permission":1}]"#;
+        let engine = |trusted: bool| {
+            let list = vec!["video.test##+js(trusted-x, 1)".to_owned()];
+            let mut engine = if trusted { build(vec![], list) } else { build(list, vec![]) };
+            engine.use_resources(serde_json::from_str::<Vec<Resource>>(scripts).unwrap());
+            move |url: &str| engine.url_cosmetic_resources(url).injected_script
+        };
+        assert!(engine(true)("https://www.video.test/watch").contains("x(\"1\")"));
+        assert!(engine(true)("https://other.test/").is_empty());
+        assert!(engine(false)("https://video.test/").is_empty());
     }
 }

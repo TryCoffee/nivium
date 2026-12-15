@@ -1,0 +1,8 @@
+<!doctype html><meta charset=utf-8><title>rules</title><meta http-equiv="Content-Security-Policy" content="style-src 'unsafe-inline'"><body style="font:20px sans-serif">
+<div id=a class=card><span>Sponsored</span> a</div><div id=b class=card>normal b</div>
+<section id=c><div><p class=mark>x</p></div></section><div id=d class=card data-kind="promo-7">d</div>
+<div id=e class=card>will change</div><div id=f class=gone>f</div><p id=g class=loud>g</p><div id=h class=plain>own CSS rule</div>
+<a id=l href="/rules2.html?utm_source=news&id=5">tracked link</a>
+<script>const $=i=>document.getElementById(i),hid=i=>!$(i)?'removed':getComputedStyle($(i)).display==='none'?'hidden':'shown',rep=s=>navigator.sendBeacon('/log','rule '+s);
+setTimeout(()=>{rep('text='+hid('a'));rep('other='+hid('b'));rep('upward='+hid('c'));rep('attribute='+hid('d'));rep('remove='+hid('f'));rep('style='+getComputedStyle($('g')).color);rep('css='+hid('h'));$('e').textContent='Sponsored now'},2500);
+setTimeout(()=>{rep('changed='+hid('e'));$('e').textContent='fine again'},3800);setTimeout(()=>{rep('back='+hid('e'));l.click()},5000)</script>

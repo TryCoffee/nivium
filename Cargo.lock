@@ -689,6 +689,7 @@ dependencies = [
  "adblock",
  "ashpd 0.13.13",
  "async-io",
+ "base64",
  "bytemuck",
  "calloop-wayland-source",
  "cef",
