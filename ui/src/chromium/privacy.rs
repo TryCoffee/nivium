@@ -29,6 +29,8 @@ pub struct Privacy {
     pub resist_fingerprinting: bool,
     /// Sites (as above) that get the true values.
     pub fingerprinting_allowed: Vec<String>,
+    /// Not privacy, but a profile's setting like the others: pages, menus and dialogs are dark.
+    pub dark: bool,
 }
 
 /// The user's search engine, for the page's menu.
@@ -53,13 +55,14 @@ pub fn can_resist_fingerprinting() -> bool {
 /// Sites the user opens without encryption, with all below them, until the browser closes.
 static PLAIN: Mutex<Vec<String>> = Mutex::new(vec![]);
 
-static WANTED: Mutex<Privacy> = Mutex::new(Privacy { block_cookies: true, allowed: vec![], https_only: true, resist_fingerprinting: true, fingerprinting_allowed: vec![] });
+static WANTED: Mutex<Privacy> = Mutex::new(Privacy { block_cookies: true, allowed: vec![], https_only: true, resist_fingerprinting: true, fingerprinting_allowed: vec![], dark: false });
 
 /// On CEF's UI thread, before the first page of a profile loads.
 pub fn apply(context: &RequestContext) {
     let wanted = WANTED.lock().unwrap().clone();
     let exceptions: serde_json::Map<_, _> =
         wanted.allowed.iter().map(|site| (format!("*,[*.]{site}"), serde_json::json!({ "setting": 1 }))).collect();
+    context.set_chrome_color_scheme(if wanted.dark { ColorVariant::DARK } else { ColorVariant::LIGHT }, 0);
     let resists = context.has_preference(Some(&RESIST.into())) == 1;
     CAN_RESIST.store(resists, Ordering::Relaxed);
     let resist = [(RESIST, serde_json::json!(wanted.resist_fingerprinting)), ("cef.fingerprint_exceptions", serde_json::json!(wanted.fingerprinting_allowed))];

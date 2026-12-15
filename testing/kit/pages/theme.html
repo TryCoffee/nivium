@@ -1,0 +1,2 @@
+<!doctype html><meta charset=utf-8><meta name=color-scheme content="light dark"><title>theme</title><body style="font:20px sans-serif;margin:40px"><h1 id=h></h1><button>a button</button> <input value="a field"> <select><option>one<option>two</select><script>
+const m=matchMedia('(prefers-color-scheme: dark)'),s=()=>{h.textContent=m.matches?'dark':'light';navigator.sendBeacon('/log','theme '+h.textContent)};m.onchange=s;s()</script>

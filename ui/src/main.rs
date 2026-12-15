@@ -588,6 +588,7 @@ impl Browser {
                 https_only: self.settings.https_only,
                 resist_fingerprinting: self.settings.resist_fingerprinting,
                 fingerprinting_allowed: self.settings.fingerprinting_allowed.clone(),
+                dark: self.look().dark,
             });
         }
         let rules = remote::Rules {
