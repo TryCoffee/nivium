@@ -140,7 +140,8 @@ engines/cef/pack.sh            # dist-fp/..., the DIR for setup-cef.sh
 ```
 
 A full build takes 2 h 42 min on 16 threads and 130 GB of disk. `libcef.so` keeps its function names, for
-`gdb`. After changing Chromium's source, renew `fingerprint.patch`: `build.sh` refuses when they differ.
+`gdb`. After changing Chromium's source, renew `fingerprint.patch` with
+`engines/cef/diff.sh`: `build.sh` refuses when they differ.
 
 ### Protection from fingerprinting
 
@@ -153,13 +154,19 @@ then `ExecutionContext::FingerprintToken`; Chromium already had a slot for such 
   reads up to 64 pixels stay exact, or click detection on canvases breaks;
 - sound, text and box sizes: tiny changes, the same for the same value; boxes never get smaller (text
   would wrap) and sizes in 1/8 px stay;
-- a widespread graphics card of the same maker, 2, 4 or 8 threads, no WebGPU architecture, and only the
-  fonts of the large distributions. Memory is 8 GB at most for everybody, as request headers carry it.
+- another graphics card of the same maker and another thread count (6 to 16, never above the true one),
+  also per site. Not one card for everybody: "GTX 980", thought to be common, was one browser in 63,000 at
+  EFF's Cover Your Tracks, and so marked ours everywhere. No value that stays the same may be a guess:
+  look there how rare it is ("detailed view");
+- no WebGPU architecture, and only the fonts of the large distributions. Memory is 8 GB at most for
+  everybody, as request headers carry it.
 
 CEF's preferences `cef.fingerprint_protection` and `cef.fingerprint_exceptions` switch it
 (`chromium/privacy.rs`); the UI shows the switches only if the CEF has them. `testing/kit/fingerprint.sh`
 shows what a page sees with and without, after a restart and on another site. Not covered: Servo, SVG
-text sizes, byte-sized sound data, screen size, time zone, languages. A script that works against this
+text sizes, byte-sized sound data, screen size, time zone, languages, browser version. Cover Your
+Tracks says "randomized" if four of five values differ between two of its sites: ours are picture, WebGL,
+sound and threads. About one time in six both sites get the same thread count and it says "unique". A script that works against this
 very protection can get past some of it; ones that only hash what they read cannot. Reading back a
 picture where every pixel differs takes 10 ms per million pixels, not 4.
 

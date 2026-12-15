@@ -1,6 +1,6 @@
 diff -urN a/cef/libcef/browser/chrome/chrome_content_browser_client_cef.cc b/cef/libcef/browser/chrome/chrome_content_browser_client_cef.cc
---- a/cef/libcef/browser/chrome/chrome_content_browser_client_cef.cc	2026-12-15 15:13:34.004973083 +0100
-+++ b/cef/libcef/browser/chrome/chrome_content_browser_client_cef.cc	2026-12-15 15:13:34.005532622 +0100
+--- a/cef/libcef/browser/chrome/chrome_content_browser_client_cef.cc
++++ b/cef/libcef/browser/chrome/chrome_content_browser_client_cef.cc
 @@ -8,7 +8,11 @@
  #include <tuple>
  
@@ -92,8 +92,8 @@ diff -urN a/cef/libcef/browser/chrome/chrome_content_browser_client_cef.cc b/cef
      content::RenderProcessHost* host) {
    ChromeContentBrowserClient::RenderProcessWillLaunch(host);
 diff -urN a/cef/libcef/browser/chrome/chrome_content_browser_client_cef.h b/cef/libcef/browser/chrome/chrome_content_browser_client_cef.h
---- a/cef/libcef/browser/chrome/chrome_content_browser_client_cef.h	2026-12-15 15:13:34.007529758 +0100
-+++ b/cef/libcef/browser/chrome/chrome_content_browser_client_cef.h	2026-12-15 15:13:34.007752790 +0100
+--- a/cef/libcef/browser/chrome/chrome_content_browser_client_cef.h
++++ b/cef/libcef/browser/chrome/chrome_content_browser_client_cef.h
 @@ -39,6 +39,9 @@
        bool is_integration_test) override;
    void AppendExtraCommandLineSwitches(base::CommandLine* command_line,
@@ -105,8 +105,8 @@ diff -urN a/cef/libcef/browser/chrome/chrome_content_browser_client_cef.h b/cef/
    void AllowCertificateError(
        content::WebContents* web_contents,
 diff -urN a/cef/libcef/browser/prefs/browser_prefs.cc b/cef/libcef/browser/prefs/browser_prefs.cc
---- a/cef/libcef/browser/prefs/browser_prefs.cc	2026-12-15 15:13:34.009849714 +0100
-+++ b/cef/libcef/browser/prefs/browser_prefs.cc	2026-12-15 15:13:34.009929839 +0100
+--- a/cef/libcef/browser/prefs/browser_prefs.cc
++++ b/cef/libcef/browser/prefs/browser_prefs.cc
 @@ -50,6 +50,8 @@
  void RegisterProfilePrefs(PrefRegistrySimple* registry) {
    registry->RegisterBooleanPref(cef::prefs::kEnableStorageNotificationService,
@@ -117,8 +117,8 @@ diff -urN a/cef/libcef/browser/prefs/browser_prefs.cc b/cef/libcef/browser/prefs
    pref_registrar::RegisterCustomPrefs(CEF_PREFERENCES_TYPE_REQUEST_CONTEXT,
                                        registry);
 diff -urN a/cef/libcef/browser/prefs/pref_names.h b/cef/libcef/browser/prefs/pref_names.h
---- a/cef/libcef/browser/prefs/pref_names.h	2026-12-15 15:13:34.011779243 +0100
-+++ b/cef/libcef/browser/prefs/pref_names.h	2026-12-15 15:13:34.011850677 +0100
+--- a/cef/libcef/browser/prefs/pref_names.h
++++ b/cef/libcef/browser/prefs/pref_names.h
 @@ -13,6 +13,11 @@
  inline constexpr char kEnableStorageNotificationService[] =
      "cef.storage_notification_service_enabled";
@@ -132,8 +132,8 @@ diff -urN a/cef/libcef/browser/prefs/pref_names.h b/cef/libcef/browser/prefs/pre
  
  #endif  // CEF_LIBCEF_BROWSER_PREFS_PREF_NAMES_H_
 diff -urN a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
---- a/content/browser/renderer_host/navigation_request.cc	2026-12-15 15:13:34.021819562 +0100
-+++ b/content/browser/renderer_host/navigation_request.cc	2026-12-15 15:13:33.860505421 +0100
+--- a/content/browser/renderer_host/navigation_request.cc
++++ b/content/browser/renderer_host/navigation_request.cc
 @@ -10515,6 +10515,19 @@
  #endif
    }
@@ -155,8 +155,8 @@ diff -urN a/content/browser/renderer_host/navigation_request.cc b/content/browse
    // Documents with an opaque origin (e.g. sandboxed iframes that weren't moved
    // to their own process) can share an isolated process, but are not isolated
 diff -urN a/content/browser/service_worker/embedded_worker_instance.cc b/content/browser/service_worker/embedded_worker_instance.cc
---- a/content/browser/service_worker/embedded_worker_instance.cc	2026-12-15 15:13:33.864418389 +0100
-+++ b/content/browser/service_worker/embedded_worker_instance.cc	2026-12-15 15:13:33.864704692 +0100
+--- a/content/browser/service_worker/embedded_worker_instance.cc
++++ b/content/browser/service_worker/embedded_worker_instance.cc
 @@ -411,6 +411,10 @@
    params->renderer_preferences = blink::RendererPreferences();
    UpdateRendererPreferencesForWorkerHelper(
@@ -169,8 +169,8 @@ diff -urN a/content/browser/service_worker/embedded_worker_instance.cc b/content
    {
      // Create a RendererPreferenceWatcher to observe updates in the preferences.
 diff -urN a/content/browser/worker_host/shared_worker_host.cc b/content/browser/worker_host/shared_worker_host.cc
---- a/content/browser/worker_host/shared_worker_host.cc	2026-12-15 15:13:33.870972475 +0100
-+++ b/content/browser/worker_host/shared_worker_host.cc	2026-12-15 15:13:33.871298115 +0100
+--- a/content/browser/worker_host/shared_worker_host.cc
++++ b/content/browser/worker_host/shared_worker_host.cc
 @@ -382,6 +382,11 @@
    auto renderer_preferences = blink::RendererPreferences();
    UpdateRendererPreferencesForWorkerHelper(
@@ -184,8 +184,8 @@ diff -urN a/content/browser/worker_host/shared_worker_host.cc b/content/browser/
    // Create a RendererPreferenceWatcher to observe updates in the preferences.
    mojo::PendingRemote<blink::mojom::RendererPreferenceWatcher> watcher_remote;
 diff -urN a/content/public/browser/content_browser_client.cc b/content/public/browser/content_browser_client.cc
---- a/content/public/browser/content_browser_client.cc	2026-12-15 15:13:34.021819562 +0100
-+++ b/content/public/browser/content_browser_client.cc	2026-12-15 15:13:33.874140635 +0100
+--- a/content/public/browser/content_browser_client.cc
++++ b/content/public/browser/content_browser_client.cc
 @@ -463,6 +463,13 @@
    return true;
  }
@@ -201,8 +201,8 @@ diff -urN a/content/public/browser/content_browser_client.cc b/content/public/br
    return false;
  }
 diff -urN a/content/public/browser/content_browser_client.h b/content/public/browser/content_browser_client.h
---- a/content/public/browser/content_browser_client.h	2026-12-15 15:13:34.022018479 +0100
-+++ b/content/public/browser/content_browser_client.h	2026-12-15 15:13:33.877257191 +0100
+--- a/content/public/browser/content_browser_client.h
++++ b/content/public/browser/content_browser_client.h
 @@ -915,6 +915,14 @@
    virtual void AppendExtraCommandLineSwitches(base::CommandLine* command_line,
                                                int child_process_id) {}
@@ -219,8 +219,8 @@ diff -urN a/content/public/browser/content_browser_client.h b/content/public/bro
    virtual std::string GetApplicationClientGUIDForQuarantineCheck();
  
 diff -urN a/third_party/blink/common/device_memory/approximated_device_memory.cc b/third_party/blink/common/device_memory/approximated_device_memory.cc
---- a/third_party/blink/common/device_memory/approximated_device_memory.cc	2026-12-15 15:13:33.883737803 +0100
-+++ b/third_party/blink/common/device_memory/approximated_device_memory.cc	2026-12-15 15:13:33.883835264 +0100
+--- a/third_party/blink/common/device_memory/approximated_device_memory.cc
++++ b/third_party/blink/common/device_memory/approximated_device_memory.cc
 @@ -59,7 +59,9 @@
    // Limit the values to reduce fingerprintability.
    // See: https://crbug.com/454354290 for updated limits.
@@ -233,8 +233,8 @@ diff -urN a/third_party/blink/common/device_memory/approximated_device_memory.cc
  #if BUILDFLAG(IS_ANDROID)
      // Allow smaller lower limits on Android where lower RAM is still common.
 diff -urN a/third_party/blink/common/navigation/navigation_params.cc b/third_party/blink/common/navigation/navigation_params.cc
---- a/third_party/blink/common/navigation/navigation_params.cc	2026-12-15 15:13:33.885837998 +0100
-+++ b/third_party/blink/common/navigation/navigation_params.cc	2026-12-15 15:13:33.885913428 +0100
+--- a/third_party/blink/common/navigation/navigation_params.cc
++++ b/third_party/blink/common/navigation/navigation_params.cc
 @@ -43,7 +43,8 @@
    //   allow_image is not supported on Android), then these defaults are used.
    return mojom::RendererContentSettings::New(
@@ -246,8 +246,8 @@ diff -urN a/third_party/blink/common/navigation/navigation_params.cc b/third_par
  
  }  // namespace blink
 diff -urN a/third_party/blink/common/renderer_preferences/renderer_preferences_mojom_traits.cc b/third_party/blink/common/renderer_preferences/renderer_preferences_mojom_traits.cc
---- a/third_party/blink/common/renderer_preferences/renderer_preferences_mojom_traits.cc	2026-12-15 15:13:33.887955841 +0100
-+++ b/third_party/blink/common/renderer_preferences/renderer_preferences_mojom_traits.cc	2026-12-15 15:13:33.888155729 +0100
+--- a/third_party/blink/common/renderer_preferences/renderer_preferences_mojom_traits.cc
++++ b/third_party/blink/common/renderer_preferences/renderer_preferences_mojom_traits.cc
 @@ -112,6 +112,7 @@
  #if BUILDFLAG(IS_LINUX)
    out->middle_click_paste_allowed = data.middle_click_paste_allowed();
@@ -257,8 +257,8 @@ diff -urN a/third_party/blink/common/renderer_preferences/renderer_preferences_m
    out->caret_browsing_enabled = data.caret_browsing_enabled();
  
 diff -urN a/third_party/blink/public/common/renderer_preferences/renderer_preferences.h b/third_party/blink/public/common/renderer_preferences/renderer_preferences.h
---- a/third_party/blink/public/common/renderer_preferences/renderer_preferences.h	2026-12-15 15:13:33.893347643 +0100
-+++ b/third_party/blink/public/common/renderer_preferences/renderer_preferences.h	2026-12-15 15:13:33.893635641 +0100
+--- a/third_party/blink/public/common/renderer_preferences/renderer_preferences.h
++++ b/third_party/blink/public/common/renderer_preferences/renderer_preferences.h
 @@ -89,6 +89,9 @@
    bool middle_click_paste_allowed{true};
  #endif
@@ -270,8 +270,8 @@ diff -urN a/third_party/blink/public/common/renderer_preferences/renderer_prefer
    bool uses_platform_autofill{false};
    std::vector<uint16_t> explicitly_allowed_network_ports;
 diff -urN a/third_party/blink/public/common/renderer_preferences/renderer_preferences_mojom_traits.h b/third_party/blink/public/common/renderer_preferences/renderer_preferences_mojom_traits.h
---- a/third_party/blink/public/common/renderer_preferences/renderer_preferences_mojom_traits.h	2026-12-15 15:13:33.895777001 +0100
-+++ b/third_party/blink/public/common/renderer_preferences/renderer_preferences_mojom_traits.h	2026-12-15 15:13:33.895979881 +0100
+--- a/third_party/blink/public/common/renderer_preferences/renderer_preferences_mojom_traits.h
++++ b/third_party/blink/public/common/renderer_preferences/renderer_preferences_mojom_traits.h
 @@ -247,6 +247,10 @@
    }
  #endif
@@ -284,8 +284,8 @@ diff -urN a/third_party/blink/public/common/renderer_preferences/renderer_prefer
        const ::blink::RendererPreferences& data) {
      return data.plugin_fullscreen_allowed;
 diff -urN a/third_party/blink/public/mojom/navigation/renderer_content_settings.mojom b/third_party/blink/public/mojom/navigation/renderer_content_settings.mojom
---- a/third_party/blink/public/mojom/navigation/renderer_content_settings.mojom	2026-12-15 15:13:33.898056689 +0100
-+++ b/third_party/blink/public/mojom/navigation/renderer_content_settings.mojom	2026-12-15 15:13:33.898133431 +0100
+--- a/third_party/blink/public/mojom/navigation/renderer_content_settings.mojom
++++ b/third_party/blink/public/mojom/navigation/renderer_content_settings.mojom
 @@ -12,4 +12,6 @@
    bool allow_popup;
    bool allow_mixed_content;
@@ -294,8 +294,8 @@ diff -urN a/third_party/blink/public/mojom/navigation/renderer_content_settings.
 +  uint64 fingerprint_token = 0;
  };
 diff -urN a/third_party/blink/public/mojom/renderer_preferences.mojom b/third_party/blink/public/mojom/renderer_preferences.mojom
---- a/third_party/blink/public/mojom/renderer_preferences.mojom	2026-12-15 15:13:33.900477339 +0100
-+++ b/third_party/blink/public/mojom/renderer_preferences.mojom	2026-12-15 15:13:33.900674549 +0100
+--- a/third_party/blink/public/mojom/renderer_preferences.mojom
++++ b/third_party/blink/public/mojom/renderer_preferences.mojom
 @@ -135,6 +135,10 @@
    // Determines whether plugins are allowed to enter fullscreen mode.
    bool plugin_fullscreen_allowed = true;
@@ -308,8 +308,8 @@ diff -urN a/third_party/blink/public/mojom/renderer_preferences.mojom b/third_pa
    bool caret_browsing_enabled = false;
  
 diff -urN a/third_party/blink/renderer/core/css/css_font_selector_base.cc b/third_party/blink/renderer/core/css/css_font_selector_base.cc
---- a/third_party/blink/renderer/core/css/css_font_selector_base.cc	2026-12-15 15:13:33.905784098 +0100
-+++ b/third_party/blink/renderer/core/css/css_font_selector_base.cc	2026-12-15 15:13:33.905877584 +0100
+--- a/third_party/blink/renderer/core/css/css_font_selector_base.cc
++++ b/third_party/blink/renderer/core/css/css_font_selector_base.cc
 @@ -6,7 +6,9 @@
  
  #include "build/build_config.h"
@@ -344,8 +344,8 @@ diff -urN a/third_party/blink/renderer/core/css/css_font_selector_base.cc b/thir
    return FontCache::Get().IsPlatformFamilyMatchAvailable(font_description,
                                                           family);
 diff -urN a/third_party/blink/renderer/core/css/css_font_selector_base.h b/third_party/blink/renderer/core/css/css_font_selector_base.h
---- a/third_party/blink/renderer/core/css/css_font_selector_base.h	2026-12-15 15:13:33.908003661 +0100
-+++ b/third_party/blink/renderer/core/css/css_font_selector_base.h	2026-12-15 15:13:33.908077919 +0100
+--- a/third_party/blink/renderer/core/css/css_font_selector_base.h
++++ b/third_party/blink/renderer/core/css/css_font_selector_base.h
 @@ -22,6 +22,8 @@
  //  * `OffscreenFontSelector` for `WorkerGlobalScope`.
  class CORE_EXPORT CSSFontSelectorBase : public FontSelector {
@@ -356,8 +356,8 @@ diff -urN a/third_party/blink/renderer/core/css/css_font_selector_base.h b/third
                                        const FontFamily& family) override;
  
 diff -urN a/third_party/blink/renderer/core/css/local_font_face_source.cc b/third_party/blink/renderer/core/css/local_font_face_source.cc
---- a/third_party/blink/renderer/core/css/local_font_face_source.cc	2026-12-15 15:13:33.910426924 +0100
-+++ b/third_party/blink/renderer/core/css/local_font_face_source.cc	2026-12-15 15:13:33.910624363 +0100
+--- a/third_party/blink/renderer/core/css/local_font_face_source.cc
++++ b/third_party/blink/renderer/core/css/local_font_face_source.cc
 @@ -42,6 +42,9 @@
  
  bool LocalFontFaceSource::IsLocalFontAvailable(
@@ -369,8 +369,8 @@ diff -urN a/third_party/blink/renderer/core/css/local_font_face_source.cc b/thir
    bool font_available = FontCache::Get().IsPlatformFontUniqueNameMatchAvailable(
        font_description, font_name_);
 diff -urN a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
---- a/third_party/blink/renderer/core/dom/element.cc	2026-12-15 15:13:33.916120994 +0100
-+++ b/third_party/blink/renderer/core/dom/element.cc	2026-12-15 15:13:33.916257917 +0100
+--- a/third_party/blink/renderer/core/dom/element.cc
++++ b/third_party/blink/renderer/core/dom/element.cc
 @@ -314,6 +314,7 @@
  #include "third_party/blink/renderer/platform/bindings/v8_dom_activity_logger.h"
  #include "third_party/blink/renderer/platform/bindings/v8_dom_wrapper.h"
@@ -423,8 +423,8 @@ diff -urN a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/r
  
  ContainerQueryList* Element::matchContainer(const String& query,
 diff -urN a/third_party/blink/renderer/core/dom/range.cc b/third_party/blink/renderer/core/dom/range.cc
---- a/third_party/blink/renderer/core/dom/range.cc	2026-12-15 15:13:33.920038204 +0100
-+++ b/third_party/blink/renderer/core/dom/range.cc	2026-12-15 15:13:33.920514227 +0100
+--- a/third_party/blink/renderer/core/dom/range.cc
++++ b/third_party/blink/renderer/core/dom/range.cc
 @@ -70,6 +70,7 @@
  #include "third_party/blink/renderer/core/trustedtypes/trusted_types_names.h"
  #include "third_party/blink/renderer/core/trustedtypes/trusted_types_util.h"
@@ -469,8 +469,8 @@ diff -urN a/third_party/blink/renderer/core/dom/range.cc b/third_party/blink/ren
  
  // TODO(editing-dev): We should make
 diff -urN a/third_party/blink/renderer/core/execution_context/execution_context.h b/third_party/blink/renderer/core/execution_context/execution_context.h
---- a/third_party/blink/renderer/core/execution_context/execution_context.h	2026-12-15 15:13:33.924193764 +0100
-+++ b/third_party/blink/renderer/core/execution_context/execution_context.h	2026-12-15 15:13:33.924527800 +0100
+--- a/third_party/blink/renderer/core/execution_context/execution_context.h
++++ b/third_party/blink/renderer/core/execution_context/execution_context.h
 @@ -502,6 +502,11 @@
      return canvas_noise_token_;
    }
@@ -484,8 +484,8 @@ diff -urN a/third_party/blink/renderer/core/execution_context/execution_context.
      canvas_noise_token_ = token;
    }
 diff -urN a/third_party/blink/renderer/core/execution_context/navigator_base.cc b/third_party/blink/renderer/core/execution_context/navigator_base.cc
---- a/third_party/blink/renderer/core/execution_context/navigator_base.cc	2026-12-15 15:13:33.926533548 +0100
-+++ b/third_party/blink/renderer/core/execution_context/navigator_base.cc	2026-12-15 15:13:33.926610166 +0100
+--- a/third_party/blink/renderer/core/execution_context/navigator_base.cc
++++ b/third_party/blink/renderer/core/execution_context/navigator_base.cc
 @@ -10,6 +10,7 @@
  #include "third_party/blink/renderer/core/execution_context/execution_context.h"
  #include "third_party/blink/renderer/core/frame/navigator_concurrent_hardware.h"
@@ -494,19 +494,20 @@ diff -urN a/third_party/blink/renderer/core/execution_context/navigator_base.cc 
  #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
  #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
  
-@@ -87,6 +88,9 @@
+@@ -87,6 +88,10 @@
  unsigned int NavigatorBase::hardwareConcurrency() const {
    unsigned int hardware_concurrency =
        NavigatorConcurrentHardware::hardwareConcurrency();
 +  if (GetExecutionContext() && GetExecutionContext()->FingerprintToken()) {
-+    hardware_concurrency = fingerprint::CommonThreads(hardware_concurrency);
++    hardware_concurrency = fingerprint::OtherThreads(
++        GetExecutionContext()->FingerprintToken(), hardware_concurrency);
 +  }
  
    probe::ApplyHardwareConcurrencyOverride(
        probe::ToCoreProbeSink(GetExecutionContext()), hardware_concurrency);
 diff -urN a/third_party/blink/renderer/core/exported/web_shared_worker_impl.cc b/third_party/blink/renderer/core/exported/web_shared_worker_impl.cc
---- a/third_party/blink/renderer/core/exported/web_shared_worker_impl.cc	2026-12-15 15:13:33.928868267 +0100
-+++ b/third_party/blink/renderer/core/exported/web_shared_worker_impl.cc	2026-12-15 15:13:33.929079772 +0100
+--- a/third_party/blink/renderer/core/exported/web_shared_worker_impl.cc
++++ b/third_party/blink/renderer/core/exported/web_shared_worker_impl.cc
 @@ -318,6 +318,8 @@
    // Some params (e.g. address space) passed to GlobalScopeCreationParams are
    // dummy values. They will be updated after worker script fetch on the worker
@@ -526,8 +527,8 @@ diff -urN a/third_party/blink/renderer/core/exported/web_shared_worker_impl.cc b
    // They are reported to the worker global scope once it has been created.
    std::vector<std::pair<mojom::blink::ConsoleMessageLevel, std::string>>
 diff -urN a/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc b/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc
---- a/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc	2026-12-15 15:13:33.931563470 +0100
-+++ b/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc	2026-12-15 15:13:33.931790096 +0100
+--- a/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc
++++ b/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc
 @@ -17,6 +17,7 @@
  #include "third_party/blink/renderer/core/execution_context/execution_context.h"
  #include "third_party/blink/renderer/core/fileapi/blob.h"
@@ -554,8 +555,8 @@ diff -urN a/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creato
      if (skia_image_->isLazyGenerated()) {
        SkImageInfo info = SkImageInfo::MakeN32Premul(1, 1);
 diff -urN a/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc b/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
---- a/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc	2026-12-15 15:13:33.935636472 +0100
-+++ b/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc	2026-12-15 15:13:33.936181263 +0100
+--- a/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
++++ b/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
 @@ -1480,6 +1480,12 @@
      if (!data_buffer)
        return String("data:,");
@@ -570,8 +571,8 @@ diff -urN a/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc b
      base::TimeDelta elapsed_time = base::TimeTicks::Now() - start_time;
      float sqrt_pixels =
 diff -urN a/third_party/blink/renderer/core/html/canvas/text_metrics.cc b/third_party/blink/renderer/core/html/canvas/text_metrics.cc
---- a/third_party/blink/renderer/core/html/canvas/text_metrics.cc	2026-12-15 15:13:33.938357412 +0100
-+++ b/third_party/blink/renderer/core/html/canvas/text_metrics.cc	2026-12-15 15:13:33.938572250 +0100
+--- a/third_party/blink/renderer/core/html/canvas/text_metrics.cc
++++ b/third_party/blink/renderer/core/html/canvas/text_metrics.cc
 @@ -9,6 +9,7 @@
  #include "third_party/blink/renderer/bindings/core/v8/v8_text_cluster_options.h"
  #include "third_party/blink/renderer/core/geometry/dom_rect_read_only.h"
@@ -598,8 +599,8 @@ diff -urN a/third_party/blink/renderer/core/html/canvas/text_metrics.cc b/third_
    if (!shaped_text_->GetFont()) {
      return;
 diff -urN a/third_party/blink/renderer/core/html/canvas/text_metrics.h b/third_party/blink/renderer/core/html/canvas/text_metrics.h
---- a/third_party/blink/renderer/core/html/canvas/text_metrics.h	2026-12-15 15:13:33.940925211 +0100
-+++ b/third_party/blink/renderer/core/html/canvas/text_metrics.h	2026-12-15 15:13:33.941117007 +0100
+--- a/third_party/blink/renderer/core/html/canvas/text_metrics.h
++++ b/third_party/blink/renderer/core/html/canvas/text_metrics.h
 @@ -103,6 +103,9 @@
  
    void Trace(Visitor*) const override;
@@ -611,8 +612,8 @@ diff -urN a/third_party/blink/renderer/core/html/canvas/text_metrics.h b/third_p
    void InitFromShapedText();
    void PopulateVerticalMetrics(const SimpleFontData& font_data,
 diff -urN a/third_party/blink/renderer/core/loader/document_loader.cc b/third_party/blink/renderer/core/loader/document_loader.cc
---- a/third_party/blink/renderer/core/loader/document_loader.cc	2026-12-15 15:13:33.946391275 +0100
-+++ b/third_party/blink/renderer/core/loader/document_loader.cc	2026-12-15 15:13:33.946993735 +0100
+--- a/third_party/blink/renderer/core/loader/document_loader.cc
++++ b/third_party/blink/renderer/core/loader/document_loader.cc
 @@ -3204,7 +3204,14 @@
        ->GetRuntimeFeatureStateOverrideContext()
        ->ApplyOverrideValuesFromParams(modified_runtime_features_);
@@ -630,8 +631,8 @@ diff -urN a/third_party/blink/renderer/core/loader/document_loader.cc b/third_pa
    // Previous same-document navigation tasks are not relevant once a
    // cross-document navigation has happened.
 diff -urN a/third_party/blink/renderer/core/workers/dedicated_worker.cc b/third_party/blink/renderer/core/workers/dedicated_worker.cc
---- a/third_party/blink/renderer/core/workers/dedicated_worker.cc	2026-12-15 15:13:33.952230918 +0100
-+++ b/third_party/blink/renderer/core/workers/dedicated_worker.cc	2026-12-15 15:13:33.952668131 +0100
+--- a/third_party/blink/renderer/core/workers/dedicated_worker.cc
++++ b/third_party/blink/renderer/core/workers/dedicated_worker.cc
 @@ -656,6 +656,7 @@
        origin_ ? origin_->IsolatedCopy() : nullptr,
        std::move(coep_reporting_observer), std::move(dip_reporting_observer));
@@ -641,8 +642,8 @@ diff -urN a/third_party/blink/renderer/core/workers/dedicated_worker.cc b/third_
    if (RuntimeEnabledFeatures::PermissionsPolicyForDedicatedWorkersEnabled()) {
      const SecurityOrigin* worker_origin =
 diff -urN a/third_party/blink/renderer/core/workers/global_scope_creation_params.h b/third_party/blink/renderer/core/workers/global_scope_creation_params.h
---- a/third_party/blink/renderer/core/workers/global_scope_creation_params.h	2026-12-15 15:13:33.954796033 +0100
-+++ b/third_party/blink/renderer/core/workers/global_scope_creation_params.h	2026-12-15 15:13:33.955035864 +0100
+--- a/third_party/blink/renderer/core/workers/global_scope_creation_params.h
++++ b/third_party/blink/renderer/core/workers/global_scope_creation_params.h
 @@ -283,6 +283,10 @@
    // Shared and service worker scripts have no ResourceTiming entry.
    KURL dedicated_worker_script_initiator_url;
@@ -655,8 +656,8 @@ diff -urN a/third_party/blink/renderer/core/workers/global_scope_creation_params
    const net::StorageAccessApiStatus parent_storage_access_api_status;
  
 diff -urN a/third_party/blink/renderer/core/workers/threaded_worklet_messaging_proxy.cc b/third_party/blink/renderer/core/workers/threaded_worklet_messaging_proxy.cc
---- a/third_party/blink/renderer/core/workers/threaded_worklet_messaging_proxy.cc	2026-12-15 15:13:33.957172764 +0100
-+++ b/third_party/blink/renderer/core/workers/threaded_worklet_messaging_proxy.cc	2026-12-15 15:13:33.957386386 +0100
+--- a/third_party/blink/renderer/core/workers/threaded_worklet_messaging_proxy.cc
++++ b/third_party/blink/renderer/core/workers/threaded_worklet_messaging_proxy.cc
 @@ -89,6 +89,7 @@
            // LocalDOMWindow reuse, DocumentLoader's reference time can advance
            // ahead of it.
@@ -666,8 +667,8 @@ diff -urN a/third_party/blink/renderer/core/workers/threaded_worklet_messaging_p
    // Worklets share the pre-initialized backing thread so that we don't have to
    // specify the backing thread startup data.
 diff -urN a/third_party/blink/renderer/core/workers/worker_global_scope.cc b/third_party/blink/renderer/core/workers/worker_global_scope.cc
---- a/third_party/blink/renderer/core/workers/worker_global_scope.cc	2026-12-15 15:13:33.959544724 +0100
-+++ b/third_party/blink/renderer/core/workers/worker_global_scope.cc	2026-12-15 15:13:33.959835796 +0100
+--- a/third_party/blink/renderer/core/workers/worker_global_scope.cc
++++ b/third_party/blink/renderer/core/workers/worker_global_scope.cc
 @@ -935,6 +935,9 @@
        ukm_source_id_(creation_params->ukm_source_id),
        top_level_frame_security_origin_(
@@ -679,8 +680,8 @@ diff -urN a/third_party/blink/renderer/core/workers/worker_global_scope.cc b/thi
    CHECK(creation_params->is_default_world_of_isolate);
    TRACE_EVENT("blink.worker", "WorkerGlobalScope::WorkerGlobalScope");
 diff -urN a/third_party/blink/renderer/core/workers/worklet_global_scope.cc b/third_party/blink/renderer/core/workers/worklet_global_scope.cc
---- a/third_party/blink/renderer/core/workers/worklet_global_scope.cc	2026-12-15 15:13:33.962288609 +0100
-+++ b/third_party/blink/renderer/core/workers/worklet_global_scope.cc	2026-12-15 15:13:33.962549275 +0100
+--- a/third_party/blink/renderer/core/workers/worklet_global_scope.cc
++++ b/third_party/blink/renderer/core/workers/worklet_global_scope.cc
 @@ -113,6 +113,9 @@
        parent_is_isolated_context_(creation_params->parent_is_isolated_context),
        time_origin_(creation_params->time_origin),
@@ -692,8 +693,8 @@ diff -urN a/third_party/blink/renderer/core/workers/worklet_global_scope.cc b/th
           (thread_type_ == ThreadType::kOffMainThread && worker_thread_));
  
 diff -urN a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
---- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc	2026-12-15 15:13:33.964932124 +0100
-+++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc	2026-12-15 15:13:33.965358280 +0100
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
 @@ -103,6 +103,7 @@
  #include "third_party/blink/renderer/modules/webgpu/gpu_device.h"
  #include "third_party/blink/renderer/modules/webgpu/gpu_texture.h"
@@ -729,8 +730,8 @@ diff -urN a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_co
  
  ShapedText* BaseRenderingContext2D::shapeText(const String& text) {
 diff -urN a/third_party/blink/renderer/modules/exported/web_embedded_worker_impl.cc b/third_party/blink/renderer/modules/exported/web_embedded_worker_impl.cc
---- a/third_party/blink/renderer/modules/exported/web_embedded_worker_impl.cc	2026-12-15 15:13:33.969690202 +0100
-+++ b/third_party/blink/renderer/modules/exported/web_embedded_worker_impl.cc	2026-12-15 15:13:33.969993093 +0100
+--- a/third_party/blink/renderer/modules/exported/web_embedded_worker_impl.cc
++++ b/third_party/blink/renderer/modules/exported/web_embedded_worker_impl.cc
 @@ -210,6 +210,8 @@
    // We don't have to set ContentSecurityPolicy, ReferrerPolicy, or
    // DocumentPolicy. They're served by the worker script loader or the
@@ -750,8 +751,8 @@ diff -urN a/third_party/blink/renderer/modules/exported/web_embedded_worker_impl
        std::make_unique<ServiceWorkerGlobalScopeProxy>(
            *this, *worker_context_client_, initiator_thread_task_runner),
 diff -urN a/third_party/blink/renderer/modules/webaudio/analyser_node.cc b/third_party/blink/renderer/modules/webaudio/analyser_node.cc
---- a/third_party/blink/renderer/modules/webaudio/analyser_node.cc	2026-12-15 15:13:33.974655137 +0100
-+++ b/third_party/blink/renderer/modules/webaudio/analyser_node.cc	2026-12-15 15:13:33.974937519 +0100
+--- a/third_party/blink/renderer/modules/webaudio/analyser_node.cc
++++ b/third_party/blink/renderer/modules/webaudio/analyser_node.cc
 @@ -29,6 +29,7 @@
  #include "third_party/blink/renderer/modules/webaudio/analyser_handler.h"
  #include "third_party/blink/renderer/modules/webaudio/audio_graph_tracer.h"
@@ -789,8 +790,8 @@ diff -urN a/third_party/blink/renderer/modules/webaudio/analyser_node.cc b/third
  
  void AnalyserNode::getByteTimeDomainData(NotShared<DOMUint8Array> array) {
 diff -urN a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
---- a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc	2026-12-15 15:13:33.977234628 +0100
-+++ b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc	2026-12-15 15:13:33.977564674 +0100
+--- a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
++++ b/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
 @@ -48,6 +48,7 @@
  #include "third_party/blink/renderer/platform/bindings/exception_messages.h"
  #include "third_party/blink/renderer/platform/bindings/exception_state.h"
@@ -814,8 +815,8 @@ diff -urN a/third_party/blink/renderer/modules/webaudio/offline_audio_context.cc
    // can enqueue more chunks without starting a duplicate render.
    resolver->Resolve(rendered_buffer.Get());
 diff -urN a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
---- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc	2026-12-15 15:13:33.980540255 +0100
-+++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc	2026-12-15 15:13:33.981581589 +0100
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
 @@ -140,6 +140,7 @@
  #include "third_party/blink/renderer/modules/xr/xr_system.h"
  #include "third_party/blink/renderer/platform/bindings/exception_state.h"
@@ -832,7 +833,7 @@ diff -urN a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_bas
  #include "third_party/skia/include/gpu/ganesh/GrTypes.h"
  #include "ui/gfx/geometry/size.h"
  
-@@ -4343,8 +4345,12 @@
+@@ -4343,8 +4345,13 @@
        return ScriptValue::CreateNull(script_state->GetIsolate());
      case WebGLDebugRendererInfo::kUnmaskedRendererWebgl:
        if (ExtensionEnabled(kWebGLDebugRendererInfoName)) {
@@ -841,12 +842,13 @@ diff -urN a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_bas
          return WebGLAny(script_state,
 -                        String(ContextGL()->GetString(GL_RENDERER)));
 +                        context && context->FingerprintToken()
-+                            ? fingerprint::CommonGpu(renderer)
++                            ? fingerprint::OtherGpu(
++                                  context->FingerprintToken(), renderer)
 +                            : renderer);
        }
        SynthesizeGLError(
            GL_INVALID_ENUM, "getParameter",
-@@ -5503,6 +5509,26 @@
+@@ -5503,6 +5510,26 @@
      }
      ContextGL()->ReadPixels(x, y, width, height, format, type, data);
    }
@@ -874,8 +876,8 @@ diff -urN a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_bas
  
  void WebGLRenderingContextBase::RenderbufferStorageImpl(
 diff -urN a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc b/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
---- a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc	2026-12-15 15:13:33.983914345 +0100
-+++ b/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc	2026-12-15 15:13:33.984191803 +0100
+--- a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
++++ b/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc
 @@ -97,6 +97,11 @@
  
    vendor_ = String::FromUtf8(info.vendor);
@@ -889,8 +891,8 @@ diff -urN a/third_party/blink/renderer/modules/webgpu/gpu_adapter.cc b/third_par
      device_ = Format("0x{:04x}", info.deviceID);
    } else {
 diff -urN a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/renderer/platform/BUILD.gn
---- a/third_party/blink/renderer/platform/BUILD.gn	2026-12-15 15:13:33.986566093 +0100
-+++ b/third_party/blink/renderer/platform/BUILD.gn	2026-12-15 15:13:33.987239066 +0100
+--- a/third_party/blink/renderer/platform/BUILD.gn
++++ b/third_party/blink/renderer/platform/BUILD.gn
 @@ -1174,6 +1174,8 @@
      "graphics/graphics_types_3d.h",
      "graphics/image.cc",
@@ -901,9 +903,9 @@ diff -urN a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/ren
      "graphics/image_data_buffer.h",
      "graphics/image_decoder_wrapper.cc",
 diff -urN a/third_party/blink/renderer/platform/fingerprint.cc b/third_party/blink/renderer/platform/fingerprint.cc
---- a/third_party/blink/renderer/platform/fingerprint.cc	1970-01-01 01:00:00.000000000 +0100
-+++ b/third_party/blink/renderer/platform/fingerprint.cc	2026-12-15 15:13:34.000757550 +0100
-@@ -0,0 +1,197 @@
+--- a/third_party/blink/renderer/platform/fingerprint.cc
++++ b/third_party/blink/renderer/platform/fingerprint.cc
+@@ -0,0 +1,238 @@
 +// Copyright 2026 The browser's authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1040,29 +1042,70 @@ diff -urN a/third_party/blink/renderer/platform/fingerprint.cc b/third_party/bli
 +  return sample * (1 + part / 16384);
 +}
 +
-+String CommonGpu(const String& renderer) {
++String OtherGpu(uint64_t token, const String& renderer) {
 +#if BUILDFLAG(IS_LINUX)
++  static constexpr auto kNvidia = std::to_array<const char*>({
++      "GTX 1050 Ti",
++      "GTX 1060 6GB",
++      "GTX 1070",
++      "GTX 1080",
++      "GTX 1650",
++      "GTX 1660 SUPER",
++      "RTX 2060",
++      "RTX 2070 SUPER",
++      "RTX 3060",
++      "RTX 3060 Ti",
++      "RTX 3070",
++      "RTX 3080",
++      "RTX 4060",
++      "RTX 4070",
++  });
++  static constexpr auto kAmd = std::to_array<const char*>({
++      "AMD Radeon RX 580 Series (radeonsi, polaris10, ",
++      "AMD Radeon RX 5700 XT (radeonsi, navi10, ",
++      "AMD Radeon RX 6600 (radeonsi, navi23, ",
++      "AMD Radeon RX 6700 XT (radeonsi, navi22, ",
++      "AMD Radeon RX 6800 XT (radeonsi, navi21, ",
++      "AMD Radeon RX 7800 XT (radeonsi, navi32, ",
++  });
++  static constexpr auto kIntel = std::to_array<const char*>({
++      "HD Graphics 520 (SKL GT2)",
++      "HD Graphics 530 (SKL GT2)",
++      "HD Graphics 620 (KBL GT2)",
++      "UHD Graphics 620 (KBL GT2)",
++      "UHD Graphics 630 (CFL GT2)",
++      "Xe Graphics (TGL GT2)",
++  });
++  const uint64_t random = Mix(token, 1);
 +  // ANGLE names the interface it uses, which follows from the desktop.
 +  const bool embedded = renderer.contains("OpenGL ES");
 +  if (renderer.contains("NVIDIA")) {
-+    return StrCat({"ANGLE (NVIDIA Corporation, NVIDIA GeForce GTX 980/PCIe/SSE2, ",
++    return StrCat({"ANGLE (NVIDIA Corporation, NVIDIA GeForce ",
++                   kNvidia[random % kNvidia.size()], "/PCIe/SSE2, ",
 +                   embedded ? "OpenGL ES 3.2)" : "OpenGL 4.5.0)"});
 +  }
 +  if (renderer.contains("AMD") || renderer.contains("Radeon")) {
-+    return StrCat({"ANGLE (AMD, AMD Radeon RX 580 Series (radeonsi, polaris10, "
++    return StrCat({"ANGLE (AMD, ", kAmd[random % kAmd.size()],
 +                   "LLVM 15.0.7, DRM 3.57), ",
 +                   embedded ? "OpenGL ES 3.2)" : "OpenGL 4.6)"});
 +  }
 +  if (renderer.contains("Intel")) {
-+    return StrCat({"ANGLE (Intel, Mesa Intel(R) UHD Graphics 620 (KBL GT2), ",
++    return StrCat({"ANGLE (Intel, Mesa Intel(R) ",
++                   kIntel[random % kIntel.size()], ", ",
 +                   embedded ? "OpenGL ES 3.2)" : "OpenGL 4.6)"});
 +  }
 +#endif
 +  return renderer;
 +}
 +
-+unsigned CommonThreads(unsigned threads) {
-+  return threads >= 8 ? 8 : threads >= 4 ? 4 : 2;
++unsigned OtherThreads(uint64_t token, unsigned threads) {
++  constexpr unsigned kLeast = 6;
++  constexpr unsigned kMost = 16;
++  const unsigned most = std::min(threads, kMost) & ~1u;
++  if (most <= kLeast) {
++    return threads;
++  }
++  return kLeast + 2 * (Mix(token, 2) % ((most - kLeast) / 2 + 1));
 +}
 +
 +bool IsCommonFont(const String& family) {
@@ -1102,9 +1145,9 @@ diff -urN a/third_party/blink/renderer/platform/fingerprint.cc b/third_party/bli
 +
 +}  // namespace blink::fingerprint
 diff -urN a/third_party/blink/renderer/platform/fingerprint.h b/third_party/blink/renderer/platform/fingerprint.h
---- a/third_party/blink/renderer/platform/fingerprint.h	1970-01-01 01:00:00.000000000 +0100
-+++ b/third_party/blink/renderer/platform/fingerprint.h	2026-12-15 15:13:34.002781928 +0100
-@@ -0,0 +1,52 @@
+--- a/third_party/blink/renderer/platform/fingerprint.h
++++ b/third_party/blink/renderer/platform/fingerprint.h
+@@ -0,0 +1,54 @@
 +// Copyright 2026 The browser's authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1144,11 +1187,13 @@ diff -urN a/third_party/blink/renderer/platform/fingerprint.h b/third_party/blin
 +// Sound: more than 80 dB below the sample itself.
 +PLATFORM_EXPORT float NoiseSample(uint64_t token, float sample);
 +
-+// A widespread graphics card of the same maker, instead of the exact model and
-+// driver. Pages choose their workarounds and quality by it.
-+PLATFORM_EXPORT String CommonGpu(const String& renderer);
++// Another graphics card of the same maker, instead of the exact model and
++// driver. Pages choose their workarounds and quality by the maker. Not one card
++// for all: no single one is common enough to hide in, and a rare one marks us.
++PLATFORM_EXPORT String OtherGpu(uint64_t token, const String& renderer);
 +
-+PLATFORM_EXPORT unsigned CommonThreads(unsigned threads);
++// At most the true number, and not much below what pages make use of.
++PLATFORM_EXPORT unsigned OtherThreads(uint64_t token, unsigned threads);
 +
 +// Whether a page may use this font if it is installed. The rest of the
 +// installed ones say a lot about the user.
@@ -1158,8 +1203,8 @@ diff -urN a/third_party/blink/renderer/platform/fingerprint.h b/third_party/blin
 +
 +#endif  // THIRD_PARTY_BLINK_RENDERER_PLATFORM_FINGERPRINT_H_
 diff -urN a/third_party/blink/renderer/platform/fonts/font_fallback_list.cc b/third_party/blink/renderer/platform/fonts/font_fallback_list.cc
---- a/third_party/blink/renderer/platform/fonts/font_fallback_list.cc	2026-12-15 15:13:33.990976727 +0100
-+++ b/third_party/blink/renderer/platform/fonts/font_fallback_list.cc	2026-12-15 15:13:33.991270630 +0100
+--- a/third_party/blink/renderer/platform/fonts/font_fallback_list.cc
++++ b/third_party/blink/renderer/platform/fonts/font_fallback_list.cc
 @@ -202,7 +202,9 @@
      const FontData* result =
          font_selector_->GetFontData(font_description, *curr_family);
@@ -1172,8 +1217,8 @@ diff -urN a/third_party/blink/renderer/platform/fonts/font_fallback_list.cc b/th
                                              curr_family->FamilyName());
      }
 diff -urN a/third_party/blink/renderer/platform/fonts/font_selector.h b/third_party/blink/renderer/platform/fonts/font_selector.h
---- a/third_party/blink/renderer/platform/fonts/font_selector.h	2026-12-15 15:13:33.993480555 +0100
-+++ b/third_party/blink/renderer/platform/fonts/font_selector.h	2026-12-15 15:13:33.993893031 +0100
+--- a/third_party/blink/renderer/platform/fonts/font_selector.h
++++ b/third_party/blink/renderer/platform/fonts/font_selector.h
 @@ -74,6 +74,12 @@
  
    virtual FontFaceCache* GetFontFaceCache() = 0;
@@ -1188,8 +1233,8 @@ diff -urN a/third_party/blink/renderer/platform/fonts/font_selector.h b/third_pa
        const FontDescription&,
        const FontFamily& passed_family) = 0;
 diff -urN a/third_party/blink/renderer/platform/graphics/image_data_buffer.cc b/third_party/blink/renderer/platform/graphics/image_data_buffer.cc
---- a/third_party/blink/renderer/platform/graphics/image_data_buffer.cc	2026-12-15 15:13:33.996047632 +0100
-+++ b/third_party/blink/renderer/platform/graphics/image_data_buffer.cc	2026-12-15 15:13:33.996299193 +0100
+--- a/third_party/blink/renderer/platform/graphics/image_data_buffer.cc
++++ b/third_party/blink/renderer/platform/graphics/image_data_buffer.cc
 @@ -36,9 +36,11 @@
  #include "base/logging.h"
  #include "base/memory/ptr_util.h"
@@ -1222,8 +1267,8 @@ diff -urN a/third_party/blink/renderer/platform/graphics/image_data_buffer.cc b/
                                    const double& quality,
                                    Vector<unsigned char>* encoded_image) const {
 diff -urN a/third_party/blink/renderer/platform/graphics/image_data_buffer.h b/third_party/blink/renderer/platform/graphics/image_data_buffer.h
---- a/third_party/blink/renderer/platform/graphics/image_data_buffer.h	2026-12-15 15:13:33.998294953 +0100
-+++ b/third_party/blink/renderer/platform/graphics/image_data_buffer.h	2026-12-15 15:13:33.998371788 +0100
+--- a/third_party/blink/renderer/platform/graphics/image_data_buffer.h
++++ b/third_party/blink/renderer/platform/graphics/image_data_buffer.h
 @@ -62,6 +62,9 @@
  
    base::span<const uint8_t> PixelData() const;
