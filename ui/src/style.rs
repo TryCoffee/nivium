@@ -292,6 +292,24 @@ impl Look {
         } }
     }
 
+    /// On the start page's picture: what lies on it, letting it through.
+    pub fn over(self, alpha: f32, radius: f32) -> impl Fn(&Theme) -> container::Style {
+        move |_| container::Style {
+            background: Some(Color { a: alpha, ..self.surface }.into()),
+            text_color: Some(self.text),
+            border: Border { color: self.text.scale_alpha(0.08), width: 1.0, radius: radius.into() },
+            ..Default::default()
+        }
+    }
+
+    pub fn input_over(self) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+        move |theme, status| {
+            let style = self.input()(theme, status);
+            let background = Color { a: if matches!(status, text_input::Status::Focused { .. }) { 0.96 } else { 0.88 }, ..self.surface };
+            text_input::Style { background: background.into(), border: Border { radius: 16.0.into(), ..style.border }, ..style }
+        }
+    }
+
     pub fn bar(self, color: Color) -> impl Fn(&Theme) -> container::Style {
         move |_| container::Style { background: Some(color.into()), ..Default::default() }
     }

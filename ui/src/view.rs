@@ -4,12 +4,12 @@ use crate::content::{Hole, Page as PageProgram};
 use crate::downloads::State;
 use crate::engine::{Answer, Ask, DialogKind, EngineKind, Extension, MenuItem, Permission};
 use crate::icons::Icon;
-use crate::settings::{self, Drm, SearchEngine, ThemeChoice};
+use crate::settings::{self, Drm, SearchEngine, StartPicture, ThemeChoice};
 use crate::style::Look;
 use crate::{LoginMenu, Offer, SaveLogin, TabAction, TabMenu, passwords, places};
-use crate::{ADDRESS, Browser, DIALOG, FIND, Message, NEW_TAB_SEARCH, Page, PageDialog, PageMenu, Popup, SettingChange, Tab, address, blocker, certificate, lists};
+use crate::{ADDRESS, Browser, DIALOG, FIND, Message, NEW_TAB_SEARCH, Page, PageDialog, PageMenu, Popup, SettingChange, Tab, address, blocker, certificate, clock, lists, scene};
 use iced::widget::{
-    button, center, checkbox, column, container, image, mouse_area, pick_list, popover, row, rule, scrollable, shader, space,
+    button, center, checkbox, column, container, hover, image, mouse_area, pick_list, popover, row, rule, scrollable, shader, space,
     stack, svg, text, text_input, toggler,
 };
 use iced::{Alignment, Element, Fill, Length, Padding, Widget, mouse, window};
@@ -720,39 +720,117 @@ impl Browser {
     }
 
     fn new_tab_page(&self, look: Look) -> Element<'_, Message> {
-        let value = self.editing.as_deref().unwrap_or("");
-        let search = text_input(self.settings.search.placeholder(), value)
+        let s = &self.settings;
+        let private = self.tab().private;
+        let (width, height) = (self.size.width - if s.side_tabs { s.side_width } else { 0.0 }, self.size.height);
+        let search = text_input(s.search.placeholder(), self.editing.as_deref().unwrap_or(""))
             .id(NEW_TAB_SEARCH)
             .on_input(Message::AddressEdited)
             .on_submit(Message::AddressSubmitted)
             .size(17)
-            .padding(14)
-            .style(look.input());
-        let engine = self.settings.default_engine;
-        let private = self.tab().private;
-        let note = if private {
-            text("Private tab: nothing from this tab is kept after it closes.").size(13).color(look.private)
-        } else {
-            text(format!("Pages open with {} unless you choose another engine for a site.", engine.name()))
-                .size(13)
-                .color(look.muted)
-        };
-        let mut tiles = row![].spacing(10);
-        for b in places::bookmarks("").into_iter().take(if private { 0 } else { 6 }) {
-            let name = if b.title.is_empty() { address::display(&b.url) } else { b.title.clone() };
-            let tile = column![
-                container(text(name.chars().next().unwrap_or('•').to_uppercase().to_string()).size(18)).center(40).style(look.card()),
-                text(name).size(11).color(look.muted).wrapping(text::Wrapping::None).ellipsis(text::Ellipsis::End),
+            .padding(Padding::from([16, 20]))
+            .style(look.input_over());
+        let offers = (self.editing.is_some() && !self.offers.is_empty()).then(|| self.offers_list(look, 640.0));
+
+        if private {
+            let note = column![
+                icon(Icon::Mask, look.private, 44.0),
+                text("Private tab").size(22),
+                text("Nothing from this tab is kept after it closes.").size(13).color(look.muted),
             ]
-            .spacing(6)
-            .align_x(Alignment::Center)
-            .width(96);
-            tiles = tiles.push(button(tile).padding(8).style(look.plain()).on_press(Message::Navigate(b.url.clone())).boxed());
+            .spacing(8)
+            .align_x(Alignment::Center);
+            return center(column![note, search, offers.unwrap_or_else(|| space().boxed())].spacing(20).width(Fill.max(640)).align_x(Alignment::Center))
+                .padding(Padding { top: 0.0, right: 24.0, bottom: 100.0, left: 24.0 })
+                .boxed();
         }
-        let offers: Element<'_, Message> = if self.editing.is_some() && !self.offers.is_empty() { self.offers_list(look, 640.0) } else { tiles.boxed() };
-        center(column![search, note, offers].spacing(14).width(Fill.max(640)).align_x(Alignment::Center))
-            .padding(Padding { top: 0.0, right: 24.0, bottom: 120.0, left: 24.0 })
-            .boxed()
+
+        let picture = s.start_picture != StartPicture::None;
+        let below = offers.unwrap_or_else(|| if s.start_sites { self.top_sites(look, picture, width) } else { space().boxed() });
+        let middle = column![search, below].spacing(22).width(Fill.max(640)).align_x(Alignment::Center);
+
+        // Along the top: what was blocked, and the time.
+        let mut top = row![].width(Fill);
+        let blocked = places::blocked();
+        if s.start_count && blocked > 0 {
+            let words = if blocked == 1 { "tracker or ad blocked" } else { "trackers and ads blocked" };
+            top = top.push(column![text(thousands(blocked as usize)).size(34).color(if picture { look.text } else { look.accent }), text(words).size(13)].spacing(2).boxed());
+        }
+        top = top.push(space().width(Fill).boxed());
+        if s.start_clock {
+            top = top.push(column![text(clock::time()).size(56).line_height(1.0), text(clock::date()).size(14)].spacing(6).align_x(Alignment::End).boxed());
+        }
+        // The mountains are dark at their foot in either theme.
+        let foot = if s.start_picture == StartPicture::Mountains { Look::DARK } else { look };
+        let mut corner = row![space().width(Fill)].spacing(6);
+        if s.start_picture == StartPicture::Mountains {
+            corner = corner.push(button(text("Another picture").size(12)).padding(Padding::from([6, 12])).style(foot.plain()).on_press(Message::NextPicture).boxed());
+        }
+        corner = corner.push(icon_button(foot, Icon::Settings, 15.0).on_press(Message::OpenPage(Page::Settings)).boxed());
+
+        // Low windows have room for the search alone.
+        let around = if height > 560.0 { column![top, space().height(Fill), corner] } else { column![space().height(Fill), corner] };
+        let content = stack![
+            container(around).padding(Padding { top: 28.0, right: 36.0, bottom: 14.0, left: 36.0 }).width(Fill).height(Fill),
+            container(middle).padding(Padding { top: (height * 0.30).max(40.0), right: 24.0, bottom: 0.0, left: 24.0 }).center_x(Fill),
+        ];
+        if !picture {
+            return content.boxed();
+        }
+        let radius = if look.glass { 10.0 } else { 0.0 };
+        let behind: Element<'_, Message> = match &self.scene {
+            Some(ready) => image(ready.handle().clone()).width(Fill).height(Fill).content_fit(iced::ContentFit::Cover).border_radius(radius).boxed(),
+            None => {
+                let (number, dark) = self.mountains();
+                let [sky, middle, far, near] = scene::colors(number, dark);
+                let fill = iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI)).add_stop(0.0, sky).add_stop(0.33, middle).add_stop(0.6, far).add_stop(1.0, near);
+                container(space())
+                    .width(Fill)
+                    .height(Fill)
+                    .style(move |_| container::Style { background: Some(fill.into()), border: iced::Border::default().rounded(radius), ..Default::default() })
+                    .boxed()
+            }
+        };
+        stack![behind, content].boxed()
+    }
+
+    /// The most visited sites, as tiles.
+    fn top_sites(&self, look: Look, picture: bool, width: f32) -> Element<'_, Message> {
+        const TILE: f32 = 78.0;
+        let room = (((width - 80.0).min(8.0 * TILE)) / TILE).floor().max(1.0) as usize;
+        let sites = places::top(room);
+        if sites.is_empty() {
+            return space().boxed();
+        }
+        let mut tiles = row![];
+        for site in sites {
+            // A white mark on white, or a black one on black, would not be seen.
+            let mut plate = look;
+            let mark: Element<'_, Message> = match places::mark(&site.url) {
+                Some((mark, bright)) => {
+                    if bright > 0.85 && !look.dark {
+                        plate = Look::DARK;
+                    } else if bright < 0.15 && look.dark {
+                        plate = Look::LIGHT;
+                    }
+                    image(mark).width(28).height(28).boxed()
+                }
+                None => text(site.host.chars().next().unwrap_or('•').to_uppercase().to_string()).size(20).boxed(),
+            };
+            let name = address::site_name(&site.host).to_owned();
+            let tile = column![
+                container(mark).center(50).style(plate.over(if picture { 0.9 } else { 1.0 }, 14.0)),
+                text(name).size(11).wrapping(text::Wrapping::None).ellipsis(text::Ellipsis::End),
+            ]
+            .spacing(7)
+            .align_x(Alignment::Center)
+            .width(Fill);
+            let tile = button(tile).padding(Padding { top: 10.0, right: 2.0, bottom: 8.0, left: 2.0 }).width(TILE).style(look.plain()).on_press(Message::Navigate(site.url));
+            let remove = container(icon_button(look, Icon::Close, 9.0).on_press(Message::HideTop(site.host))).align_right(Fill).padding(2);
+            tiles = tiles.push(hover(tile, remove).boxed());
+        }
+        let panel = container(tiles).padding(6);
+        if picture { panel.style(look.over(0.55, 18.0)).boxed() } else { panel.boxed() }
     }
 
     fn engine_popup(&self, look: Look) -> Element<'_, Message> {
@@ -1137,6 +1215,21 @@ impl Browser {
         ]
         .spacing(14);
 
+        let start = column![
+            line("Picture", "The mountains are drawn by the browser itself; nothing is downloaded.",
+                pick_list(Some(s.start_picture), StartPicture::ALL, StartPicture::to_string)
+                    .on_select(|p| Message::Set(SettingChange::StartPicture(p)))
+                    .text_size(13)
+                    .boxed()),
+            line("Most visited sites", "From your history, which never leaves this computer.",
+                toggler(s.start_sites).on_toggle(|on| Message::Set(SettingChange::StartSites(on))).boxed()),
+            line("Clock", "",
+                toggler(s.start_clock).on_toggle(|on| Message::Set(SettingChange::StartClock(on))).boxed()),
+            line("Number of blocked trackers and ads", "Clearing the history sets it to zero.",
+                toggler(s.start_count).on_toggle(|on| Message::Set(SettingChange::StartCount(on))).boxed()),
+        ]
+        .spacing(14);
+
         let appearance = column![
             line("Theme", "",
                 pick_list(Some(s.theme), ThemeChoice::ALL, ThemeChoice::to_string)
@@ -1166,6 +1259,7 @@ impl Browser {
             section("Search", search),
             section("Privacy", privacy.boxed()),
             section("Appearance", appearance.boxed()),
+            section("Start page", start.boxed()),
         ]
         .spacing(24)
         .width(Fill.max(720));

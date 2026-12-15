@@ -46,6 +46,13 @@ pub struct Settings {
     pub side_tabs: bool,
     /// Its width; narrow ones show only the tabs' marks.
     pub side_width: f32,
+    /// The start page: its picture, the user's own one, and how often another one was asked for.
+    pub start_picture: StartPicture,
+    pub start_own: PathBuf,
+    pub start_next: u64,
+    pub start_sites: bool,
+    pub start_clock: bool,
+    pub start_count: bool,
     /// Extensions without a button of their own in the toolbar (they are in its menu).
     pub unpinned: Vec<String>,
 }
@@ -76,6 +83,12 @@ impl Default for Settings {
             site_zoom: BTreeMap::new(),
             side_tabs: false,
             side_width: 240.0,
+            start_picture: StartPicture::Mountains,
+            start_own: PathBuf::new(),
+            start_next: 0,
+            start_sites: true,
+            start_clock: true,
+            start_count: true,
             unpinned: vec![],
         }
     }
@@ -185,6 +198,27 @@ impl std::fmt::Display for SearchEngine {
 pub enum Drm {
     Ask,
     Never,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StartPicture {
+    Mountains,
+    Own,
+    None,
+}
+
+impl StartPicture {
+    pub const ALL: [StartPicture; 3] = [StartPicture::Mountains, StartPicture::Own, StartPicture::None];
+}
+
+impl std::fmt::Display for StartPicture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            StartPicture::Mountains => "Mountains, new every day",
+            StartPicture::Own => "My own picture...",
+            StartPicture::None => "None",
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

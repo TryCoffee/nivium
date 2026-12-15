@@ -40,6 +40,11 @@ per site. Chromium (CEF) and Servo show real pages; Ladybird is not connected ye
   with uBlock's). Our own CEF asks for a page's script when it commits (`cef_set_page_script_source`) and
   runs it before any of the page's, in frames, too. Arch's CEF cannot, nor can Servo yet. Test:
   `testing/kit/youtube.sh`.
+- `ui/src/scene.rs`: the start page's mountains, another view each day (and for the dark and the light
+  theme), drawn in about 0.2 s on threads of its own; `main.rs` keeps the picture on the GPU, so new tabs
+  open with it at once. `ui/src/clock.rs`: its clock. The sites on it are the most visited ones
+  (`places::top`, worked out every few seconds at most, not per frame); their icons are kept in
+  `icons/` in the data folder and go with the history. Nothing is downloaded for this page.
 - `ui/src/chromium/hide.rs`, `hide.js`: hides the boxes blocked ads leave. The script runs in each page
   (renderer process) before the page's own, reports new class names and ids, and gets back only the CSS
   that applies. It listens for the first change only, then looks at the whole page once it is idle: looking
@@ -156,7 +161,15 @@ cargo test --release
 ./build.sh                 # all of it, with the Servo helper
 ```
 
+To replace the browser in use by a finished, tested build, its engine included, once it is closed:
+`./install-when-closed.sh target-fp/release engines/servo/target-dev/release/browser-servo`.
+
 ### Our own CEF
+
+After a change in Chromium's source: `engines/cef/diff.sh` first (the build refuses a source that does not
+match the patch), `start.sh compile`, wait until `progress.log` says `compile exit 0`, `pack.sh`. Functions of
+ours that Chromium calls through a pointer need `NO_SANITIZE("cfi-icall")` at the call, else it stops with
+SIGILL.
 
 160.0.8195.19 with H.264/AAC, our protection from fingerprinting (below) and Chrome's own speed profiles
 (PGO), which Arch leaves out. Together with the newer version that is worth 29 % in Speedometer 3.1: 12.7
@@ -169,8 +182,7 @@ engines/cef/pack.sh            # dist-fp/..., the DIR for setup-cef.sh
 ```
 
 A full build takes 2 h 42 min on 16 threads and 130 GB of disk. `libcef.so` keeps its function names, for
-`gdb`. After changing Chromium's source, renew `fingerprint.patch` with
-`engines/cef/diff.sh`: `build.sh` refuses when they differ.
+`gdb`.
 
 ### Protection from fingerprinting
 

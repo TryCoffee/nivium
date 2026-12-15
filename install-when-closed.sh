@@ -1,14 +1,21 @@
 #!/bin/bash
 # Installs a finished, tested build as soon as the browser is closed, without building in its place.
-# usage: install-when-closed.sh BROWSER SERVO_HELPER   (copies are made at once; the engine stays)
+# usage: install-when-closed.sh DIR [SERVO_HELPER]
+# DIR is a cargo release folder: the browser, its engine (libcef.so and what belongs to it) and the Servo
+# helper. Copies are made at once, so DIR may change while this waits.
 set -eu
-cd "$(dirname "$(realpath "$0")")"
-open() { pgrep -f "^$PWD/target/release/browser" > /dev/null; }
-cp --reflink=auto "$1" target/release/browser.new
-cp --reflink=auto "$2" target/release/browser-servo.new
+here=$(dirname "$(realpath "$0")"); from=$(realpath "$1"); servo=$(realpath "${2:-$1/browser-servo}")
+cd "$here/target/release"; new=$here/target/new
+open() { pgrep -f "^$here/target/release/browser" > /dev/null; }
+mkdir -p "$new"
+engine=(libcef.so libvk_swiftshader.so libvulkan.so.1 vk_swiftshader_icd.json v8_context_snapshot.bin icudtl.dat chrome_100_percent.pak chrome_200_percent.pak resources.pak)
+for f in "${engine[@]}"; do cp -L --reflink=auto "$from/$f" "$new/$f"; done
+cp -rL --reflink=auto "$from/locales" "$new/"
+cp --reflink=auto "$from/browser" "$new/browser"; cp --reflink=auto "$servo" "$new/browser-servo"
 while open; do sleep 2; done
 sleep 1
 while open; do sleep 2; done
-mv target/release/browser-servo.new target/release/browser-servo
-mv target/release/browser.new target/release/browser
+mv "$new"/locales/* locales/
+for f in "${engine[@]}" browser-servo browser; do mv "$new/$f" "$f"; done
+rmdir "$new/locales" "$new"
 echo "installed $(date '+%F %T')"

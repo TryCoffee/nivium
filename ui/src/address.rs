@@ -53,6 +53,28 @@ pub fn is_secure(url: &str) -> bool {
     url.starts_with("https://") || is_here(url) || url.is_empty()
 }
 
+/// What a site is called for short: "github" for "gist.github.com", "bbc" for "www.bbc.co.uk".
+pub fn site_name(host: &str) -> &str {
+    let name = host.split(':').next().unwrap_or(host);
+    let parts: Vec<&str> = name.split('.').collect();
+    if parts.len() < 2 || parts.iter().all(|p| p.parse::<u8>().is_ok()) {
+        return name;
+    }
+    let second = parts[parts.len() - 2];
+    // "co.uk", "com.pl": the name is one further to the left.
+    if parts.len() > 2 && parts[parts.len() - 1].len() == 2 && matches!(second, "co" | "com" | "net" | "org" | "gov" | "edu" | "ac" | "gob" | "or" | "ne") { parts[parts.len() - 3] } else { second }
+}
+
+#[cfg(test)]
+mod name_tests {
+    #[test]
+    fn short_names() {
+        for (host, name) in [("gist.github.com", "github"), ("bbc.co.uk", "bbc"), ("gov.com.pl", "gov"), ("allegro.pl", "allegro"), ("localhost:80", "localhost"), ("192.168.1.2:80", "192.168.1.2"), ("x.co", "x")] {
+            assert_eq!(super::site_name(host), name);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

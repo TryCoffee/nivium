@@ -5,6 +5,7 @@ mod address;
 mod blocker;
 mod certificate;
 mod chromium;
+mod clock;
 mod content;
 mod direct;
 mod downloads;
@@ -13,6 +14,7 @@ mod icons;
 mod desktop_file;
 mod keys;
 mod lists;
+mod scene;
 mod scriptlets;
 mod session;
 mod passwords;
@@ -242,6 +244,9 @@ pub struct Browser {
     suggested: (String, Vec<String>),
     /// The history and bookmarks pages: their search.
     pub places_query: String,
+    /// The start page's picture, kept ready: new tabs open with it at once.
+    pub scene: Option<iced::widget::image::Allocation>,
+    scene_wanted: Option<scene::Scene>,
     /// A filter list or rule being typed.
     pub filter_typed: String,
     /// The window is fullscreen: for a page (a video), or by F11.
@@ -389,6 +394,15 @@ pub enum Message {
     /// Adds what was typed: the address of a list, or a rule.
     AddFilter,
     ForgetFilter(String),
+    /// A picture of the user's own for the start page was picked, or not.
+    OwnPicture(Option<std::path::PathBuf>),
+    NextPicture,
+    /// The start page's picture is ready to be shown.
+    Scene(scene::Scene, Option<iced::widget::image::Allocation>),
+    /// A site is taken off the start page.
+    HideTop(String),
+    /// A minute has passed while the start page is shown.
+    Minute,
     ForgetVisit(String),
     ForgetHistory,
     ForgetBookmark(String),
@@ -449,6 +463,10 @@ pub enum SettingChange {
     SideTabs(bool),
     SearchSuggestions(bool),
     RestoreTabs(bool),
+    StartPicture(settings::StartPicture),
+    StartSites(bool),
+    StartClock(bool),
+    StartCount(bool),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -513,6 +531,8 @@ impl Browser {
             offer: None,
             suggested: (String::new(), vec![]),
             places_query: String::new(),
+            scene: None,
+            scene_wanted: None,
             filter_typed: String::new(),
             password_shown: None,
             quit_asked: false,
@@ -982,7 +1002,47 @@ impl Browser {
                 c.beneath(covered);
             }
         }
-        task
+        match self.next_scene() {
+            Some(scene) => Task::batch([task, scene]),
+            None => task,
+        }
+    }
+
+    /// The number of the mountains to show, and whether in the dark.
+    pub fn mountains(&self) -> (u64, bool) {
+        (clock::day() + self.settings.start_next, self.look().dark)
+    }
+
+    /// Gets the start page's picture ready if another one is wanted than before.
+    fn next_scene(&mut self) -> Option<Task<Message>> {
+        let wanted = match self.settings.start_picture {
+            settings::StartPicture::Mountains => {
+                let (number, dark) = self.mountains();
+                Some(scene::Scene::Drawn(number, dark))
+            }
+            settings::StartPicture::Own => Some(scene::Scene::Own(self.settings.start_own.clone())),
+            settings::StartPicture::None => None,
+        };
+        if wanted == self.scene_wanted {
+            return None;
+        }
+        // A browser started with a page shows that first.
+        let tab = self.tab();
+        if wanted.is_some() && tab.page == Page::Web && (tab.painted.is_none() || tab.progress.is_some()) {
+            return None;
+        }
+        self.scene_wanted.clone_from(&wanted);
+        let Some(scene) = wanted else {
+            self.scene = None;
+            return None;
+        };
+        Some(Task::perform(scene.clone().picture(), |handle| handle).then(move |handle| {
+            let scene = scene.clone();
+            match handle {
+                Some(handle) => iced::widget::image::allocate(handle).map(move |a| Message::Scene(scene.clone(), a.ok())),
+                None => Task::done(Message::Scene(scene, None)),
+            }
+        }))
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {
@@ -1032,7 +1092,12 @@ impl Browser {
                         tab.shown = address::display(&url);
                         tab.url = url;
                     }
-                    EngineEvent::Icon(png) => tab.icon = Some(iced::widget::image::Handle::from_bytes(png)),
+                    EngineEvent::Icon(png) => {
+                        if !tab.private {
+                            places::marked(&tab.url, &png);
+                        }
+                        tab.icon = Some(iced::widget::image::Handle::from_bytes(png));
+                    }
                     EngineEvent::Fullscreen(on) => {
                         let is_active = self.tabs.get(self.active).is_some_and(|t| t.view == Some(view));
                         if is_active && on != self.fullscreen {
@@ -1060,7 +1125,12 @@ impl Browser {
                     EngineEvent::OpenPrivate(url) => return self.open_like(url, true, None),
                     EngineEvent::Source => return self.handle(Message::ViewSource),
                     EngineEvent::History { back, forward } => (tab.back, tab.forward) = (back, forward),
-                    EngineEvent::Blocked(n) => tab.blocked = n,
+                    EngineEvent::Blocked(n) => {
+                        if !tab.private {
+                            places::blocked_more(if n > tab.blocked { n - tab.blocked } else { n });
+                        }
+                        tab.blocked = n;
+                    }
                     EngineEvent::Find { matches, active } => {
                         if let Some(find) = &mut self.find {
                             (find.matches, find.active) = (matches, active);
@@ -1345,6 +1415,24 @@ impl Browser {
                 self.save();
             }
             Message::FilterEdited(text) => self.filter_typed = text,
+            Message::OwnPicture(Some(path)) => {
+                self.settings.start_own = path;
+                self.settings.start_picture = settings::StartPicture::Own;
+                self.save();
+            }
+            Message::OwnPicture(None) | Message::Minute => {}
+            Message::NextPicture => {
+                self.settings.start_next += 1;
+                self.save();
+                return operation::focus(NEW_TAB_SEARCH);
+            }
+            Message::Scene(scene, picture) => {
+                // Another one may be wanted by now.
+                if self.scene_wanted.as_ref() == Some(&scene) {
+                    self.scene = picture;
+                }
+            }
+            Message::HideTop(host) => places::hide_top(&host),
             Message::AddFilter => {
                 let typed = std::mem::take(&mut self.filter_typed).trim().to_owned();
                 let to = if typed.starts_with("https://") { &mut self.settings.own_lists } else { &mut self.settings.own_rules };
@@ -1705,6 +1793,16 @@ impl Browser {
                     SettingChange::SideTabs(on) => s.side_tabs = on,
                     SettingChange::SearchSuggestions(on) => s.search_suggestions = on,
                     SettingChange::RestoreTabs(on) => s.restore_tabs = on,
+                    SettingChange::StartPicture(settings::StartPicture::Own) => {
+                        let wanted = pick::Wanted { kind: pick::Kind::File, title: "Picture for the start page".into(), name: String::new(), accept: vec!["image/*".into()], label: "Pictures".into() };
+                        let (done, picked) = iced::futures::channel::oneshot::channel();
+                        pick::pick(wanted, move |paths| drop(done.send(paths)));
+                        return Task::perform(picked, |paths| Message::OwnPicture(paths.ok().and_then(|p| p.into_iter().next())));
+                    }
+                    SettingChange::StartPicture(p) => s.start_picture = p,
+                    SettingChange::StartSites(on) => s.start_sites = on,
+                    SettingChange::StartClock(on) => s.start_clock = on,
+                    SettingChange::StartCount(on) => s.start_count = on,
                 }
                 self.save();
             }
@@ -1836,7 +1934,9 @@ impl Browser {
     }
 
     fn subscription(&self) -> Subscription<Message> {
+        let clock = self.tabs.get(self.active).is_some_and(|t| t.page == Page::NewTab) && self.settings.start_clock;
         Subscription::batch([
+            if clock { Subscription::run(clock::minutes).map(|_| Message::Minute) } else { Subscription::none() },
             Subscription::run(engine_events),
             iced::event::listen_with(shortcuts),
             window::close_requests().map(|_| Message::Quit),
