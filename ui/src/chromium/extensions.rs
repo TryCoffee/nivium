@@ -7,6 +7,7 @@ use crate::engine::{Event, Extension, ViewId};
 use cef::*;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Where Chromium keeps what it knows about each of them.
@@ -47,16 +48,22 @@ fn tell(shared: &Arc<Shared>) {
     let Some(mut known) = request_context_get_global_context().and_then(|c| c.preference(Some(&SETTINGS.into()))) else { return };
     let json = CefString::from(&write_json(Some(&mut known), JsonWriterOptions::default())).to_string();
     let shared = shared.clone();
+    // Changes come in bursts, each read on a thread of its own: an older one may be ready later.
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let number = COUNT.fetch_add(1, Ordering::Relaxed) + 1;
     std::thread::spawn(move || {
         let Ok(Value::Object(known)) = serde_json::from_str(&json) else { return };
         let home = super::data_dir().join("Default/Extensions");
         let mut list: Vec<Extension> = known.iter().filter_map(|(id, about)| read(id, about, &home)).collect();
         list.sort_by_key(|e| e.name.to_lowercase());
-        // Changes come in bursts, each with a thread of its own: the last word must be the newest.
-        static LAST: Mutex<Vec<Extension>> = Mutex::new(vec![]);
+        static LAST: Mutex<(u64, Vec<Extension>)> = Mutex::new((0, vec![]));
         let mut last = LAST.lock().unwrap();
-        if *last != list {
-            last.clone_from(&list);
+        if number < last.0 {
+            return;
+        }
+        last.0 = number;
+        if last.1 != list {
+            last.1.clone_from(&list);
             shared.send(ViewId(0), Event::Extensions(list));
         }
     });

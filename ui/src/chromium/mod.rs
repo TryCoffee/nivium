@@ -302,7 +302,6 @@ pub fn start(clear: bool) -> Result<Started, String> {
         lock = profile::Lock::take(&root.with_file_name("lock")).ok().flatten();
     }
     let shared = Arc::new(Shared { events, views: Default::default(), downloads: Default::default(), next_download: Default::default(), asks: Default::default(), next_ask: Default::default() });
-    extensions::watch(shared.clone());
     let _ = CHROMIUM.set(Chromium { compositor, shared, lock: Mutex::new(lock) });
     run_glib();
     blocker::start(root.with_file_name("filters"), fetch);
@@ -1099,6 +1098,8 @@ impl Chromium {
 
     pub fn set_events(&self, events: mpsc::UnboundedSender<(ViewId, Event)>) {
         *self.shared.events.lock().unwrap() = Some(events);
+        // Not before: what is sent while nobody listens is lost.
+        extensions::watch(self.shared.clone());
     }
 
     /// The name of our compositor, for engines in helper processes.
