@@ -571,7 +571,15 @@ impl Browser {
                 fingerprinting_allowed: self.settings.fingerprinting_allowed.clone(),
             });
         }
-        let rules = remote::Rules { https_only: self.settings.https_only, dark: self.look().dark, block: self.settings.block_trackers, allowed: self.settings.trackers_allowed.clone() };
+        let rules = remote::Rules {
+            https_only: self.settings.https_only,
+            dark: self.look().dark,
+            block: self.settings.block_trackers,
+            allowed: self.settings.trackers_allowed.clone(),
+            block_cookies: self.settings.block_foreign_cookies,
+            resist_fingerprinting: self.settings.resist_fingerprinting,
+            fingerprinting_allowed: self.settings.fingerprinting_allowed.clone(),
+        };
         self.engines.configure(rules);
     }
 

@@ -41,7 +41,11 @@ pub struct Rules {
     pub https_only: bool,
     pub dark: bool,
     pub block: bool,
+    /// Trackers and foreign cookies on pages of these sites.
     pub allowed: Vec<String>,
+    pub block_cookies: bool,
+    pub resist_fingerprinting: bool,
+    pub fingerprinting_allowed: Vec<String>,
 }
 
 pub struct Remotes {
@@ -177,6 +181,8 @@ impl Helper {
         self.send(&ToHelper::Dark(rules.dark));
         self.send(&ToHelper::HttpsOnly(rules.https_only));
         self.send(&ToHelper::Trackers { on: rules.block, allowed: rules.allowed.clone() });
+        self.send(&ToHelper::ForeignCookies { block: rules.block_cookies, allowed: rules.allowed.clone() });
+        self.send(&ToHelper::Fingerprinting { resist: rules.resist_fingerprinting, allowed: rules.fingerprinting_allowed.clone() });
     }
 
     fn send(&self, message: &ToHelper) {

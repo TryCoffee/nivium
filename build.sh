@@ -9,5 +9,6 @@ if pgrep -f "^$PWD/target/release/browser" > /dev/null; then
     exit 1
 fi
 cargo build --release
+engines/servo/patch.sh
 cargo build --release --manifest-path engines/servo/Cargo.toml
 cp --reflink=auto engines/servo/target/release/browser-servo target/release/

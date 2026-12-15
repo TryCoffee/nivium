@@ -30,6 +30,10 @@ pub enum ToHelper {
     HttpsOnly(bool),
     /// Block trackers, except on these sites.
     Trackers { on: bool, allowed: Vec<String> },
+    /// Cookies and storage of other sites embedded in a page: blocked, except on these sites.
+    ForeignCookies { block: bool, allowed: Vec<String> },
+    /// Protection from fingerprinting, except on these sites.
+    Fingerprinting { resist: bool, allowed: Vec<String> },
     /// An entry of a [`FromHelper::Menu`] was picked, or none.
     Picked { view: u64, id: u64, item: Option<usize> },
     /// A [`FromHelper::Dialog`] was closed: with OK (and the text typed), or cancelled.

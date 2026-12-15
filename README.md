@@ -44,8 +44,17 @@ per site. Chromium (CEF) and Servo show real pages; Ladybird is not connected ye
   - Chromium leaves its files open for child processes: start programs with `downloads::program`.
   - Dropdowns, context menus and alert() are drawn by our UI. Servo 0.9 closes a dropdown when it gets the
     focus; `view.rs` repeats the press.
-  - Missing: find in page, downloads, camera and other permissions, hiding ad boxes, blocking after a
-    redirect, folder uploads.
+  - **`servo.patch`** (MPL-2.0, as Servo): our changes to four of its crates. `patch.sh` lays the released
+    crates out in `patched/` with them, `build.sh` calls it; after changing something there,
+    `patch.sh save`. The rules are in `servo-net-traits/privacy.rs`: cookies and storage (local, session,
+    IndexedDB) of other sites in a page are blocked, the cache is separate for each page's site, and the
+    protection from fingerprinting works as in Chromium (below). Servo asked us about the first address
+    of a redirected request, not where it goes now: fixed there, too. Frames and workers do not know
+    which page they are in; each webview's top-level site is kept in `privacy::TOPS` instead.
+  - `hide.js` runs in the page nine times within 30 s of loading (`view.rs`, `LOOKS`), not at every
+    change; boxes that come later stay. Never run a script from within a call of Servo's: it panics.
+  - Missing: find in page, downloads, camera and other permissions, folder uploads. And Servo names itself
+    in its user agent, which few browsers do: that alone stands out, whatever else is hidden.
 - `ui/src/profile.rs`: who may use Chromium's data folder, and "clear data on exit". Clearing deletes all of
   `$XDG_DATA_HOME/browser/chromium` but the spelling dictionaries, after CEF has shut down, and again
   before the next start in case the browser was killed. It deletes files, it does not overwrite the disk.
@@ -62,7 +71,7 @@ per site. Chromium (CEF) and Servo show real pages; Ladybird is not connected ye
   exceptions per site) and https only. Chromium's own https mode ends on a blank page under CEF, so it is
   switched off and every http request is turned into https in `on_before_resource_load`; where that
   fails, our UI asks (`Event::NoHttps`). A bad certificate stays an error. Servo: its own switch, no
-  question, only an error page; its cookies of other sites are not blocked.
+  question, only an error page.
 - Nothing goes to Google on its own: `OFF` and `QUIET` in `ui/src/chromium/mod.rs`, and
   `privacy::prepare` for the spelling dictionary of a new profile. After each update of CEF, check with a
   fresh `XDG_DATA_HOME` and `--log-net-log=FILE`, for some minutes, with a form on the page. The price:
@@ -163,8 +172,7 @@ then `ExecutionContext::FingerprintToken`; Chromium already had a slot for such 
 
 CEF's preferences `cef.fingerprint_protection` and `cef.fingerprint_exceptions` switch it
 (`chromium/privacy.rs`); the UI shows the switches only if the CEF has them. `testing/kit/fingerprint.sh`
-shows what a page sees with and without, after a restart and on another site. Not covered: Servo, SVG
-text sizes, byte-sized sound data, screen size, time zone, languages, browser version. Cover Your
+shows what a page sees with and without, after a restart and on another site. Not covered: SVG text sizes, byte-sized sound data, screen size, time zone, languages, browser version. Cover Your
 Tracks says "randomized" if four of five values differ between two of its sites: ours are picture, WebGL,
 sound and threads. About one time in six both sites get the same thread count and it says "unique". A script that works against this
 very protection can get past some of it; ones that only hash what they read cannot. Reading back a
@@ -176,7 +184,8 @@ picture where every pixel differs takes 10 ms per million pixels, not 4.
 
 - `regress.sh [quick]`: everything that worked must still work, about 10 minutes.
 - `upgrade.sh OLD NEW`: a profile made by one version works in a newer one.
-- `fingerprint.sh`: what sites can tell this computer by. `quit.sh`: how long quitting takes. `speedometer.sh ROUNDS NAME=BROWSER...`: scores, taking turns.
+- `fingerprint.sh`: what sites can tell this computer by (`ENGINE=Servo` for Servo). `foreign.sh ENGINE`:
+  cookies and storage of sites embedded in a page. `quit.sh`: how long quitting takes. `speedometer.sh ROUNDS NAME=BROWSER...`: scores, taking turns.
 
 Below it:
 

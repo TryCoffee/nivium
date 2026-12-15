@@ -15,6 +15,7 @@ mod confine;
 mod keys;
 mod view;
 
+use net_traits::privacy::{self, Privacy};
 use protocol::{FromHelper, ToHelper};
 use servo::{EventLoopWaker, Opts, PrefValue, Servo, ServoBuilder, Theme, WebResourceLoad};
 use std::cell::{Cell, RefCell};
@@ -83,7 +84,7 @@ fn main() {
 
     let opts = Opts { temporary_storage: data.is_none(), config_dir: data, ..Default::default() };
     let servo = ServoBuilder::default().opts(opts).event_loop_waker(Box::new(Waker(events.create_proxy()))).build();
-    let mut helper = Helper { shared: Rc::new(Shared { servo, clipboard: RefCell::default(), theme: Cell::new(Theme::Light), https_only: Cell::new(true) }), lists, lists_from: vec![], views: HashMap::new(), windows: HashMap::new() };
+    let mut helper = Helper { shared: Rc::new(Shared { servo, clipboard: RefCell::default(), theme: Cell::new(Theme::Light), https_only: Cell::new(true) }), lists, lists_from: vec![], views: HashMap::new(), windows: HashMap::new(), privacy: Privacy::default() };
     if let Err(e) = events.run_app(&mut helper) {
         eprintln!("servo: {e}");
     }
@@ -139,6 +140,7 @@ struct Helper {
     lists_from: Vec<std::time::SystemTime>,
     views: HashMap<u64, Rc<View>>,
     windows: HashMap<WindowId, u64>,
+    privacy: Privacy,
 }
 
 impl Helper {
@@ -182,6 +184,16 @@ impl Helper {
                 self.shared.servo.set_preference("network_enforce_tls_enabled", PrefValue::Bool(on));
             }
             ToHelper::Trackers { on, allowed } => blocker::configure(on, &allowed),
+            ToHelper::ForeignCookies { block, allowed } => {
+                self.privacy.block_foreign = block;
+                self.privacy.foreign_allowed = allowed;
+                privacy::configure(self.privacy.clone());
+            }
+            ToHelper::Fingerprinting { resist, allowed } => {
+                self.privacy.resist_fingerprinting = resist;
+                self.privacy.fingerprinting_allowed = allowed;
+                privacy::configure(self.privacy.clone());
+            }
             ToHelper::Picked { view, id, item } => self.with(view, |v| v.picked(id, item)),
             ToHelper::Answered { view, id, text } => self.with(view, |v| v.answered(id, text)),
             ToHelper::Files { view, id, paths } => self.with(view, |v| v.files(id, paths)),

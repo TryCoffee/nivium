@@ -3,4 +3,5 @@
 /target-dev
 /target-160
 /target-fp
-/engines/*/target
+/engines/*/target*
+/engines/servo/patched

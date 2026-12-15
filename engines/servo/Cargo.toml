@@ -12,6 +12,8 @@ publish = false
 servo = { version = "=0.9.0", default-features = false, features = [
     "aws-lc-rs", "bundled", "js_jit", "harfrust", "brotli-compression-stream", "subtlecrypto", "webgl", "media-gstreamer",
 ] }
+# For `privacy`, which is ours (servo.patch).
+net_traits = { package = "servo-net-traits", version = "=0.9.0" }
 euclid = "0.22"
 url = "2"
 winit = { version = "0.30", default-features = false, features = ["rwh_06", "wayland", "wayland-dlopen"] }
@@ -22,3 +24,10 @@ libc = "0.2"
 # The same matcher and rules as for Chromium (ui/src/blocker.rs).
 adblock = { version = "=0.13.7", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling", "css-validation"] }
 landlock = "0.4.8"
+
+# Servo as released, with servo.patch: patch.sh lays them out.
+[patch.crates-io]
+servo-net-traits = { path = "patched/servo-net-traits" }
+servo-net = { path = "patched/servo-net" }
+servo-fonts = { path = "patched/servo-fonts" }
+servo-script = { path = "patched/servo-script" }

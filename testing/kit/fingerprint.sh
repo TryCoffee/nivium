@@ -1,17 +1,18 @@
 #!/bin/bash
 # What a fingerprinting script sees: a site twice in one run, after a restart, another site, and without
-# the protection. usage: [WORK=dir] [B=browser] fingerprint.sh
+# the protection. usage: [WORK=dir] [B=browser] [ENGINE=Servo] fingerprint.sh
 . "$(dirname "$(realpath "$0")")/lib.sh"; serve; trap unserve EXIT
-config bare 'resist_fingerprinting = false\n'; config excepted 'fingerprinting_allowed = ["sub.news.localhost"]\n'
+E=${ENGINE:+servo}; d="default_engine = \"${ENGINE:-Chromium}\"\n"
+config bare "${d}resist_fingerprinting = false\n"; config excepted "${d}fingerprinting_allowed = [\"sub.news.localhost\"]\n"
 other=http://shop.localhost:8123
 one() { go f "$2" "$3" "$4"; python3 -c "
 import sys
 for l in open(sys.argv[1]):
     if l.startswith('fp '): print(l[l.index('fp ')+3:].rstrip())" "$WORK/log" > "$WORK/fp-$1.txt"; }
-rm -rf "$WORK/data-f"; go f plain "wait 4000" $U/ok.js
-one first plain "wait 12000; shot @/fp.raw" $U/fp.html
-one again plain "wait 12000; ctrl 38; wait 300; type $U/fp.html?2; key 28; wait 12000" $U/fp.html
-one other plain "wait 12000" $other/fp.html
+rm -rf "$WORK/data-f"; go f ${E:-plain} "wait 4000" $U/ok.js
+one first ${E:-plain} "wait 12000; shot @/fp.raw" $U/fp.html
+one again ${E:-plain} "wait 12000; ctrl 38; wait 300; type $U/fp.html?2; key 28; wait 12000" $U/fp.html
+one other ${E:-plain} "wait 12000" $other/fp.html
 one excepted excepted "wait 12000" $U/fp.html
 one bare bare "wait 12000" $U/fp.html
 one bare2 bare "wait 12000" $other/fp.html

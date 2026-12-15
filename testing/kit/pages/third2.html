@@ -1,1 +1,1 @@
-<script>const b=document.cookie;document.cookie='tp=1;max-age=999';navigator.sendBeacon('/log','third-party cookie before='+(b||'none')+' after='+(document.cookie||'none'))</script>
+<script>const b=document.cookie;document.cookie='tp=1;max-age=999';let s;try{s=localStorage.n||'none';localStorage.n=1}catch(e){s='blocked'}navigator.sendBeacon('/log','third-party cookie before='+(b||'none')+' after='+(document.cookie||'none'));navigator.sendBeacon('/log','third-party storage='+s)</script><script src="/ck-frame"></script>

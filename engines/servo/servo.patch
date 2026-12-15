@@ -1,0 +1,1092 @@
+--- a/servo-fonts/font_context.rs
++++ b/servo-fonts/font_context.rs
+@@ -161,6 +161,9 @@
+ 
+     have_removed_web_fonts: AtomicBool,
+ 
++    /// Of the installed fonts, pages may use only common ones: see `net_traits::privacy`.
++    common_fonts_only: AtomicBool,
++
+     /// Maps from a URL to all the `@font-face` rules that are currently waiting for the load to
+     /// finish.
+     currently_downloading_fonts: Mutex<HashMap<ServoUrl, Vec<WebFontDownloadState>>>,
+@@ -231,11 +234,28 @@
+     /// Creates an empty `FontContext` that uses the same services as this one. Workers use this
+     /// so that the fonts they load are kept separate from the fonts of the page that created them.
+     pub fn new_for_worker(&self) -> Self {
+-        Self::new_with_core_resource_thread(
++        let context = Self::new_with_core_resource_thread(
+             self.system_font_service_proxy.clone(),
+             self.paint_api.lock().clone(),
+             self.resource_threads.lock().clone(),
+-        )
++        );
++        context.set_common_fonts_only(self.common_fonts_only.load(Ordering::Relaxed));
++        context
++    }
++
++    pub fn set_common_fonts_only(&self, only: bool) {
++        self.common_fonts_only.store(only, Ordering::Relaxed);
++    }
++
++    fn may_use_installed(&self, family: &SingleFontFamily) -> bool {
++        match family {
++            SingleFontFamily::FamilyName(family)
++                if self.common_fonts_only.load(Ordering::Relaxed) =>
++            {
++                net_traits::privacy::is_common_font(&family.name)
++            },
++            _ => true,
++        }
+     }
+ 
+     fn new_with_core_resource_thread(
+@@ -253,6 +273,7 @@
+             webrender_font_keys: RwLock::default(),
+             webrender_font_instance_keys: RwLock::default(),
+             have_removed_web_fonts: AtomicBool::new(false),
++            common_fonts_only: AtomicBool::new(false),
+             font_data: RwLock::default(),
+             skrifa_font_cache: SkrifaFontCache {
+                 web_fonts: Default::default(),
+@@ -443,6 +464,9 @@
+     ) -> Vec<FontTemplateRef> {
+         self.matching_web_font_templates(descriptor_to_match, family_descriptor)
+             .unwrap_or_else(|| {
++                if !self.may_use_installed(&family_descriptor.family) {
++                    return Vec::new();
++                }
+                 self.system_font_service_proxy.find_matching_font_templates(
+                     Some(descriptor_to_match),
+                     &family_descriptor.family,
+@@ -1142,9 +1166,12 @@
+                     name: family_name.name.clone(),
+                     syntax: FontFamilyNameSyntax::Quoted,
+                 });
+-                let matching_font_templates = self
+-                    .system_font_service_proxy
+-                    .find_matching_font_templates(None, &family);
++                let matching_font_templates = if self.may_use_installed(&family) {
++                    self.system_font_service_proxy
++                        .find_matching_font_templates(None, &family)
++                } else {
++                    Vec::new()
++                };
+                 let value = matching_font_templates.first();
+                 (family_name.name.clone(), value.cloned())
+             });
+--- a/servo-net/http_cache.rs
++++ b/servo-net/http_cache.rs
+@@ -119,9 +119,12 @@
+ impl CacheKey {
+     /// Create a cache-key from a request.
+     pub fn new(request: &Request) -> CacheKey {
+-        CacheKey {
+-            url: request.current_url(),
++        let mut url = request.current_url();
++        // One cache for each page's site, or what is there already would tell where the user has been.
++        if let Some(site) = net_traits::privacy::cache_partition(request) {
++            url.as_mut_url().set_fragment(Some(&site));
+         }
++        CacheKey { url }
+     }
+ 
+     /// Create a cache-key from a resolved URL.
+--- a/servo-net/http_loader.rs
++++ b/servo-net/http_loader.rs
+@@ -1579,11 +1579,13 @@
+         // Substep 1
+         // TODO http://mxr.mozilla.org/servo/source/components/net/http_loader.rs#504
+         // XXXManishearth http_loader has block_cookies: support content blocking here too
+-        set_request_cookies(
+-            &current_url,
+-            &mut http_request.headers,
+-            &context.state.cookie_jar,
+-        );
++        if !net_traits::privacy::is_request_foreign(http_request) {
++            set_request_cookies(
++                &current_url,
++                &mut http_request.headers,
++                &context.state.cookie_jar,
++            );
++        }
+         // Substep 2
+         if !http_request.headers.contains_key(header::AUTHORIZATION) {
+             // Substep 3
+@@ -2506,7 +2508,7 @@
+ 
+     // TODO this step isn't possible yet
+     // Step 15
+-    if credentials_flag {
++    if credentials_flag && !net_traits::privacy::is_request_foreign(request) {
+         set_cookies_from_headers(&url, &response.headers, &context.state.cookie_jar);
+     }
+     context
+--- a/servo-net/request_interceptor.rs
++++ b/servo-net/request_interceptor.rs
+@@ -32,7 +32,8 @@
+         let is_for_main_frame = matches!(request.destination, Destination::Document);
+         let web_resource_request = WebResourceRequest {
+             method: request.method.clone(),
+-            url: request.url(),
++            // After a redirect, where it goes now.
++            url: request.current_url(),
+             headers: request.headers.clone(),
+             destination: request.destination,
+             referrer_url: request.referrer.to_url().cloned(),
+--- a/servo-net/websocket_loader.rs
++++ b/servo-net/websocket_loader.rs
+@@ -53,6 +53,7 @@
+     http_state: Arc<HttpState>,
+ ) -> Result<net_traits::request::Request, Error> {
+     let origin = request.url.origin();
++    let foreign = net_traits::privacy::is_request_foreign(&request.clone().build());
+ 
+     let mut headers = HeaderMap::new();
+     headers.insert(
+@@ -103,7 +104,9 @@
+ 
+     let mut cookie_jar = http_state.cookie_jar.write();
+     cookie_jar.remove_expired_cookies_for_url(&request.url);
+-    if let Some(cookie_list) = cookie_jar.cookies_for_url(&request.url, CookieSource::HTTP) {
++    if !foreign &&
++        let Some(cookie_list) = cookie_jar.cookies_for_url(&request.url, CookieSource::HTTP)
++    {
+         headers.insert("Cookie", HeaderValue::from_str(&cookie_list)?);
+     }
+ 
+@@ -125,6 +128,7 @@
+     response: &Response,
+     resource_url: &ServoUrl,
+     protocols: &[String],
++    foreign: bool,
+ ) -> Result<Option<String>, Error> {
+     trace!("processing websocket http response for {}", resource_url);
+     let mut protocol_in_use = None;
+@@ -145,7 +149,8 @@
+         if !ServoCookie::is_valid_name_or_value(cookie_bytes) {
+             continue;
+         }
+-        if let Ok(s) = std::str::from_utf8(cookie_bytes) &&
++        if !foreign &&
++            let Ok(s) = std::str::from_utf8(cookie_bytes) &&
+             let Some(cookie) =
+                 ServoCookie::from_cookie_string(s, resource_url, CookieSource::HTTP)
+         {
+@@ -368,7 +373,13 @@
+         result = connection => result?,
+     };
+ 
+-    let protocol_in_use = process_ws_response(&http_state, &response, &url, protocols)?;
++    let protocol_in_use = process_ws_response(
++        &http_state,
++        &response,
++        &url,
++        protocols,
++        net_traits::privacy::is_request_foreign(client),
++    )?;
+ 
+     if !initiated_close.load(Ordering::SeqCst) {
+         if resource_event_sender
+--- a/servo-net-traits/lib.rs
++++ b/servo-net-traits/lib.rs
+@@ -59,6 +59,7 @@
+ pub mod image_cache;
+ pub mod mime_classifier;
+ pub mod policy_container;
++pub mod privacy;
+ pub mod pub_domains;
+ pub mod quality;
+ pub mod request;
+--- a/servo-net-traits/privacy.rs
++++ b/servo-net-traits/privacy.rs
+@@ -0,0 +1,296 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! Privacy: which cookies and storage belong to other sites than the page's, and protection from
++//! fingerprinting. The browser says what it wants with [`configure`]; everything runs in one process,
++//! so a static reaches all threads.
++//!
++//! For the protection, each top-level site gets a random number ([`token`]), new in each run. What
++//! pages read is changed a little by it: the same input always gives the same output, so asking again
++//! and averaging does not reveal the true value. The rules are those of the Chromium engine
++//! (`engines/cef/fingerprint.patch`).
++
++use std::collections::HashMap;
++use std::collections::hash_map::RandomState;
++use std::hash::BuildHasher;
++use std::sync::{LazyLock, RwLock};
++
++use servo_base::id::WebViewId;
++use servo_url::{Host, ServoUrl};
++
++use crate::pub_domains::Site;
++use crate::request::Request;
++
++#[derive(Clone, Debug, Default, PartialEq)]
++pub struct Privacy {
++    /// Cookies and storage of other sites embedded in a page are blocked,
++    pub block_foreign: bool,
++    /// except on pages of these sites (hosts, with all below them).
++    pub foreign_allowed: Vec<String>,
++    pub resist_fingerprinting: bool,
++    /// Sites that get the true values.
++    pub fingerprinting_allowed: Vec<String>,
++}
++
++static WANTED: LazyLock<RwLock<Privacy>> = LazyLock::new(Default::default);
++
++/// The site of the page each webview shows.
++static TOPS: LazyLock<RwLock<HashMap<WebViewId, Site>>> = LazyLock::new(Default::default);
++
++pub fn configure(wanted: Privacy) {
++    *WANTED.write().unwrap() = wanted;
++}
++
++pub fn set_top(webview: WebViewId, site: Site) {
++    TOPS.write().unwrap().insert(webview, site);
++}
++
++pub fn forget(webview: WebViewId) {
++    TOPS.write().unwrap().remove(&webview);
++}
++
++pub fn top(webview: WebViewId) -> Option<Site> {
++    TOPS.read().unwrap().get(&webview).cloned()
++}
++
++fn host(site: &Site) -> Option<String> {
++    match site {
++        Site::Opaque(_) => None,
++        Site::Tuple { host, .. } => Some(match host {
++            Host::Domain(domain) => domain.trim_end_matches('.').to_ascii_lowercase(),
++            other => other.to_string(),
++        }),
++    }
++}
++
++/// Exceptions are hosts, a site is a registrable domain: one below the other is enough.
++fn is_among(site: &str, hosts: &[String]) -> bool {
++    let below = |name: &str, parent: &str| {
++        name == parent ||
++            name.strip_suffix(parent)
++                .is_some_and(|rest| rest.ends_with('.'))
++    };
++    hosts
++        .iter()
++        .any(|host| below(site, host) || below(host, site))
++}
++
++/// Whether `site`, embedded in a page of `top`, must do without its cookies and storage.
++pub fn is_foreign(top: &Site, site: &Site) -> bool {
++    let wanted = WANTED.read().unwrap();
++    if !wanted.block_foreign {
++        return false;
++    }
++    let (top, site) = (host(top), host(site));
++    top != site && top.is_none_or(|top| !is_among(&top, &wanted.foreign_allowed))
++}
++
++/// The same for what a request is sent to.
++pub fn is_request_foreign(request: &Request) -> bool {
++    use content_security_policy::Destination;
++    // The page itself.
++    if request.destination == Destination::Document {
++        return false;
++    }
++    // Frames and workers do not say which page they are in.
++    let own = request
++        .client
++        .as_ref()
++        .filter(|client| !client.is_nested_browsing_context)
++        .and_then(|client| client.network_partition_key.clone());
++    own.or_else(|| request.target_webview_id.and_then(top))
++        .is_some_and(|top| is_foreign(&top, &site_of(&request.current_url())))
++}
++
++/// The site whose page embeds what is requested, if it is another one: caches keep those apart.
++pub fn cache_partition(request: &Request) -> Option<String> {
++    (WANTED.read().unwrap().block_foreign && is_request_foreign(request))
++        .then(|| {
++            request
++                .target_webview_id
++                .and_then(top)
++                .and_then(|top| host(&top))
++        })
++        .flatten()
++}
++
++pub fn site_of(url: &ServoUrl) -> Site {
++    Site::from_origin(&url.origin())
++}
++
++/// The random number for pages under this site; `None`: they get the true values.
++pub fn token(top: &Site) -> Option<u64> {
++    static SECRET: LazyLock<RandomState> = LazyLock::new(RandomState::new);
++    let wanted = WANTED.read().unwrap();
++    let host = host(top).unwrap_or_default();
++    (wanted.resist_fingerprinting && !is_among(&host, &wanted.fingerprinting_allowed))
++        .then(|| SECRET.hash_one(host))
++}
++
++/// splitmix64's finalizer.
++fn mix(token: u64, value: u64) -> u64 {
++    let mut x = token ^ value.wrapping_mul(0x9e37_79b9_7f4a_7c15);
++    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
++    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
++    x ^ (x >> 31)
++}
++
++/// Reads this small are left alone: pages look up single pixels to find out what is under the pointer,
++/// and compare them exactly.
++pub const EXACT_PIXELS: usize = 64;
++
++/// Changes colors by one step, only where neighboring pixels differ: what tells computers apart is in
++/// the edges, and plain areas stay exact. Four bytes per pixel, the last one is alpha and stays.
++pub fn noise_pixels(token: u64, pixels: &mut [u8], width: usize, stride: usize) {
++    let at = |pixels: &[u8], i: usize| u32::from_le_bytes(pixels[i..i + 4].try_into().unwrap());
++    if width == 0 || stride < width * 4 {
++        return;
++    }
++    let rows = (pixels.len() + stride - width * 4) / stride;
++    // From the last pixel to the first: the neighbors compared with are still the true ones.
++    for y in (0..rows).rev() {
++        for x in (0..width).rev() {
++            let i = y * stride + x * 4;
++            let pixel = at(pixels, i);
++            let left = if x > 0 { at(pixels, i - 4) } else { pixel };
++            let top = if y > 0 { at(pixels, i - stride) } else { pixel };
++            if (pixel == left && pixel == top) || pixel >> 24 == 0 {
++                continue;
++            }
++            let mut random = mix(
++                token ^
++                    (left as u64).wrapping_mul(0xd6e8_feb8_6659_fd93) ^
++                    (top as u64)
++                        .wrapping_mul(0xa076_1d64_78bd_642f)
++                        .rotate_left(32),
++                pixel as u64,
++            );
++            for channel in &mut pixels[i..i + 3] {
++                let change = (random & 1) as i32 - ((random >> 1) & 1) as i32;
++                let value = *channel as i32;
++                let changed = value + change;
++                // Back inside at the ends.
++                *channel = if (0..=255).contains(&changed) {
++                    changed
++                } else {
++                    value - change
++                } as u8;
++                random >>= 2;
++            }
++        }
++    }
++}
++
++/// Sizes of boxes. Never smaller than the true one, or text given a measured width would wrap.
++/// Multiples of 1/8 px, as page authors write them, stay.
++pub fn noise_box(token: u64, size: f64) -> f64 {
++    if !size.is_finite() || size * 8. == (size * 8.).floor() {
++        return size;
++    }
++    size + (mix(token, size.to_bits()) % 3) as f64 / 64.
++}
++
++/// Measurements of text drawn on a canvas.
++pub fn noise_text(token: u64, size: f64) -> f64 {
++    if !size.is_finite() || size == 0. {
++        return size;
++    }
++    size + (mix(token, size.to_bits()) >> 40) as f64 / (1u64 << 24) as f64 / 256.
++}
++
++/// Sound: more than 80 dB below the sample itself.
++pub fn noise_sample(token: u64, sample: f32) -> f32 {
++    if !sample.is_finite() {
++        return sample;
++    }
++    // Between -1 and 1.
++    let part = (mix(token, sample.to_bits() as u64) >> 32) as u32 as i32 as f32 / 2_147_483_648.;
++    sample * (1. + part / 16384.)
++}
++
++/// Another graphics card of the same maker, instead of the exact model and driver. Not one card for
++/// all: a rare one would mark us.
++pub fn other_gpu(token: u64, renderer: String) -> String {
++    const NVIDIA: [&str; 14] = [
++        "GTX 1050 Ti",
++        "GTX 1060 6GB",
++        "GTX 1070",
++        "GTX 1080",
++        "GTX 1650",
++        "GTX 1660 SUPER",
++        "RTX 2060",
++        "RTX 2070 SUPER",
++        "RTX 3060",
++        "RTX 3060 Ti",
++        "RTX 3070",
++        "RTX 3080",
++        "RTX 4060",
++        "RTX 4070",
++    ];
++    const AMD: [&str; 6] = [
++        "AMD Radeon RX 580 Series (radeonsi, polaris10, ",
++        "AMD Radeon RX 5700 XT (radeonsi, navi10, ",
++        "AMD Radeon RX 6600 (radeonsi, navi23, ",
++        "AMD Radeon RX 6700 XT (radeonsi, navi22, ",
++        "AMD Radeon RX 6800 XT (radeonsi, navi21, ",
++        "AMD Radeon RX 7800 XT (radeonsi, navi32, ",
++    ];
++    const INTEL: [&str; 6] = [
++        "HD Graphics 520 (SKL GT2)",
++        "HD Graphics 530 (SKL GT2)",
++        "HD Graphics 620 (KBL GT2)",
++        "UHD Graphics 620 (KBL GT2)",
++        "UHD Graphics 630 (CFL GT2)",
++        "Xe Graphics (TGL GT2)",
++    ];
++    let random = mix(token, 1) as usize;
++    if renderer.contains("NVIDIA") {
++        format!("NVIDIA GeForce {}/PCIe/SSE2", NVIDIA[random % NVIDIA.len()])
++    } else if renderer.contains("AMD") || renderer.contains("Radeon") {
++        format!("{}LLVM 15.0.7, DRM 3.57)", AMD[random % AMD.len()])
++    } else if renderer.contains("Intel") {
++        format!("Mesa Intel(R) {}", INTEL[random % INTEL.len()])
++    } else {
++        renderer
++    }
++}
++
++/// At most the true number, and not much below what pages make use of.
++pub fn other_threads(token: u64, threads: u64) -> u64 {
++    const LEAST: u64 = 6;
++    let most = threads.min(16) & !1;
++    if most <= LEAST {
++        return threads;
++    }
++    LEAST + 2 * (mix(token, 2) % ((most - LEAST) / 2 + 1))
++}
++
++/// Whether a page may use this font if it is installed: what the large Linux distributions install,
++/// and the names fontconfig maps to those. The rest of the installed ones say a lot about the user.
++pub fn is_common_font(family: &str) -> bool {
++    const COMMON: [&str; 21] = [
++        "Arial",
++        "Courier",
++        "Courier New",
++        "Cousine",
++        "DejaVu Sans",
++        "DejaVu Sans Mono",
++        "DejaVu Serif",
++        "Helvetica",
++        "Liberation Mono",
++        "Liberation Sans",
++        "Liberation Serif",
++        "Noto Color Emoji",
++        "Noto Sans",
++        "Noto Sans CJK JP",
++        "Noto Sans CJK KR",
++        "Noto Sans CJK SC",
++        "Noto Sans CJK TC",
++        "Noto Sans Mono",
++        "Noto Serif",
++        "Times",
++        "Times New Roman",
++    ];
++    !cfg!(target_os = "linux") || COMMON.iter().any(|c| c.eq_ignore_ascii_case(family))
++}
+--- a/servo-script/dom/audio/analysernode.rs
++++ b/servo-script/dom/audio/analysernode.rs
+@@ -16,6 +16,7 @@
+ use servo_media::audio::block::Block;
+ use servo_media::audio::graph::NodeId;
+ 
++use crate::dom::bindings::reflector::DomGlobal;
+ use crate::dom::audio::audionode::{AudioNode, AudioNodeOptionsHelper};
+ use crate::dom::audio::baseaudiocontext::BaseAudioContext;
+ use crate::dom::audionode::UnwrappedAudioNodeOptions;
+@@ -148,10 +149,15 @@
+     fn GetFloatFrequencyData(&self, no_gc: &NoGC, mut array: CustomAutoRooterGuard<Float32Array>) {
+         // Invariant to maintain: No JS code that may touch the array should
+         // run whilst we're writing to it
+-        let dest = array.as_mut_slice_safe(no_gc);
++        let dest = array.as_mut_slice_safe(no_gc).unwrap_or(&mut []);
+         self.engine
+             .borrow_mut()
+-            .fill_frequency_data(dest.unwrap_or(&mut []));
++            .fill_frequency_data(dest);
++        if let Some(token) = self.global().fingerprint_token() {
++            for value in dest {
++                *value = net_traits::privacy::noise_sample(token, *value);
++            }
++        }
+     }
+ 
+     /// <https://webaudio.github.io/web-audio-api/#dom-analysernode-getbytefrequencydata>
+@@ -168,10 +174,15 @@
+     fn GetFloatTimeDomainData(&self, no_gc: &NoGC, mut array: CustomAutoRooterGuard<Float32Array>) {
+         // Invariant to maintain: No JS code that may touch the array should
+         // run whilst we're writing to it
+-        let dest = array.as_mut_slice_safe(no_gc);
++        let dest = array.as_mut_slice_safe(no_gc).unwrap_or(&mut []);
+         self.engine
+             .borrow()
+-            .fill_time_domain_data(dest.unwrap_or(&mut []));
++            .fill_time_domain_data(dest);
++        if let Some(token) = self.global().fingerprint_token() {
++            for value in dest {
++                *value = net_traits::privacy::noise_sample(token, *value);
++            }
++        }
+     }
+ 
+     /// <https://webaudio.github.io/web-audio-api/#dom-analysernode-getbytetimedomaindata>
+--- a/servo-script/dom/audio/offlineaudiocontext.rs
++++ b/servo-script/dom/audio/offlineaudiocontext.rs
+@@ -185,6 +185,11 @@
+                     processed_audio.resize_with(this.channel_count as usize, || {
+                         vec![0.; this.length as usize]
+                     });
++                    if let Some(token) = this.global().fingerprint_token() {
++                        for sample in processed_audio.iter_mut().flatten() {
++                            *sample = net_traits::privacy::noise_sample(token, *sample);
++                        }
++                    }
+                     let buffer = AudioBuffer::new_with_channel_data(
+                         cx,
+                         this.global().as_window(),
+--- a/servo-script/dom/canvas/2d/canvas_state.rs
++++ b/servo-script/dom/canvas/2d/canvas_state.rs
+@@ -20,6 +20,7 @@
+ };
+ use icu_locale_core::LanguageIdentifier;
+ use js::context::{JSContext, NoGC};
++use net_traits::privacy;
+ use net_traits::image_cache::{ImageCache, ImageResponse};
+ use net_traits::request::CorsSettings;
+ use pixels::{Snapshot, SnapshotAlphaMode, SnapshotPixelFormat};
+@@ -1709,21 +1710,23 @@
+             CanvasTextBaseline::Bottom => -descent,
+         };
+ 
++        let token = global.fingerprint_token();
++        let noised = |size: f64| token.map_or(size, |token| privacy::noise_text(token, size));
+         TextMetrics::new(
+             global,
+             cx,
+-            total_advance as f64,
+-            anchor_x - bounding_box.min_x(),
+-            bounding_box.max_x() - anchor_x,
+-            bounding_box.max_y() - anchor_y,
+-            anchor_y - bounding_box.min_y(),
+-            ascent - anchor_y,
+-            descent + anchor_y,
+-            ascent - anchor_y,
+-            descent + anchor_y,
+-            hanging_baseline - anchor_y,
+-            alphabetic_baseline - anchor_y,
+-            ideographic_baseline - anchor_y,
++            noised(total_advance as f64),
++            noised(anchor_x - bounding_box.min_x()),
++            noised(bounding_box.max_x() - anchor_x),
++            noised(bounding_box.max_y() - anchor_y),
++            noised(anchor_y - bounding_box.min_y()),
++            noised(ascent - anchor_y),
++            noised(descent + anchor_y),
++            noised(ascent - anchor_y),
++            noised(descent + anchor_y),
++            noised(hanging_baseline - anchor_y),
++            noised(alphabetic_baseline - anchor_y),
++            noised(ideographic_baseline - anchor_y),
+         )
+     }
+ 
+@@ -1985,6 +1988,13 @@
+                 },
+                 SnapshotPixelFormat::RGBA,
+             );
++            let (width, height) = (snapshot.size().width, snapshot.size().height);
++            if (width * height) as usize > privacy::EXACT_PIXELS &&
++                let Some(token) = global.fingerprint_token()
++            {
++                let width = width as usize;
++                privacy::noise_pixels(token, snapshot.as_raw_bytes_mut(), width, width * 4);
++            }
+             Some(snapshot.into())
+         } else {
+             None
+--- a/servo-script/dom/canvas/offscreencanvas.rs
++++ b/servo-script/dom/canvas/offscreencanvas.rs
+@@ -159,6 +159,27 @@
+         }
+     }
+ 
++    /// As [`Self::get_image_data`], for the page to read: see `net_traits::privacy`.
++    fn image_data_for_page(&self) -> Option<Snapshot> {
++        let mut snapshot = self.get_image_data()?;
++        if let Some(token) = self.global().fingerprint_token() {
++            snapshot.transform(
++                pixels::SnapshotAlphaMode::Transparent {
++                    premultiplied: false,
++                },
++                pixels::SnapshotPixelFormat::RGBA,
++            );
++            let width = snapshot.size().width as usize;
++            net_traits::privacy::noise_pixels(
++                token,
++                snapshot.as_raw_bytes_mut(),
++                width,
++                width * 4,
++            );
++        }
++        Some(snapshot)
++    }
++
+     /// <https://html.spec.whatwg.org/multipage/#offscreen-2d-context-creation-algorithm>
+     pub(crate) fn get_or_init_2d_context(
+         &self,
+@@ -568,7 +589,7 @@
+         }
+ 
+         // Step 4. Let bitmap be a copy of this's bitmap.
+-        let Some(mut snapshot) = self.get_image_data() else {
++        let Some(mut snapshot) = self.image_data_for_page() else {
+             promise.reject_error(cx, Error::InvalidState(None));
+             return promise;
+         };
+--- a/servo-script/dom/cookiestore/cookiestore.rs
++++ b/servo-script/dom/cookiestore/cookiestore.rs
+@@ -267,7 +267,7 @@
+         let p = Promise::new(cx, &global);
+ 
+         // 3. If origin is an opaque origin, then return a promise rejected with a "SecurityError" DOMException.
+-        if !origin.is_tuple() {
++        if !origin.is_tuple() || global.is_storage_foreign() {
+             p.reject_error(cx, Error::Security(None));
+             return p;
+         }
+@@ -310,7 +310,7 @@
+         let p = Promise::new(cx, &global);
+ 
+         // 3. If origin is an opaque origin, then return a promise rejected with a "SecurityError" DOMException.
+-        if !origin.is_tuple() {
++        if !origin.is_tuple() || global.is_storage_foreign() {
+             p.reject_error(cx, Error::Security(None));
+             return p;
+         }
+@@ -391,7 +391,7 @@
+         let p = Promise::new(cx, &global);
+ 
+         // 3. If origin is an opaque origin, then return a promise rejected with a "SecurityError" DOMException.
+-        if !origin.is_tuple() {
++        if !origin.is_tuple() || global.is_storage_foreign() {
+             p.reject_error(cx, Error::Security(None));
+             return p;
+         }
+@@ -434,7 +434,7 @@
+         let p = Promise::new(cx, &global);
+ 
+         // 3. If origin is an opaque origin, then return a promise rejected with a "SecurityError" DOMException.
+-        if !origin.is_tuple() {
++        if !origin.is_tuple() || global.is_storage_foreign() {
+             p.reject_error(cx, Error::Security(None));
+             return p;
+         }
+@@ -509,7 +509,7 @@
+         let p = Promise::new(cx, &global);
+ 
+         // 3. If origin is an opaque origin, then return a promise rejected with a "SecurityError" DOMException.
+-        if !origin.is_tuple() {
++        if !origin.is_tuple() || global.is_storage_foreign() {
+             p.reject_error(cx, Error::Security(None));
+             return p;
+         }
+@@ -568,7 +568,7 @@
+         let p = Promise::new(cx, &global);
+ 
+         // 3. If origin is an opaque origin, then return a promise rejected with a "SecurityError" DOMException.
+-        if !origin.is_tuple() {
++        if !origin.is_tuple() || global.is_storage_foreign() {
+             p.reject_error(cx, Error::Security(None));
+             return p;
+         }
+@@ -619,7 +619,7 @@
+         let p = Promise::new(cx, &global);
+ 
+         // 3. If origin is an opaque origin, then return a promise rejected with a "SecurityError" DOMException.
+-        if !origin.is_tuple() {
++        if !origin.is_tuple() || global.is_storage_foreign() {
+             p.reject_error(cx, Error::Security(None));
+             return p;
+         }
+@@ -673,7 +673,7 @@
+         let p = Promise::new(cx, &global);
+ 
+         // 3. If origin is an opaque origin, then return a promise rejected with a "SecurityError" DOMException.
+-        if !origin.is_tuple() {
++        if !origin.is_tuple() || global.is_storage_foreign() {
+             p.reject_error(cx, Error::Security(None));
+             return p;
+         }
+--- a/servo-script/dom/document/document.rs
++++ b/servo-script/dom/document/document.rs
+@@ -1187,6 +1187,7 @@
+             return;
+         }
+ 
++        self.window().update_top_level_site();
+         self.title_changed();
+         self.notify_embedder_favicon();
+         self.dirty_all_nodes(cx.no_gc());
+@@ -6957,6 +6958,10 @@
+             return Err(Error::Security(Some("Document's origin is opaque".into())));
+         }
+ 
++        if self.window.as_global_scope().is_storage_foreign() {
++            return Ok(DOMString::new());
++        }
++
+         let url = self.url();
+         let (tx, rx) =
+             profile_generic_channel::channel(self.global().time_profiler_chan().clone()).unwrap();
+@@ -6979,7 +6984,7 @@
+             return Err(Error::Security(Some("Document's origin is opaque".into())));
+         }
+ 
+-        if !cookie.is_valid_for_cookie() {
++        if !cookie.is_valid_for_cookie() || self.window.as_global_scope().is_storage_foreign() {
+             return Ok(());
+         }
+ 
+--- a/servo-script/dom/element/element.rs
++++ b/servo-script/dom/element/element.rs
+@@ -3657,6 +3657,9 @@
+     /// <https://drafts.csswg.org/cssom-view/#dom-element-getclientrects>
+     fn GetClientRects(&self, cx: &mut JSContext) -> DomRoot<DOMRectList> {
+         let win = self.owner_window();
++        let token = win.as_global_scope().fingerprint_token();
++        let noised =
++            |size: f64| token.map_or(size, |token| net_traits::privacy::noise_box(token, size));
+         let raw_rects = self.upcast::<Node>().border_boxes(cx);
+         let rects: Vec<DomRoot<DOMRect>> = raw_rects
+             .into_iter()
+@@ -3666,8 +3669,8 @@
+                     win.upcast(),
+                     rect.origin.x.to_f64_px(),
+                     rect.origin.y.to_f64_px(),
+-                    rect.size.width.to_f64_px(),
+-                    rect.size.height.to_f64_px(),
++                    noised(rect.size.width.to_f64_px()),
++                    noised(rect.size.height.to_f64_px()),
+                 )
+             })
+             .collect();
+@@ -3677,6 +3680,9 @@
+     /// <https://drafts.csswg.org/cssom-view/#dom-element-getboundingclientrect>
+     fn GetBoundingClientRect(&self, cx: &mut JSContext) -> DomRoot<DOMRect> {
+         let win = self.owner_window();
++        let token = win.as_global_scope().fingerprint_token();
++        let noised =
++            |size: f64| token.map_or(size, |token| net_traits::privacy::noise_box(token, size));
+         let rect = self.upcast::<Node>().border_box(cx).unwrap_or_default();
+         debug_assert!(rect.size.width.to_f64_px() >= 0.0 && rect.size.height.to_f64_px() >= 0.0);
+         DOMRect::new(
+@@ -3684,8 +3690,8 @@
+             win.upcast(),
+             rect.origin.x.to_f64_px(),
+             rect.origin.y.to_f64_px(),
+-            rect.size.width.to_f64_px(),
+-            rect.size.height.to_f64_px(),
++            noised(rect.size.width.to_f64_px()),
++            noised(rect.size.height.to_f64_px()),
+         )
+     }
+ 
+--- a/servo-script/dom/globalscope/globalscope.rs
++++ b/servo-script/dom/globalscope/globalscope.rs
+@@ -40,6 +40,8 @@
+ };
+ use net_traits::image_cache::ImageCache;
+ use net_traits::policy_container::PolicyContainer;
++use net_traits::privacy;
++use net_traits::pub_domains::Site;
+ use net_traits::request::{
+     InsecureRequestsPolicy, Origin as RequestOrigin, Referrer, RequestBuilder, RequestClient,
+     UpgradeInsecureNavigations,
+@@ -372,6 +374,27 @@
+         self.origin().immutable().clone()
+     }
+ 
++    /// The site of the page this is in.
++    pub(crate) fn top_level_site(&self) -> Option<Site> {
++        if let Some(window) = self.downcast::<Window>() &&
++            window.is_top_level()
++        {
++            return Some(Site::from_origin(self.origin().immutable()));
++        }
++        self.webview_id().and_then(privacy::top)
++    }
++
++    /// For protection from fingerprinting: see `net_traits::privacy`.
++    pub(crate) fn fingerprint_token(&self) -> Option<u64> {
++        privacy::token(&self.top_level_site()?)
++    }
++
++    /// Whether this is embedded in a page of another site, and must do without cookies and storage.
++    pub(crate) fn is_storage_foreign(&self) -> bool {
++        self.top_level_site()
++            .is_some_and(|top| privacy::is_foreign(&top, &Site::from_origin(self.origin().immutable())))
++    }
++
+     /// <https://storage.spec.whatwg.org/#obtain-a-storage-key>
+     pub(crate) fn obtain_storage_key(&self) -> Option<ImmutableOrigin> {
+         // Step 1: Let key be the result of running obtain a storage key for non-storage purposes
+@@ -384,7 +407,7 @@
+         }
+ 
+         // Step 3: If the user has disabled storage, then return failure.
+-        if !pref!(dom_indexeddb_enabled) {
++        if !pref!(dom_indexeddb_enabled) || self.is_storage_foreign() {
+             return None;
+         }
+ 
+--- a/servo-script/dom/html/embedded_content/htmlcanvaselement.rs
++++ b/servo-script/dom/html/embedded_content/htmlcanvaselement.rs
+@@ -412,6 +412,27 @@
+         }
+     }
+ 
++    /// As [`Self::get_image_data`], for the page to read: see `net_traits::privacy`.
++    fn image_data_for_page(&self) -> Option<Snapshot> {
++        let mut snapshot = self.get_image_data()?;
++        if let Some(token) = self.global().fingerprint_token() {
++            snapshot.transform(
++                pixels::SnapshotAlphaMode::Transparent {
++                    premultiplied: false,
++                },
++                pixels::SnapshotPixelFormat::RGBA,
++            );
++            let width = snapshot.size().width as usize;
++            net_traits::privacy::noise_pixels(
++                token,
++                snapshot.as_raw_bytes_mut(),
++                width,
++                width * 4,
++            );
++        }
++        Some(snapshot)
++    }
++
+     fn maybe_quality(quality: HandleValue) -> Option<f64> {
+         if quality.is_number() {
+             Some(quality.to_number())
+@@ -553,7 +574,7 @@
+ 
+         // Step 3: Let file be a serialization of this canvas element's bitmap as a file,
+         // passing type and quality if given.
+-        let Some(mut snapshot) = self.get_image_data() else {
++        let Some(mut snapshot) = self.image_data_for_page() else {
+             return Ok(USVString("data:,".into()));
+         };
+ 
+@@ -600,7 +621,7 @@
+         let result = if self.Width() == 0 || self.Height() == 0 {
+             None
+         } else {
+-            self.get_image_data()
++            self.image_data_for_page()
+         };
+ 
+         let this = Trusted::new(self);
+--- a/servo-script/dom/navigator/navigator.rs
++++ b/servo-script/dom/navigator/navigator.rs
+@@ -72,10 +72,13 @@
+     FetchResponseListener, ResourceTimingListener, submit_timing,
+ };
+ 
+-pub(crate) fn hardware_concurrency() -> u64 {
++pub(crate) fn hardware_concurrency(global: &GlobalScope) -> u64 {
+     static CPUS: LazyLock<u64> = LazyLock::new(|| num_cpus::get().try_into().unwrap_or(1));
+ 
+-    *CPUS
++    match global.fingerprint_token() {
++        Some(token) => net_traits::privacy::other_threads(token, *CPUS),
++        None => *CPUS,
++    }
+ }
+ 
+ /// <https://html.spec.whatwg.org/multipage/#safelisted-scheme>
+@@ -517,7 +520,7 @@
+ 
+     /// <https://html.spec.whatwg.org/multipage/#dom-navigator-hardwareconcurrency>
+     fn HardwareConcurrency(&self) -> u64 {
+-        hardware_concurrency()
++        hardware_concurrency(&self.global())
+     }
+ 
+     /// <https://w3c.github.io/clipboard-apis/#h-navigator-clipboard>
+--- a/servo-script/dom/range/range.rs
++++ b/servo-script/dom/range/range.rs
+@@ -1389,6 +1389,9 @@
+     fn GetClientRects(&self, cx: &mut JSContext) -> DomRoot<DOMRectList> {
+         let start = self.start_container();
+         let window = start.owner_window();
++        let token = window.as_global_scope().fingerprint_token();
++        let noised =
++            |size: f64| token.map_or(size, |token| net_traits::privacy::noise_box(token, size));
+ 
+         let client_rects = self.client_rects(cx);
+         let client_rects = client_rects
+@@ -1399,8 +1402,8 @@
+                     window.upcast(),
+                     rect.origin.x.to_f64_px(),
+                     rect.origin.y.to_f64_px(),
+-                    rect.size.width.to_f64_px(),
+-                    rect.size.height.to_f64_px(),
++                    noised(rect.size.width.to_f64_px()),
++                    noised(rect.size.height.to_f64_px()),
+                 )
+             })
+             .collect();
+@@ -1411,6 +1414,9 @@
+     /// <https://drafts.csswg.org/cssom-view/#dom-range-getboundingclientrect>
+     fn GetBoundingClientRect(&self, cx: &mut JSContext) -> DomRoot<DOMRect> {
+         let window = self.start_container().owner_window();
++        let token = window.as_global_scope().fingerprint_token();
++        let noised =
++            |size: f64| token.map_or(size, |token| net_traits::privacy::noise_box(token, size));
+ 
+         // Step 1. Let list be the result of invoking getClientRects() on the same range this method was invoked on.
+         let list = self.client_rects(cx);
+@@ -1428,8 +1434,8 @@
+             window.upcast(),
+             bounding_rect.origin.x.to_f64_px(),
+             bounding_rect.origin.y.to_f64_px(),
+-            bounding_rect.size.width.to_f64_px(),
+-            bounding_rect.size.height.to_f64_px(),
++            noised(bounding_rect.size.width.to_f64_px()),
++            noised(bounding_rect.size.height.to_f64_px()),
+         )
+     }
+ }
+--- a/servo-script/dom/webgl/webgl2renderingcontext.rs
++++ b/servo-script/dom/webgl/webgl2renderingcontext.rs
+@@ -612,6 +612,10 @@
+             dst_pixels[dst_start..dst_start + src_row_bytes as usize]
+                 .copy_from_slice(&src[src_start..src_start + src_row_bytes as usize]);
+         }
++        if format == constants::RGBA && pixel_type == constants::UNSIGNED_BYTE {
++            self.base
++                .noise_pixels(&mut dst_pixels[dst_byte_offset..], src_rect.size, row_stride);
++        }
+     }
+ 
+     fn uniform_vec_section_uint(
+--- a/servo-script/dom/webgl/webglrenderingcontext.rs
++++ b/servo-script/dom/webgl/webglrenderingcontext.rs
+@@ -574,6 +574,20 @@
+     /// `INVALID_OPERATION` when the framebuffer has no color attachment.
+     ///
+     /// <https://registry.khronos.org/webgl/specs/latest/1.0/#READING_FROM_MISSING_ATTACHMENT>
++    /// Protection from fingerprinting, for pixels just read: see `net_traits::privacy`. Only what is
++    /// drawn for the user to see. Pages draw and read framebuffers of their own to compute, or to find
++    /// out what is under the pointer.
++    pub(crate) fn noise_pixels(&self, pixels: &mut [u8], size: Size2D<u32>, stride: usize) {
++        let (width, height) = (size.width as usize, size.height as usize);
++        if width * height > net_traits::privacy::EXACT_PIXELS &&
++            self.bound_draw_framebuffer.get().is_none() &&
++            let Some(token) = self.global().fingerprint_token()
++        {
++            let end = stride * (height - 1) + width * 4;
++            net_traits::privacy::noise_pixels(token, &mut pixels[..end], width, stride);
++        }
++    }
++
+     pub(crate) fn validate_read_framebuffer(&self) -> WebGLResult<()> {
+         self.validate_framebuffer()?;
+         match self.bound_draw_framebuffer.get() {
+@@ -2461,7 +2475,13 @@
+                 };
+                 let (sender, receiver) = webgl_channel().unwrap();
+                 self.send_command(WebGLCommand::GetParameterString(param, sender));
+-                receiver.recv().unwrap().to_jsval(cx, retval);
++                let mut value = receiver.recv().unwrap();
++                if parameter == WEBGLDebugRendererInfoConstants::UNMASKED_RENDERER_WEBGL &&
++                    let Some(token) = self.global().fingerprint_token()
++                {
++                    value = net_traits::privacy::other_gpu(token, value);
++                }
++                value.to_jsval(cx, retval);
+                 return;
+             },
+             constants::SHADING_LANGUAGE_VERSION => {
+@@ -4261,6 +4281,11 @@
+             let src_end = src_start + src_row_len;
+             dest[dest_start..dest_end].copy_from_slice(&src[src_start..src_end]);
+         }
++        self.noise_pixels(
++            &mut dest[dest_offset as usize..],
++            src_rect.size,
++            dest_stride as usize,
++        );
+     }
+ 
+     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
+--- a/servo-script/dom/window/window.rs
++++ b/servo-script/dom/window/window.rs
+@@ -1666,6 +1666,11 @@
+         // Step 2. Let map be the result of running obtain a session storage bottle map
+         // with this's relevant settings object and "sessionStorage".
+         // Step 3. If map is failure, then throw a "SecurityError" DOMException.
++        if self.as_global_scope().is_storage_foreign() {
++            return Err(Error::Security(Some(
++                "sessionStorage is blocked for other sites in a page.".to_string(),
++            )));
++        }
+         if !self.origin().is_tuple() {
+             return Err(Error::Security(Some(
+                 "Cannot access sessionStorage from opaque origin.".to_string(),
+@@ -1693,6 +1698,11 @@
+         // Step 2. Let map be the result of running obtain a local storage bottle map
+         // with this's relevant settings object and "localStorage".
+         // Step 3. If map is failure, then throw a "SecurityError" DOMException.
++        if self.as_global_scope().is_storage_foreign() {
++            return Err(Error::Security(Some(
++                "localStorage is blocked for other sites in a page.".to_string(),
++            )));
++        }
+         if !self.origin().is_tuple() {
+             return Err(Error::Security(Some(
+                 "Cannot access localStorage from opaque origin.".to_string(),
+@@ -3557,6 +3567,19 @@
+         self.document.set(Some(document));
+         self.update_jsprincipals_from_document(document);
+         self.layout_mut().set_quirks_mode(document.quirks_mode());
++        self.update_top_level_site();
++        self.font_context()
++            .set_common_fonts_only(self.as_global_scope().fingerprint_token().is_some());
++    }
++
++    /// Frames and workers learn from this which page they are in.
++    pub(crate) fn update_top_level_site(&self) {
++        if self.is_top_level() {
++            net_traits::privacy::set_top(
++                self.webview_id(),
++                net_traits::pub_domains::Site::from_origin(self.origin().immutable()),
++            );
++        }
+     }
+ 
+     /// The `JSPrincipals` object inside a [`Window`] stores a mutable origin used for
+--- a/servo-script/dom/workers/workernavigator.rs
++++ b/servo-script/dom/workers/workernavigator.rs
+@@ -137,6 +137,6 @@
+ 
+     /// <https://html.spec.whatwg.org/multipage/#dom-navigator-hardwareconcurrency>
+     fn HardwareConcurrency(&self) -> u64 {
+-        hardware_concurrency()
++        hardware_concurrency(&self.global())
+     }
+ }

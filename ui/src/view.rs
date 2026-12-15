@@ -1013,8 +1013,8 @@ impl Browser {
                 .boxed(),
         );
 
-        let fingerprinting = EngineKind::Chromium.resists_fingerprinting().then(|| {
-            line("Protect from fingerprinting", "Sites recognize a computer by its graphics, sound and fonts. Each gets slightly different values, new ones each time the browser starts. Chromium pages only; if a site misbehaves, switch it off there with the shield.",
+        let fingerprinting = EngineKind::ALL.iter().any(|e| e.available() && e.resists_fingerprinting()).then(|| {
+            line("Protect from fingerprinting", "Sites recognize a computer by its graphics, sound and fonts. Each gets slightly different values, new ones each time the browser starts. If a site misbehaves, switch it off there with the shield.",
                 toggler(s.resist_fingerprinting).on_toggle(|on| Message::Set(SettingChange::ResistFingerprinting(on))).boxed())
         });
         let privacy = column![

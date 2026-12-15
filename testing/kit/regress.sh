@@ -10,7 +10,9 @@ since=$(date '+%F %T'); rm -rf "$WORK"/data-*; serve
 trap unserve EXIT
 go a plain "wait 14000" $U/trackers.html   # the first start downloads the blocklists
 go a plain "wait 4500" $U/trackers.html; check "trackers blocked" "$(count '=blocked')" 9; check "other scripts load" "$(has 'jquery)=LOADED')" yes
-go a servo "wait 6000" $U/trackers.html; check "trackers blocked (Servo)" "$(count '=blocked')" 7
+go a servo "wait 6000" $U/trackers.html; check "trackers blocked (Servo)" "$(count '=blocked')" 8
+go a servo "wait 6000" $U/hide.html; check "ad boxes hidden (Servo)" "$(count '=hidden')" 4
+go a servo "wait 6000" $U/third.html; check "foreign cookies and storage blocked (Servo)" "$(has 'after=none') $(has 'third-party storage=blocked') $(has 'got -frame=none') $(has 'own=1')" "yes yes yes yes"
 go a plain "wait 4500" $U/hide.html; check "ad boxes hidden" "$(count '=hidden')" 4
 go a plain "wait 4500" $U/third.html; check "own cookie" "$(has 'own=1')" yes; check "foreign cookie blocked" "$(has 'after=none')" yes
 rm -f "$WORK"/downloads/*; go a plain "wait 4500; move 100 345; click; wait 2000" $U/links.html; check "download" "$(ls "$WORK/downloads")" report.pdf

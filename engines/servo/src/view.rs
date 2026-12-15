@@ -1,10 +1,10 @@
 //! One view: a window in the browser's compositor with a page of Servo's in it.
 
 use crate::protocol::{APP_ID_PREFIX, DialogKind, FromHelper, Item};
-use crate::{Shared, block, keys, tell};
+use crate::{Shared, block, blocker, keys, tell};
 use servo::{
     ClipboardDelegate, ContextMenuAction, ContextMenuItem, CreateNewWebViewRequest, Cursor, DeviceIntRect,
-    DevicePoint, EmbedderControl, EmbedderControlId, InputEvent, LoadStatus, MouseButton,
+    DevicePoint, EmbedderControl, EmbedderControlId, InputEvent, JSValue, LoadStatus, MouseButton,
     MouseButtonAction, MouseButtonEvent, MouseLeftViewportEvent, MouseMoveEvent, NavigationRequest, PermissionRequest,
     RenderingContext, SelectElementOptionOrOptgroup, SimpleDialog, SoftwareRenderingContext, StringRequest, WebResourceLoad,
     WebView, WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent, WheelMode, WindowRenderingContext,
@@ -12,7 +12,7 @@ use servo::{
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 use url::Url;
 use winit::dpi::PhysicalSize;
@@ -53,7 +53,25 @@ pub struct View {
     /// Menus, dialogs and pickers that wait for the user.
     waiting: RefCell<HashMap<u64, Waiting>>,
     next: Cell<u64>,
+    ads: RefCell<Ads>,
+    me: Weak<View>,
 }
+
+/// Hiding what blocked ads leave behind (`hide.js`).
+#[derive(Default)]
+struct Ads {
+    /// When the page was there, and how many looks it had since.
+    since: Option<Instant>,
+    looks: usize,
+    /// Look as soon as possible. Never from within a call of Servo's: it cannot run a script then.
+    now: bool,
+    seen: HashSet<String>,
+    selectors: Vec<String>,
+}
+
+/// When to look at a page for ad boxes, in milliseconds after it is there. Looking at every change
+/// would slow it down.
+const LOOKS: [u64; 9] = [0, 150, 500, 1000, 2000, 4000, 8000, 15_000, 30_000];
 
 struct Waiting {
     control: EmbedderControl,
@@ -82,7 +100,7 @@ impl View {
         let rendering = Rc::new(rendering);
         rendering.make_current().map_err(|e| format!("no GPU context: {e:?}"))?;
         never_wait_in_swap();
-        let view = Rc::new(View {
+        let view = Rc::new_cyclic(|me| View {
             id,
             shared: shared.clone(),
             page: RefCell::default(),
@@ -100,6 +118,8 @@ impl View {
             blocked: RefCell::default(),
             waiting: RefCell::default(),
             next: Cell::new(1),
+            ads: RefCell::default(),
+            me: me.clone(),
         });
         let page = WebViewBuilder::new(&shared.servo, rendering)
             .url(url)
@@ -121,7 +141,60 @@ impl View {
     /// Ends the page. (It holds its view as its delegate: without this they would keep each other.)
     pub fn close(&self) {
         self.waiting.borrow_mut().clear();
-        self.page.borrow_mut().take();
+        if let Some(page) = self.page.borrow_mut().take() {
+            net_traits::privacy::forget(page.id());
+        }
+    }
+
+    /// Looks for ad boxes if it is time; else tells when it will be.
+    fn look(&self) -> Option<Instant> {
+        let next = |ads: &Ads| Some(ads.since? + Duration::from_millis(*LOOKS.get(ads.looks)?));
+        let due = next(&self.ads.borrow()).is_some_and(|when| when <= Instant::now());
+        if due {
+            self.ads.borrow_mut().looks += 1;
+        }
+        if std::mem::take(&mut self.ads.borrow_mut().now) || due {
+            self.hide_ads();
+        }
+        next(&self.ads.borrow())
+    }
+
+    fn hide_ads(&self) {
+        let url = self.url.borrow().clone();
+        if !url.starts_with("http") {
+            return;
+        }
+        let first = self.ads.borrow().seen.is_empty();
+        if first {
+            // The rules for the site itself.
+            let Some((selectors, _)) = blocker::hide(&url, &url, "", "") else { return };
+            self.ads.borrow_mut().selectors = selectors;
+        }
+        let Some(page) = self.page.borrow().clone() else { return };
+        let me = self.me.clone();
+        let script = format!("{}({})", include_str!("hide.js"), serde_json::json!(self.ads.borrow().selectors));
+        page.evaluate_javascript(script, move |result| {
+            let (Ok(JSValue::String(there)), Some(view)) = (result, me.upgrade()) else { return };
+            // Another page by now.
+            if *view.url.borrow() == url && view.more_ads(&url, &there) {
+                view.ads.borrow_mut().now = true;
+            }
+        });
+    }
+
+    /// The page has these class names (by spaces) and ids (by lines): whether that gives new selectors.
+    fn more_ads(&self, url: &str, there: &str) -> bool {
+        let mut ads = self.ads.borrow_mut();
+        let (classes, ids) = there.split_once('\n').unwrap_or((there, ""));
+        let classes: Vec<_> = classes.split(' ').filter(|c| !c.is_empty() && ads.seen.insert(format!(".{c}"))).collect();
+        let ids: Vec<_> = ids.lines().filter(|i| !i.is_empty() && ads.seen.insert(format!("#{i}"))).collect();
+        if classes.is_empty() && ids.is_empty() {
+            return false;
+        }
+        let Some((selectors, _)) = blocker::hide(url, url, &classes.join(" "), &ids.join("\n")) else { return false };
+        let more = !selectors.is_empty();
+        ads.selectors.extend(selectors);
+        more
     }
 
     /// Draws as soon as the desktop takes a frame. But Servo lays out and paints the whole page for
@@ -136,8 +209,12 @@ impl View {
         }
     }
 
-    /// Draws if an animation is due; else tells when it will be.
+    /// Does what is due; tells when there will be more.
     pub fn wait_until(&self) -> Option<Instant> {
+        self.look().into_iter().chain(self.draw()).min()
+    }
+
+    fn draw(&self) -> Option<Instant> {
         let due = self.due.get().filter(|_| self.visible.get())?;
         if due > Instant::now() {
             return Some(due);
@@ -360,10 +437,17 @@ impl WebViewDelegate for View {
                     self.blocked.borrow_mut().clear();
                     tell(FromHelper::Blocked(self.id, 0));
                 }
+                *self.ads.borrow_mut() = Ads::default();
                 Some(0.1)
             }
-            LoadStatus::HeadParsed => Some(0.5),
-            LoadStatus::Complete | LoadStatus::Stopped => None,
+            LoadStatus::HeadParsed => {
+                self.ads.borrow_mut().since = Some(Instant::now());
+                Some(0.5)
+            }
+            LoadStatus::Complete | LoadStatus::Stopped => {
+                self.ads.borrow_mut().now = true;
+                None
+            }
         };
         tell(FromHelper::Progress(self.id, progress));
     }
