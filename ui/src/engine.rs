@@ -153,6 +153,8 @@ pub enum DialogKind {
     Confirm,
     /// With the text to start from.
     Prompt(String),
+    /// The page has unsaved changes and is about to be left, or loaded again.
+    Leave { reload: bool },
 }
 
 /// An extension of Chromium's.
@@ -215,6 +217,8 @@ pub enum Command {
     /// The desktop's clipboard text, for the page to paste.
     Clipboard(String),
     Close,
+    /// Close unless the page has unsaved changes: [`Event::Closed`], or a question to the user first.
+    AskClose,
 }
 
 /// Input for the page, in logical pixels relative to the page's top left corner.
@@ -297,6 +301,8 @@ pub enum Event {
     Fullscreen(bool),
     /// Which extensions there are (not from a view).
     Extensions(Vec<Extension>),
+    /// The answer to [`Engines::who_asks`] (not from a view).
+    WouldAsk(Vec<ViewId>),
     /// The blocker has read its rules anew (not from a view).
     Rules,
     /// The browser was started once more, with this address (not from a view).
@@ -368,6 +374,23 @@ impl Engines {
             }
             _ => {}
         }
+    }
+
+    /// Asks a page to close; whether its engine can.
+    pub fn ask_close(&mut self, view: ViewId) -> bool {
+        let can = self.chromium.is_some() && self.views.get(&view) == Some(&EngineKind::Chromium);
+        if can {
+            self.send(view, Command::AskClose);
+        }
+        can
+    }
+
+    /// Finds out which pages may have unsaved changes; whether there is anybody to ask.
+    pub fn who_asks(&self) -> bool {
+        if let Some(c) = self.chromium {
+            c.who_asks();
+        }
+        self.chromium.is_some()
     }
 
     /// Closes every view; the engines finish on their own threads.

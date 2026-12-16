@@ -1,3 +1,47 @@
+diff -urN a/cef/libcef/browser/browser_host_base.cc b/cef/libcef/browser/browser_host_base.cc
+--- a/cef/libcef/browser/browser_host_base.cc
++++ b/cef/libcef/browser/browser_host_base.cc
+@@ -7,6 +7,7 @@
+ #include <tuple>
+ 
+ #include "base/logging.h"
++#include "cef/include/internal/cef_export.h"
+ #include "cef/libcef/browser/browser_guest_util.h"
+ #include "cef/libcef/browser/browser_info_manager.h"
+ #include "cef/libcef/browser/browser_platform_delegate.h"
+@@ -28,6 +29,7 @@
+ #include "components/spellcheck/common/spellcheck_features.h"
+ #include "components/zoom/page_zoom.h"
+ #include "components/zoom/zoom_controller.h"
++#include "content/browser/renderer_host/frame_tree_node.h"
+ #include "content/browser/renderer_host/render_frame_host_impl.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/download_manager.h"
+@@ -459,6 +461,24 @@
+   return is_views_hosted_;
+ }
+ 
++// Not a part of CEF's API: the application looks this up by its name. Whether
++// the page may ask before it is left: it listens for that, and was used. To be
++// called on the UI thread.
++extern "C" CEF_EXPORT int cef_page_may_ask(int browser_id) {
++  if (!CEF_CURRENTLY_ON_UIT()) {
++    return 0;
++  }
++  auto browser = CefBrowserHostBase::GetBrowserForBrowserId(browser_id);
++  auto* web_contents = browser ? browser->GetWebContents() : nullptr;
++  if (!web_contents) {
++    return 0;
++  }
++  auto* frame = static_cast<content::RenderFrameHostImpl*>(
++      web_contents->GetPrimaryMainFrame());
++  return frame->frame_tree_node()->HasStickyUserActivation() &&
++         frame->ShouldDispatchBeforeUnload(/*check_subframes_only=*/false);
++}
++
+ bool CefBrowserHostBase::IsReadyToBeClosed() {
+   if (!CEF_CURRENTLY_ON_UIT()) {
+     DCHECK(false) << "called on invalid thread";
 diff -urN a/cef/libcef/browser/chrome/chrome_content_browser_client_cef.cc b/cef/libcef/browser/chrome/chrome_content_browser_client_cef.cc
 --- a/cef/libcef/browser/chrome/chrome_content_browser_client_cef.cc
 +++ b/cef/libcef/browser/chrome/chrome_content_browser_client_cef.cc

@@ -1,0 +1,6 @@
+<!doctype html><meta charset=utf-8><title>unsaved</title><body style="font:20px sans-serif;margin:40px">
+<textarea id=t rows=5 cols=40></textarea>
+<script>
+const name=new URLSearchParams(location.search).get('n')||'a',rep=s=>navigator.sendBeacon('/log','unsaved '+name+' '+s);
+rep('loaded');t.oninput=()=>{onbeforeunload=e=>{if(!location.search.includes('fine')){rep('objects');e.preventDefault()}};rep('typed '+t.value)};onpagehide=()=>rep('gone');
+</script>

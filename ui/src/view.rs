@@ -666,6 +666,20 @@ impl Browser {
     /// alert() and its like: clearly the page's words, not ours.
     fn page_dialog<'a>(&self, look: Look, tab: &Tab, dialog: &'a PageDialog) -> Element<'a, Message> {
         let site = tab.site().unwrap_or_else(|| "This page".into());
+        if let DialogKind::Leave { reload } = dialog.kind {
+            let (title, go) = match (tab.closes(), reload) {
+                (true, _) => ("Close this tab?", "Close"),
+                (_, true) => ("Load this page again?", "Reload"),
+                _ => ("Leave this page?", "Leave"),
+            };
+            let choice = |label: &'static str, ok: bool| button(text(label).size(13)).padding(Padding::from([6, 16])).on_press(Message::DialogDone(dialog.id, ok));
+            let body = column![
+                text(title).size(16),
+                text(format!("What you changed on {site} may not be saved.")).size(13).color(look.muted),
+                row![space().width(Fill), choice("Stay", false).style(look.row(false)), choice(go, true).style(look.primary())].spacing(8),
+            ];
+            return popup_box(look, body.spacing(12), 420.0);
+        }
         let mut body = column![
             text(format!("{site} says")).size(12).color(look.muted),
             container(scrollable(text(&dialog.message).size(14))).height(iced::Shrink.max(300)),

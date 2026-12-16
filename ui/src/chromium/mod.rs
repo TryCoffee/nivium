@@ -12,6 +12,7 @@ mod devtools;
 mod download;
 mod extensions;
 mod hide;
+mod leave;
 pub mod label;
 mod logins;
 pub mod privacy;
@@ -19,7 +20,7 @@ pub mod privacy;
 use crate::engine::{Command, EngineKind, Event, Input, MouseButton, PageKey, ViewId};
 use crate::profile;
 use cef::{args::Args, *};
-use compositor::{Coming, ToCompositor};
+use compositor::ToCompositor;
 use iced::futures::channel::mpsc;
 use crate::blocker::{self, Verdict};
 use std::collections::{HashMap, HashSet};
@@ -65,6 +66,8 @@ struct Shared {
     downloads: Mutex<Vec<download::Active>>,
     next_download: std::sync::atomic::AtomicU64,
     asks: Mutex<Vec<asks::Pending>>,
+    questions: Mutex<Vec<leave::Question>>,
+    parting: Mutex<Vec<leave::Parting>>,
     next_ask: std::sync::atomic::AtomicU64,
 }
 
@@ -84,6 +87,9 @@ struct View {
     shown: bool,
     /// Its tab is closed; it only waits for its downloads.
     closing: bool,
+    /// Since when it is on its way to an empty page, to be closed there (`leave.rs`); it has got there.
+    leaving: Option<std::time::Instant>,
+    empty: bool,
     /// The https address we sent the tab to, until it answers.
     hoping: Option<String>,
     /// The frame whose login field had the keyboard last.
@@ -309,7 +315,7 @@ pub fn start(clear: bool) -> Result<Started, String> {
         // The other browser ended just now.
         lock = profile::Lock::take(&root.with_file_name("lock")).ok().flatten();
     }
-    let shared = Arc::new(Shared { events, views: Default::default(), downloads: Default::default(), next_download: Default::default(), asks: Default::default(), next_ask: Default::default() });
+    let shared = Arc::new(Shared { events, views: Default::default(), downloads: Default::default(), next_download: Default::default(), asks: Default::default(), questions: Default::default(), parting: Default::default(), next_ask: Default::default() });
     let told = shared.clone();
     blocker::on_load(move || told.send(ViewId(0), Event::Rules));
     let _ = CHROMIUM.set(Chromium { compositor, shared, lock: Mutex::new(lock) });
@@ -369,6 +375,7 @@ pub fn shutdown(clear: bool) {
         lock.closing();
     }
     extensions::stop();
+    c.shared.part_all();
     // Cookies are written now: Chromium's shutdown, which would, may not get that far (below).
     let (flushed, wait) = std::sync::mpsc::channel();
     on_ui(move || {
@@ -379,13 +386,7 @@ pub fn shutdown(clear: bool) {
     });
     let _ = wait.recv_timeout(Duration::from_secs(3));
     let browsers: Vec<Browser> = c.shared.views.lock().unwrap().values().filter_map(|v| v.browser.clone()).collect();
-    for b in browsers {
-        on_ui(move || {
-            if let Some(host) = b.host() {
-                host.close_browser(1);
-            }
-        });
-    }
+    browsers.into_iter().for_each(leave::shut);
     // Every browser gone first: CEF requires it.
     let until = std::time::Instant::now() + Duration::from_secs(5);
     while ALIVE.load(std::sync::atomic::Ordering::SeqCst) > 0 && std::time::Instant::now() < until {
@@ -709,7 +710,7 @@ wrap_client! {
         }
 
         fn jsdialog_handler(&self) -> Option<JsdialogHandler> {
-            Some(PageQuestions::new(self.view))
+            Some(leave::PageQuestions::new(self.view, self.shared.clone()))
         }
 
         fn keyboard_handler(&self) -> Option<KeyboardHandler> {
@@ -756,6 +757,9 @@ wrap_display_handler! {
                 let url = url.to_string();
                 // Pages that come without a request (kept in memory for Back, for one).
                 if let Some(view) = self.shared.views.lock().unwrap().get_mut(&self.view) {
+                    if view.leaving.is_some() && url == "about:blank" {
+                        return;
+                    }
                     view.shown = true;
                     self.shared.page_changed(self.view, view, url.clone(), false);
                 }
@@ -797,7 +801,11 @@ wrap_display_handler! {
             if let Some(title) = title
                 && browser.is_some_and(|b| self.shared.owns(self.view, b))
             {
-                self.shared.send(self.view, Event::Title(title.to_string()));
+                let title = title.to_string();
+                let leaving = self.shared.views.lock().unwrap().get(&self.view).is_some_and(|v| v.leaving.is_some());
+                if !(leaving && title == "about:blank") {
+                    self.shared.send(self.view, Event::Title(title));
+                }
             }
         }
 
@@ -841,6 +849,12 @@ wrap_load_handler! {
             }
         }
 
+        fn on_load_start(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, _transition_type: TransitionType) {
+            if let (Some(browser), Some(frame)) = (browser, frame) && frame.is_main() == 1 {
+                self.shared.page_begins(self.view, browser, &CefString::from(&frame.url()).to_string());
+            }
+        }
+
         fn on_loading_state_change(&self, browser: Option<&mut Browser>, is_loading: ::std::os::raw::c_int, can_go_back: ::std::os::raw::c_int, can_go_forward: ::std::os::raw::c_int) {
             if browser.as_deref().is_none_or(|b| !self.shared.owns(self.view, b)) {
                 return;
@@ -864,7 +878,7 @@ wrap_request_handler! {
         // A page Chromium opened next to ours, for an extension: a tab of ours takes over.
         fn on_before_browse(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, request: Option<&mut Request>, _user_gesture: ::std::os::raw::c_int, _is_redirect: ::std::os::raw::c_int) -> ::std::os::raw::c_int {
             let (Some(browser), Some(frame), Some(request)) = (browser, frame, request) else { return 0 };
-            if self.shared.owns(self.view, browser) || frame.is_main() != 1 {
+            if self.shared.owns(self.view, browser) || frame.is_main() != 1 || self.shared.is_parting(browser) {
                 return 0;
             }
             let url = CefString::from(&request.url()).to_string();
@@ -928,10 +942,18 @@ wrap_life_span_handler! {
         // The page is closed; the window around it is ours to close. Left open it would stay in memory
         // for good, and keep Chromium from shutting down.
         fn on_before_close(&self, browser: Option<&mut Browser>) {
+            let id = browser.as_ref().map(|b| b.identifier());
             if let Some(window) = browser_view_get_for_browser(browser).and_then(|v| v.window()) {
                 on_ui(move || window.close());
             }
             ALIVE.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            // Closed by itself (`window.close()`) or when asked to, not by `Command::Close`.
+            let mut views = self.shared.views.lock().unwrap();
+            if let (Some(id), Some(v)) = (id, views.get_mut(&self.view)) && v.browser.as_ref().is_some_and(|b| b.identifier() == id) {
+                v.browser = None;
+                drop(views);
+                self.shared.send(self.view, Event::Closed);
+            }
         }
 
         fn on_after_created(&self, browser: Option<&mut Browser>) {
@@ -1048,25 +1070,9 @@ wrap_context_menu_handler! {
 /// On CEF's UI thread. `at`: the element there is picked.
 fn show_dev_tools(view: ViewId, host: &BrowserHost, at: Option<Point>) {
     if let Some(c) = get().filter(|_| host.has_dev_tools() != 1) {
-        c.compositor.send(ToCompositor::Coming(view, Coming::DevTools));
+        c.compositor.send(ToCompositor::DevTools(view));
     }
     host.show_dev_tools(None, None, None, at.as_ref());
-}
-
-wrap_jsdialog_handler! {
-    struct PageQuestions {
-        view: ViewId,
-    }
-
-    impl JsdialogHandler {
-        /// Chromium asks by itself ("Leave this page?"): its window must be known when it comes.
-        fn on_before_unload_dialog(&self, _browser: Option<&mut Browser>, _message_text: Option<&CefString>, _is_reload: ::std::os::raw::c_int, _callback: Option<&mut JsdialogCallback>) -> ::std::os::raw::c_int {
-            if let Some(c) = get() {
-                c.compositor.send(ToCompositor::Coming(self.view, Coming::Question));
-            }
-            0
-        }
-    }
 }
 
 wrap_keyboard_handler! {
@@ -1307,38 +1313,37 @@ impl Chromium {
                 return;
             }
             Command::Answer(id, answer) => return self.shared.answer(view, *id, *answer),
+            Command::Reply(id, text) => return self.shared.answer_question(view, *id, text.is_some()),
+            Command::AskClose => return self.ask_close(view),
             Command::ForgetPermission(permission) => return self.shared.forget_permission(view, *permission),
             _ => {}
         }
         if let Command::Close = command {
+            self.shared.drop_questions(view);
             self.shared.page_left(view);
         }
         let mut views = self.shared.views.lock().unwrap();
         let Some(v) = views.get_mut(&view) else { return };
-        if let Command::Close = command
-            && self.shared.downloading(view)
-            && let Some(browser) = v.browser.clone()
-        {
-            v.closing = true;
+        if let Command::Close = command {
+            if self.shared.downloading(view) && let Some(browser) = v.browser.clone() {
+                let empty = v.empty;
+                v.closing = true;
+                drop(views);
+                comp(ToCompositor::Dismiss(view));
+                // The page itself ends now.
+                if let Some(frame) = browser.main_frame().filter(|_| !empty) {
+                    frame.load_url(Some(&"about:blank".into()));
+                }
+                return;
+            }
+            let v = views.remove(&view);
             drop(views);
             comp(ToCompositor::Dismiss(view));
-            // The page itself ends now.
-            if let Some(frame) = browser.main_frame() {
-                frame.load_url(Some(&"about:blank".into()));
-            }
-            return;
-        }
-        if let Command::Close = command {
-            let browser = v.browser.take();
-            views.remove(&view);
-            drop(views);
             comp(ToCompositor::Forget(view));
-            if let Some(b) = browser {
-                on_ui(move || {
-                    if let Some(host) = b.host() {
-                        host.close_browser(1);
-                    }
-                });
+            match v.map(|v| (v.browser, v.shown, v.empty || v.closing)) {
+                Some((Some(browser), true, empty)) => self.shared.part(browser, empty),
+                Some((Some(browser), false, _)) => leave::shut(browser),
+                _ => {}
             }
             return;
         }

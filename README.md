@@ -40,6 +40,12 @@ per site. Chromium (CEF) and Servo show real pages; Ladybird is not connected ye
   with uBlock's). Our own CEF asks for a page's script when it commits (`cef_set_page_script_source`) and
   runs it before any of the page's, in frames, too. Arch's CEF cannot, nor can Servo yet. Test:
   `testing/kit/youtube.sh`.
+- `ui/src/chromium/leave.rs`: closing pages. The page goes to `about:blank` first, its tab already off the
+  screen, and is shut 3 s later (at quitting: 0.3 s). So Chromium asks it about unsaved changes, and its last
+  requests get out; CEF aborts those of a page that is simply shut. If it objects, the tab comes back with
+  the question (`Browser::bring_back` in `main.rs`). Quitting asks only pages that may object
+  (`cef_page_may_ask`, a function of our CEF; with Arch's, quitting does not ask), one after the other.
+  Servo's pages are not asked. Test: `testing/kit/leave.sh`.
 - `ui/src/scene.rs`: the start page's mountains, another view each day (and for the dark and the light
   theme), drawn in about 0.2 s on threads of its own; `main.rs` keeps the picture on the GPU, so new tabs
   open with it at once. `ui/src/clock.rs`: its clock. The sites on it are the most visited ones
@@ -119,8 +125,8 @@ per site. Chromium (CEF) and Servo show real pages; Ladybird is not connected ye
 - Printing, saving a page, the developer tools and the page's menu are Chromium's. Entries that hand
   something to Google are taken out (`menu_ids::NOT_OURS`; the numbers may change with CEF), searching for
   selected text uses the user's engine. Ctrl+P and Ctrl+S go to the page first (`engine::PageKey`).
-- Chromium's own windows do not say what they are ("Leave this page?", the developer tools): the compositor
-  is told before one comes (`Coming`). Before that, the question stayed invisible and the page was stuck.
+- Chromium's own windows do not say what they are (the developer tools): the compositor
+  is told before one comes (`ToCompositor::DevTools`). "Leave this page?" is a question of ours.
 - `ui/src/places.rs`: history and bookmarks for every engine, `$XDG_DATA_HOME/browser/places.json`,
   written every few seconds off the UI thread. Private tabs record nothing; "clear data on exit" clears
   history (not bookmarks) on quit and again at the next start. The address bar's list (`Offer`): open
@@ -255,8 +261,7 @@ In a real page, after that fix, runs interleaved:
 - Protected media does nothing on real pages (the UI says so).
 - Trackers: WebSockets (CEF does not show them to us), trackers behind a site's own subdomain (CNAME).
   Ad boxes with scrambled class names stay (wp.pl). The tab's own address is never blocked.
-- Location, clicks on a page's notifications (they show as "Chromium"), resuming downloads after a restart. Closing a tab does not ask about unsaved changes (leaving and
-  reloading do). Copying anything but text to other apps; middle-click paste; dragging files in, or anything out of the
+- Location, clicks on a page's notifications (they show as "Chromium"), resuming downloads after a restart. Servo's pages are not asked about unsaved changes. Copying anything but text to other apps; middle-click paste; dragging files in, or anything out of the
   page, and the picture of what is dragged; more than one window; clearing data without closing; importing
   bookmarks and passwords; cursors
   that are a page's own picture (the arrow stands in).

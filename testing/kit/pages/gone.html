@@ -1,0 +1,2 @@
+<!doctype html><title>gone</title><script>const rep=s=>navigator.sendBeacon('/log','G '+s);rep('loaded');
+addEventListener('visibilitychange',()=>rep('visibility '+document.visibilityState));addEventListener('pagehide',()=>{rep('pagehide beacon');fetch('/log',{method:'POST',body:'G pagehide fetch',keepalive:true})})</script>

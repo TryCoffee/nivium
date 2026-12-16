@@ -139,6 +139,23 @@ pub enum Offer {
     Search(String),
 }
 
+struct Leaving {
+    tab: Tab,
+    index: usize,
+    /// The empty tab opened in its place, if it was the last one.
+    instead: Option<TabId>,
+}
+
+struct Quitting {
+    since: Instant,
+    /// Pages to ask yet; none while the engine looks for them.
+    left: Option<Vec<ViewId>>,
+    /// The open tabs, for the next start.
+    session: Vec<session::Saved>,
+    /// Tabs whose pages closed without a question: they come back if another page's user wants to stay.
+    gone: Vec<(usize, Tab)>,
+}
+
 pub struct Tab {
     /// The address last written into the history.
     recorded: String,
@@ -148,6 +165,12 @@ pub struct Tab {
     pub picked: Option<EngineKind>,
     pub menu: Option<PageMenu>,
     pub dialog: Option<PageDialog>,
+    /// Its page was asked to close, and has not answered or its user has not.
+    leaving: bool,
+    /// Its user agreed to leave it.
+    agreed: bool,
+    /// What opens in the tab once its page has closed: another engine takes over.
+    then: Option<(String, EngineKind)>,
     /// The page cannot be had over https; its address without.
     pub plain: Option<(String, bool)>,
     /// Why there is no page any more.
@@ -187,6 +210,11 @@ pub struct Tab {
 }
 
 impl Tab {
+    /// Whether the question on screen is about closing it, not only about its page.
+    pub fn closes(&self) -> bool {
+        self.leaving && self.then.is_none()
+    }
+
     pub fn label(&self) -> &str {
         match self.page {
             Page::NewTab => "New tab",
@@ -272,6 +300,11 @@ pub struct Browser {
     pub active: usize,
     /// Recently closed (not private) tabs, newest last.
     closed: Vec<(String, EngineKind)>,
+    /// Tabs closed by the user whose pages have not agreed yet. They are off the screen already and
+    /// come back only if there is something to ask.
+    leaving: Vec<Leaving>,
+    /// The browser is to close, once no page objects.
+    quitting: Option<Quitting>,
     pub settings: Settings,
     system_dark: bool,
     /// The address bar's text while the user edits it.
@@ -540,6 +573,8 @@ impl Browser {
             tabs: vec![],
             active: 0,
             closed: vec![],
+            leaving: vec![],
+            quitting: None,
             settings,
             system_dark: true,
             editing: None,
@@ -674,6 +709,9 @@ impl Browser {
             picked: None,
             menu: None,
             dialog: None,
+            leaving: false,
+            agreed: false,
+            then: None,
             plain: None,
             crashed: None,
             recording: false,
@@ -792,23 +830,164 @@ impl Browser {
         self.find = None;
     }
 
+    /// The user closes a tab: its page may object.
     fn close_tab(&mut self, id: TabId) -> Task<Message> {
         let Some(index) = self.tabs.iter().position(|t| t.id == id) else { return Task::none() };
-        let tab = self.tabs.remove(index);
+        let tab = &self.tabs[index];
+        if tab.dialog.as_ref().is_some_and(|d| matches!(d.kind, engine::DialogKind::Leave { .. })) {
+            // That is being asked already.
+            self.select(index);
+            return Task::none();
+        }
+        let page = tab.view.filter(|_| tab.page == Page::Web && tab.crashed.is_none() && tab.plain.is_none() && !tab.leaving);
+        if !page.is_some_and(|view| self.engines.ask_close(view)) {
+            return self.drop_tab(id);
+        }
+        if index == self.active {
+            self.engines.send(page.unwrap(), Command::Visible(false));
+        }
+        let (mut tab, instead, task) = self.take_tab(index);
+        tab.leaving = true;
+        self.leaving.push(Leaving { tab, index, instead });
+        task
+    }
+
+    /// Closes a tab without asking its page.
+    fn drop_tab(&mut self, id: TabId) -> Task<Message> {
+        let Some(index) = self.tabs.iter().position(|t| t.id == id) else { return Task::none() };
+        let (tab, _, task) = self.take_tab(index);
         if let Some(view) = tab.view {
             self.engines.send(view, Command::Close);
         }
+        task
+    }
+
+    /// Takes a tab off the screen; also: the tab opened instead if it was the last one.
+    fn take_tab(&mut self, index: usize) -> (Tab, Option<TabId>, Task<Message>) {
+        let tab = self.tabs.remove(index);
         if tab.page == Page::Web && !tab.private {
-            self.closed.push((tab.url, tab.engine));
+            self.closed.push((tab.url.clone(), tab.engine));
         }
         if self.tabs.is_empty() {
-            return self.new_tab(false, None);
+            let task = self.new_tab(false, None);
+            return (tab, Some(self.tab().id), task);
         }
         // Like other browsers: closing the active tab shows the one after it.
         let next = if index < self.active || self.active == self.tabs.len() { self.active.saturating_sub(1) } else { self.active };
         self.active = usize::MAX; // force select() to treat it as a change
         self.select(next.min(self.tabs.len() - 1));
-        Task::none()
+        (tab, None, Task::none())
+    }
+
+    /// Puts a tab back where it was.
+    fn put_back(&mut self, index: usize, tab: Tab) -> usize {
+        if let Some(i) = self.closed.iter().rposition(|(url, _)| *url == tab.url && !tab.private) {
+            self.closed.remove(i);
+        }
+        let at = index.min(self.tabs.len());
+        self.tabs.insert(at, tab);
+        if at <= self.active {
+            self.active += 1;
+        }
+        at
+    }
+
+    /// A closed tab's page has something to ask: the tab is back on screen with the question.
+    fn bring_back(&mut self, which: usize, dialog: PageDialog) {
+        let Leaving { mut tab, index, instead } = self.leaving.remove(which);
+        (tab.dialog, tab.progress) = (Some(dialog), None);
+        let at = self.put_back(index, tab);
+        let asked = self.tab().dialog.is_some();
+        let id = self.tabs[at].id;
+        if let Some(blank) = instead.and_then(|id| self.tabs.iter().position(|t| t.id == id && t.page == Page::NewTab)) {
+            self.tabs.remove(blank);
+            self.active = usize::MAX;
+        }
+        // Several at once: one after the other.
+        if !asked && let Some(at) = self.tabs.iter().position(|t| t.id == id) {
+            self.select(at);
+        }
+    }
+
+    /// A page has closed by itself or because it was asked to.
+    fn page_closed(&mut self, view: ViewId) -> Task<Message> {
+        if let Some(i) = self.leaving.iter().position(|l| l.tab.view == Some(view)) {
+            self.leaving.remove(i);
+            self.engines.send(view, Command::Close);
+            return Task::none();
+        }
+        let Some(index) = self.tabs.iter().position(|t| t.view == Some(view)) else { return Task::none() };
+        let tab = &mut self.tabs[index];
+        tab.leaving = false;
+        if let Some((url, engine)) = tab.then.take() {
+            // `load` closes what is left of the old view, as the engine differs.
+            self.load_now(index, url, engine);
+            return Task::none();
+        }
+        if self.quitting.is_some() {
+            let silent = !std::mem::take(&mut tab.agreed);
+            self.engines.send(view, Command::Close);
+            let (mut tab, _, _) = self.take_tab(index);
+            tab.view = None;
+            if silent && let Some(q) = &mut self.quitting {
+                q.gone.push((index, tab));
+            }
+            return self.quit_on();
+        }
+        let id = tab.id;
+        self.drop_tab(id)
+    }
+
+    /// Asks the next page that may object; closes the browser after the last.
+    fn quit_on(&mut self) -> Task<Message> {
+        while let Some(left) = self.quitting.as_mut().and_then(|q| q.left.as_mut()) {
+            if left.is_empty() {
+                break;
+            }
+            let view = left.remove(0);
+            if let Some(tab) = self.tabs.iter_mut().find(|t| t.view == Some(view)) {
+                tab.leaving = true;
+                if self.engines.ask_close(view) {
+                    return Task::none();
+                }
+            }
+        }
+        self.quit_now()
+    }
+
+    /// The user stays with a page: the browser stays open, and so do the tabs closed for that.
+    fn stay(&mut self) {
+        for (index, tab) in self.quitting.take().map(|q| q.gone).unwrap_or_default().into_iter().rev() {
+            let (url, engine) = (tab.url.clone(), tab.engine);
+            let at = self.put_back(index, tab);
+            self.load(at, url, engine);
+        }
+    }
+
+    fn open_tabs(&self) -> Vec<session::Saved> {
+        self.tabs.iter().filter(|t| t.page == Page::Web && !t.private).map(|t| session::Saved { url: t.url.clone(), engine: t.engine, pinned: t.pinned }).collect()
+    }
+
+    fn quit_now(&mut self) -> Task<Message> {
+        let session = self.quitting.take().map_or_else(|| self.open_tabs(), |q| q.session);
+        if let Some(c) = chromium::get() {
+            c.closing();
+        }
+        places::flush();
+        if self.settings.restore_tabs && !self.settings.clear_on_exit {
+            session::save(&session);
+        } else {
+            session::forget();
+        }
+        if self.settings.clear_on_exit {
+            places::forget_history();
+            places::flush();
+        }
+        self.engines.close_all();
+        if let Some(c) = chromium::get() {
+            c.detach();
+        }
+        iced::exit()
     }
 
     /// Loads an address in the active tab, in the engine its site asks for.
@@ -837,6 +1016,19 @@ impl Browser {
 
     /// Loads an address in a tab, in this engine.
     fn load(&mut self, index: usize, url: String, engine: EngineKind) {
+        let tab = &mut self.tabs[index];
+        // Another engine takes over: the page there is may have unsaved changes. (An engine that stays
+        // asks by itself.)
+        if let Some(view) = tab.view.filter(|_| tab.engine != engine && tab.crashed.is_none() && tab.plain.is_none() && !tab.leaving)
+            && self.engines.ask_close(view)
+        {
+            (tab.leaving, tab.then) = (true, Some((url, engine)));
+            return;
+        }
+        self.load_now(index, url, engine);
+    }
+
+    fn load_now(&mut self, index: usize, url: String, engine: EngineKind) {
         let shown = index == self.active;
         let tab = &mut self.tabs[index];
         if tab.view.is_none() || tab.engine != engine || tab.crashed.is_some() {
@@ -1055,6 +1247,21 @@ impl Browser {
             Message::Engine(_, EngineEvent::Extensions(list)) => self.extensions = list,
             // Only to draw the window again: the lists' page shows them.
             Message::Engine(_, EngineEvent::Rules) => {}
+            Message::Engine(_, EngineEvent::WouldAsk(pages)) => {
+                if let Some(q) = self.quitting.as_mut().filter(|q| q.left.is_none()) {
+                    // From left to right.
+                    q.left = Some(self.tabs.iter().filter_map(|t| t.view).filter(|v| pages.contains(v)).collect());
+                    return self.quit_on();
+                }
+            }
+            Message::Engine(view, event) if self.leaving.iter().any(|l| l.tab.view == Some(view)) => match event {
+                EngineEvent::Closed | EngineEvent::Crashed(_) => return self.page_closed(view),
+                EngineEvent::Dialog { id, kind, message } => {
+                    let which = self.leaving.iter().position(|l| l.tab.view == Some(view)).unwrap();
+                    self.bring_back(which, PageDialog { id, kind, message, text: String::new() });
+                }
+                _ => {}
+            },
             Message::Engine(ViewId(0), EngineEvent::NewTab { url, .. }) => return self.open_like(url, false, Some(EngineKind::Chromium)),
             Message::Engine(_, EngineEvent::Download(new)) => {
                 self.downloads_news |= new.state != downloads::State::Running && self.popup != Some(Popup::Downloads);
@@ -1110,7 +1317,8 @@ impl Browser {
                         }
                         tab.title = title;
                     }
-                    EngineEvent::Progress(p) => tab.progress = p,
+                    // One that closes loads an empty page last.
+                    EngineEvent::Progress(p) => tab.progress = p.filter(|_| !tab.leaving),
                     EngineEvent::Connection(c) => tab.connection = c,
                     EngineEvent::Unused(key) => {
                         return self.handle(match key {
@@ -1144,6 +1352,13 @@ impl Browser {
                         let text = if let engine::DialogKind::Prompt(text) = &kind { text.clone() } else { String::new() };
                         let types = matches!(kind, engine::DialogKind::Prompt(_));
                         tab.dialog = Some(PageDialog { id, kind, message, text });
+                        if tab.leaving {
+                            let id = tab.id;
+                            let at = self.tabs.iter().position(|t| t.id == id).unwrap_or(0);
+                            if at != self.active {
+                                self.select(at);
+                            }
+                        }
                         if types {
                             return Task::batch([operation::focus(DIALOG), operation::text_input::select_all(DIALOG)]);
                         }
@@ -1162,22 +1377,19 @@ impl Browser {
                         tab.recording = false;
                         tab.crashed = Some(why);
                     }
-                    EngineEvent::Closed => {
-                        let id = tab.id;
-                        return self.close_tab(id);
-                    }
+                    EngineEvent::Closed => return self.page_closed(view),
                     EngineEvent::Ask(ask) => tab.asks.push(ask),
                     EngineEvent::AskOver(id) => tab.asks.retain(|a| a.id != id),
                     EngineEvent::Recording(on) => tab.recording = on,
                     EngineEvent::Permissions(list) => tab.permissions = list,
-                    EngineEvent::Download(_) | EngineEvent::OpenedAgain(_) | EngineEvent::Extensions(_) | EngineEvent::Rules => {}
+                    EngineEvent::Download(_) | EngineEvent::OpenedAgain(_) | EngineEvent::Extensions(_) | EngineEvent::Rules | EngineEvent::WouldAsk(_) => {}
                     EngineEvent::NothingToShow => {
                         // Back to the tab it was opened from, which is the one before.
                         tab.page = Page::NewTab;
                         let id = tab.id;
                         let index = self.tabs.iter().position(|t| t.id == id).unwrap_or(0);
                         let was_active = index == self.active;
-                        let task = self.close_tab(id);
+                        let task = self.drop_tab(id);
                         if was_active && index > 0 {
                             self.select(index - 1);
                         }
@@ -1653,8 +1865,21 @@ impl Browser {
                 }
             }
             Message::DialogDone(id, ok) => {
-                if let Some(d) = self.tab_mut().dialog.take_if(|d| d.id == id) {
+                let tab = self.tab_mut();
+                if let Some(d) = tab.dialog.take_if(|d| d.id == id) {
+                    let leaving = tab.leaving;
+                    if leaving {
+                        (tab.leaving, tab.agreed) = (ok, ok);
+                        tab.then.take_if(|_| !ok);
+                    }
                     self.send_active(Command::Reply(id, ok.then_some(d.text)));
+                    if leaving && !ok {
+                        self.stay();
+                    }
+                    // Another one that waits, from closing several tabs at once.
+                    if leaving && let Some(next) = self.tabs.iter().position(|t| t.leaving && t.dialog.is_some()) {
+                        self.select(next);
+                    }
                 }
             }
             Message::Answer(id, answer) => {
@@ -1832,25 +2057,19 @@ impl Browser {
                     self.popup = Some(Popup::Downloads);
                     return Task::none();
                 }
-                if let Some(c) = chromium::get() {
-                    c.closing();
+                if let Some(q) = &self.quitting {
+                    // A question is on screen, or the engine has had its time to answer.
+                    if let Some(asked) = self.tabs.iter().position(|t| t.leaving && t.dialog.is_some()) {
+                        self.select(asked);
+                    } else if q.since.elapsed() > Duration::from_secs(2) {
+                        return self.quit_now();
+                    }
+                    return Task::none();
                 }
-                places::flush();
-                if self.settings.restore_tabs && !self.settings.clear_on_exit {
-                    let open = self.tabs.iter().filter(|t| t.page == Page::Web && !t.private).map(|t| session::Saved { url: t.url.clone(), engine: t.engine, pinned: t.pinned });
-                    session::save(&open.collect::<Vec<_>>());
-                } else {
-                    session::forget();
+                if !self.engines.who_asks() {
+                    return self.quit_now();
                 }
-                if self.settings.clear_on_exit {
-                    places::forget_history();
-                    places::flush();
-                }
-                self.engines.close_all();
-                if let Some(c) = chromium::get() {
-                    c.detach();
-                }
-                return iced::exit();
+                self.quitting = Some(Quitting { since: Instant::now(), left: None, session: self.open_tabs(), gone: vec![] });
             }
         }
         Task::none()

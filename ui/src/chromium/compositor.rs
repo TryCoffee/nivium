@@ -69,8 +69,8 @@ pub enum ToCompositor {
     Place(i32, i32),
     /// The next bubble of this page is an extension's popup: it goes under the toolbar's buttons.
     Corner(ViewId),
-    /// Chromium is about to open a window of its own for this page. Its windows do not say what they are.
-    Coming(ViewId, Coming),
+    /// Chromium is about to open the developer tools of this page. Its windows do not say what they are.
+    DevTools(ViewId),
     /// Where the link under the pointer leads; `None`: there is none.
     Label(ViewId, Option<super::label::Label>),
     /// The UI's own window shows in the page area (or no longer does). Answered once the
@@ -89,13 +89,6 @@ pub enum ToCompositor {
 }
 
 pub use crate::remote::protocol::APP_ID_PREFIX;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Coming {
-    /// "Leave this page?"
-    Question,
-    DevTools,
-}
 
 /// One frame of a page (`popup` 0) or of one of its popups.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -221,7 +214,8 @@ pub struct State {
     blurred: Vec<[i32; 4]>,
     /// See `ToCompositor::Corner`.
     corner: Option<(ViewId, Instant)>,
-    coming: Option<(ViewId, Coming, Instant)>,
+    /// See `ToCompositor::DevTools`.
+    tools_coming: Option<(ViewId, Instant)>,
     beneath: bool,
     /// Chromium's requests for display times, by the frame they ask about.
     awaiting: HashMap<FrameId, Vec<PresentationFeedbackCallback>>,
@@ -435,7 +429,7 @@ impl State {
                     }));
                 }
             }
-            ToCompositor::Coming(view, what) => self.coming = Some((view, what, Instant::now())),
+            ToCompositor::DevTools(view) => self.tools_coming = Some((view, Instant::now())),
             ToCompositor::Place(x, y) => {
                 self.place = (x, y);
                 if let Some(d) = &self.desktop {
@@ -823,10 +817,10 @@ impl CompositorHandler for State {
                     self.map(view, toplevel);
                 }
                 // One we were told about.
-                None if ours && let Some((view, what, since)) = self.coming.take() && since.elapsed() < Duration::from_secs(5) && self.windows.contains_key(&view) => {
+                None if ours && let Some((view, since)) = self.tools_coming.take() && since.elapsed() < Duration::from_secs(5) && self.windows.contains_key(&view) => {
                     self.ours.retain(|o| *o != surface.id());
                     let dialog = self.unmapped.remove(i);
-                    self.dialog(view, dialog, what == Coming::DevTools);
+                    self.dialog(view, dialog, true);
                 }
                 // A window of its own for an extension's page: a tab of ours takes over (see
                 // `PageNavigation::on_before_browse`); never shown.
@@ -1260,7 +1254,7 @@ pub fn start(
                     desktop: None,
                     place: (0, 0),
                     corner: None,
-                    coming: None,
+                    tools_coming: None,
                     blurred: vec![],
                     ours: vec![],
                     beneath: true,

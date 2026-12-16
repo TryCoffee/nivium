@@ -12,3 +12,4 @@ for c in plain plain servo; do
   go t $c "wait 5000; ctrl 16; wait 9500" $U/trackers.html; wait $!
   grep -aq 'did not shut down' "$RAW/kit.app.log" && echo "   Chromium did not end by itself"
 done
+exit 0
