@@ -20,5 +20,5 @@ export DBUS_SESSION_BUS_ADDRESS; [ -n "$bus" ] || { echo "no private bus"; exit 
 setsid -f "$0" --after $$ "$bus" > /dev/null 2>&1 < /dev/null
 printf test | gnome-keyring-daemon --unlock --components=secrets >/dev/null 2>&1
 [ -z "$BEFORE" ] || "$BEFORE"
-[ -z "$PIDFILE" ] || echo $$ > "$PIDFILE"
+[ -z "$PIDFILE" ] || { echo $$ > "$PIDFILE"; echo "$XDG_RUNTIME_DIR" > "$PIDFILE.desktop"; }
 exec "$@"

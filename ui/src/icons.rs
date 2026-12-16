@@ -44,6 +44,10 @@ icons! {
     Tabs => r#"<rect x="4" y="7" width="16" height="12" rx="2"/><path d="M8 4h12v12"/>"#,
     Muted => r#"<path d="M4 10v4h3l5 4V6L7 10z"/><path d="M16 10l4 4M20 10l-4 4"/>"#,
     Check => r#"<path d="M5 12l5 5 9-10"/>"#,
+    Sliders => r#"<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>"#,
+    Layers => r#"<path d="M12 4l8 4-8 4-8-4z"/><path d="M4 12l8 4 8-4M4 16l8 4 8-4"/>"#,
+    Funnel => r#"<path d="M4 5h16l-6 7v6l-4 2v-8z"/>"#,
+    Palette => r#"<path d="M12 4a8 8 0 0 0 0 16c1.2 0 1.6-.9 1.2-1.8-.5-1.1.2-2.2 1.5-2.2H17a3 3 0 0 0 3-3c0-5-3.6-9-8-9z"/><circle cx="8" cy="11" r=".5"/><circle cx="12" cy="8" r=".5"/><circle cx="16" cy="11" r=".5"/>"#,
     Settings => r#"<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/>"#,
 }
 

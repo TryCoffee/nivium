@@ -5,3 +5,4 @@
 /target-fp
 /engines/*/target*
 /engines/servo/patched
+__pycache__/

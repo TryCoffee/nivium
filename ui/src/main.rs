@@ -47,6 +47,7 @@ pub const ADDRESS: &str = "address";
 pub const NEW_TAB_SEARCH: &str = "new-tab-search";
 pub const FIND: &str = "find";
 pub const DIALOG: &str = "dialog";
+pub const SETTINGS: &str = "settings";
 
 fn main() -> iced::Result {
     // CEF runs its helper processes (renderer, GPU, ...) from this same binary.
@@ -87,13 +88,76 @@ pub struct TabId(u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     NewTab,
-    Settings,
-    Passwords,
+    Settings(Category),
+    Web,
+}
+
+/// A part of the settings, chosen in their column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Category {
+    General,
+    Engines,
+    Privacy,
     /// Which filter lists to block by.
     Filters,
-    History,
+    Passwords,
     Bookmarks,
-    Web,
+    History,
+    Appearance,
+}
+
+impl Category {
+    pub const ALL: [Category; 8] = [Category::General, Category::Engines, Category::Privacy, Category::Filters, Category::Passwords, Category::Bookmarks, Category::History, Category::Appearance];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Category::General => "General",
+            Category::Engines => "Engines",
+            Category::Privacy => "Privacy",
+            Category::Filters => "Filter lists",
+            Category::Passwords => "Passwords",
+            Category::Bookmarks => "Bookmarks",
+            Category::History => "History",
+            Category::Appearance => "Appearance",
+        }
+    }
+
+    pub fn icon(self) -> icons::Icon {
+        use icons::Icon;
+        match self {
+            Category::General => Icon::Sliders,
+            Category::Engines => Icon::Layers,
+            Category::Privacy => Icon::Shield,
+            Category::Filters => Icon::Funnel,
+            Category::Passwords => Icon::Key,
+            Category::Bookmarks => Icon::Star,
+            Category::History => Icon::Clock,
+            Category::Appearance => Icon::Palette,
+        }
+    }
+
+    pub fn address(self) -> &'static str {
+        match self {
+            Category::General => "browser://settings/general",
+            Category::Engines => "browser://settings/engines",
+            Category::Privacy => "browser://settings/privacy",
+            Category::Filters => "browser://settings/filters",
+            Category::Passwords => "browser://settings/passwords",
+            Category::Bookmarks => "browser://settings/bookmarks",
+            Category::History => "browser://settings/history",
+            Category::Appearance => "browser://settings/appearance",
+        }
+    }
+
+    /// The category of a settings address; the pages it once had of its own are in it, too.
+    fn at(url: &str) -> Option<Category> {
+        let url = url.trim_end_matches('/');
+        if url == "browser://settings" {
+            return Some(Category::General);
+        }
+        let old = |c: &Category| matches!(c, Category::Filters | Category::Passwords | Category::Bookmarks | Category::History) && url.strip_prefix("browser://") == c.address().strip_prefix("browser://settings/");
+        Category::ALL.into_iter().find(|c| url == c.address() || old(c))
+    }
 }
 
 /// A dropdown or menu of the page that we draw.
@@ -243,11 +307,7 @@ impl Tab {
     pub fn label(&self) -> &str {
         match self.page {
             Page::NewTab => "New tab",
-            Page::Settings => "Settings",
-            Page::Passwords => "Passwords",
-            Page::Filters => "Filter lists",
-            Page::History => "History",
-            Page::Bookmarks => "Bookmarks",
+            Page::Settings(_) => "Settings",
             Page::Web if !self.title.is_empty() => &self.title,
             Page::Web => &self.url,
         }
@@ -295,7 +355,11 @@ pub struct Browser {
     pub offer: Option<usize>,
     /// The search engine's suggestions for this text.
     suggested: (String, Vec<String>),
-    /// The history and bookmarks pages: their search.
+    /// The settings' search.
+    pub settings_query: String,
+    /// When another category of the settings was chosen: its content arrives.
+    pub settings_switched: Option<Instant>,
+    /// The history, bookmarks and filter lists: their search.
     pub places_query: String,
     /// The start page's picture, kept ready: new tabs open with it at once.
     pub scene: Option<iced::widget::image::Allocation>,
@@ -473,12 +537,10 @@ pub enum Message {
     ForgetVisit(String),
     ForgetHistory,
     ForgetBookmark(String),
-    OpenPage(Page),
     /// A saved login picked under a login field; `None`: a new password.
     PickLogin(Option<String>),
     /// Keep the login a form sent (`Some(true)`), not now (`Some(false)`), never for this site (`None`).
     SaveLogin(Option<bool>),
-    OpenPasswords,
     PasswordsQuery(String),
     ShowPassword(String, String),
     CopyPassword(String, String),
@@ -487,7 +549,9 @@ pub enum Message {
     /// A page of Chromium's own, or any other in a new tab.
     OpenNew(&'static str),
 
-    OpenSettings,
+    /// Opens the settings, or brings them to the front, at this category.
+    OpenSettings(Category),
+    SettingsQuery(String),
     ImportsFound(Vec<import::Profile>),
     /// Imports from this profile (its id).
     Import(String),
@@ -604,6 +668,8 @@ impl Browser {
             offer: None,
             suggested: (String::new(), vec![]),
             places_query: String::new(),
+            settings_query: String::new(),
+            settings_switched: None,
             scene: None,
             scene_before: None,
             scene_since: Instant::now(),
@@ -1037,17 +1103,8 @@ impl Browser {
 
     /// Loads an address in the active tab, in the engine its site asks for.
     fn navigate(&mut self, url: String) -> Task<Message> {
-        if url == "browser://settings" {
-            return self.handle(Message::OpenSettings);
-        }
-        if url == "browser://passwords" {
-            return self.handle(Message::OpenPasswords);
-        }
-        if url == "browser://history" {
-            return self.handle(Message::OpenPage(Page::History));
-        }
-        if url == "browser://bookmarks" {
-            return self.handle(Message::OpenPage(Page::Bookmarks));
+        if let Some(category) = Category::at(&url) {
+            return self.handle(Message::OpenSettings(category));
         }
         let site = address::site(&url);
         // A rule for the site, else what was picked for this tab, else the default.
@@ -1199,6 +1256,7 @@ impl Browser {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        let key = matches!(message, Message::Unclaimed { .. } | Message::KeyReleased(_));
         let task = self.handle(message);
         let tab = self.tab();
         let page = tab.view.filter(|_| tab.page == Page::Web && tab.crashed.is_none() && tab.engine.available());
@@ -1207,6 +1265,9 @@ impl Browser {
         let ours = drawn || self.popup.is_some() || self.editing.is_some() || self.address_pending.is_some();
         let offering = self.editing.is_some() && !self.offers.is_empty() && tab.page == Page::Web;
         direct::aim(ready.filter(|_| !drawn), ready.filter(|_| self.page_focused && !ours));
+        if key {
+            direct::arrived();
+        }
         // The page lies on top of our window only while it is there and nothing of ours is over it.
         // Fullscreen: a page over all of our window would leave it unseen, and the desktop then stops
         // giving it frames (seen with sway): beneath it, the page still shows through the hole.
@@ -1712,17 +1773,6 @@ impl Browser {
             Message::ForgetBookmark(url) => {
                 places::toggle_bookmark(&url, "");
             }
-            Message::OpenPage(page) => {
-                self.popup = None;
-                self.places_query.clear();
-                if let Some(i) = self.tabs.iter().position(|t| t.page == page) {
-                    self.select(i);
-                } else {
-                    let task = self.new_tab(false, None);
-                    self.tab_mut().page = page;
-                    return task.discard();
-                }
-            }
             Message::AddressSubmitted => {
                 self.address_pending = None;
                 let offer = self.offer.and_then(|i| self.offers.get(i).cloned());
@@ -1997,18 +2047,6 @@ impl Browser {
                     }
                 }
             }
-            Message::OpenPasswords => {
-                self.popup = None;
-                self.passwords_query.clear();
-                self.password_shown = None;
-                if let Some(i) = self.tabs.iter().position(|t| t.page == Page::Passwords) {
-                    self.select(i);
-                } else {
-                    let task = self.new_tab(false, None);
-                    self.tab_mut().page = Page::Passwords;
-                    return task.discard();
-                }
-            }
             Message::PasswordsQuery(q) => self.passwords_query = q,
             Message::ShowPassword(origin, name) => {
                 let pair = (origin, name);
@@ -2036,17 +2074,30 @@ impl Browser {
                 }
             }
 
-            Message::OpenSettings => {
+            Message::OpenSettings(category) => {
                 self.popup = None;
-                if let Some(i) = self.tabs.iter().position(|t| t.page == Page::Settings) {
+                // Each category starts without a search, and with no password shown.
+                (self.places_query, self.passwords_query, self.password_shown) = (String::new(), String::new(), None);
+                let searched = !std::mem::take(&mut self.settings_query).is_empty();
+                let top = operation::scrollable::snap_to(SETTINGS, operation::scrollable::RelativeOffset::START, operation::Animation::Instant);
+                if let Some(i) = self.tabs.iter().position(|t| matches!(t.page, Page::Settings(_))) {
                     self.select(i);
-                } else {
-                    let task = self.new_tab(false, None);
-                    self.tab_mut().page = Page::Settings;
-                    let (done, found) = iced::futures::channel::oneshot::channel();
-                    std::thread::spawn(move || drop(done.send(import::found())));
-                    return Task::batch([task.discard(), Task::perform(found, |found| Message::ImportsFound(found.unwrap_or_default()))]);
+                    let tab = self.tab_mut();
+                    if searched || tab.page != Page::Settings(category) {
+                        tab.page = Page::Settings(category);
+                        self.settings_switched = Some(Instant::now());
+                    }
+                    return top;
                 }
+                let task = self.new_tab(false, None);
+                self.tab_mut().page = Page::Settings(category);
+                let (done, found) = iced::futures::channel::oneshot::channel();
+                std::thread::spawn(move || drop(done.send(import::found())));
+                return Task::batch([task.discard(), Task::perform(found, |found| Message::ImportsFound(found.unwrap_or_default()))]);
+            }
+            Message::SettingsQuery(query) => {
+                self.settings_query = query;
+                return operation::scrollable::snap_to(SETTINGS, operation::scrollable::RelativeOffset::START, operation::Animation::Instant);
             }
             Message::ImportsFound(found) => {
                 let mut before = std::mem::take(&mut self.imports);
@@ -2197,7 +2248,7 @@ impl Browser {
                 }
             }
             Shortcut::Find => Some(Message::FindOpen),
-            Shortcut::Settings => Some(Message::OpenSettings),
+            Shortcut::Settings => Some(Message::OpenSettings(Category::General)),
             Shortcut::ZoomIn => Some(Message::ZoomBy(0.1)),
             Shortcut::ZoomOut => Some(Message::ZoomBy(-0.1)),
             Shortcut::ZoomReset => Some(Message::ZoomReset),
@@ -2217,8 +2268,8 @@ impl Browser {
             }
             Shortcut::Print => Some(Message::Print),
             Shortcut::Save => Some(Message::SavePage),
-            Shortcut::History => Some(Message::OpenPage(Page::History)),
-            Shortcut::Bookmarks => Some(Message::OpenPage(Page::Bookmarks)),
+            Shortcut::History => Some(Message::OpenSettings(Category::History)),
+            Shortcut::Bookmarks => Some(Message::OpenSettings(Category::Bookmarks)),
             Shortcut::Quit => Some(Message::Quit),
         };
         message.map_or_else(Task::none, |m| self.handle(m))
@@ -2309,7 +2360,10 @@ fn shortcuts(event: iced::Event, status: iced::event::Status, _window: window::I
         iced::Event::Window(window::Event::Unfocused) => return Some(Message::WindowFocus(false)),
         iced::Event::Window(window::Event::Resized(size)) => return Some(Message::WindowSize(size)),
         iced::Event::Keyboard(keyboard::Event::KeyReleased { physical_key, .. }) => {
-            return keys::evdev(physical_key).filter(|code| !direct::key(*code, false)).map(Message::KeyReleased);
+            return keys::evdev(physical_key).filter(|code| !direct::key(*code, false)).map(|code| {
+                direct::queued();
+                Message::KeyReleased(code)
+            });
         }
         iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers: m, text, physical_key, repeat, .. }) => {
             if let Some(s) = shortcut_for(&key, m) {
@@ -2330,6 +2384,7 @@ fn shortcuts(event: iced::Event, status: iced::event::Status, _window: window::I
                 if paste {
                     direct::pause();
                 }
+                direct::queued();
                 return Some(Message::Unclaimed { code, text: text.map(|t| t.to_string()), repeat, paste });
             }
         }
@@ -2386,4 +2441,24 @@ fn shortcut_for(key: &Key, m: keyboard::Modifiers) -> Option<Shortcut> {
         Key::Named(Named::Escape) => S::Escape,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Category;
+
+    #[test]
+    fn settings_addresses() {
+        for c in Category::ALL {
+            assert_eq!(Category::at(c.address()), Some(c));
+        }
+        assert_eq!(Category::at("browser://settings"), Some(Category::General));
+        assert_eq!(Category::at("browser://settings/"), Some(Category::General));
+        // The pages of their own there once were.
+        assert_eq!(Category::at("browser://passwords"), Some(Category::Passwords));
+        assert_eq!(Category::at("browser://filters/"), Some(Category::Filters));
+        assert_eq!(Category::at("browser://general"), None);
+        assert_eq!(Category::at("browser://settings/nothing"), None);
+        assert_eq!(Category::at("https://example.com/settings/history"), None);
+    }
 }

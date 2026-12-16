@@ -7,7 +7,7 @@ use crate::icons::Icon;
 use crate::settings::{self, Drm, SearchEngine, StartPicture, ThemeChoice};
 use crate::style::Look;
 use crate::{ImportState, LoginMenu, Offer, SaveLogin, TabAction, TabMenu, passwords, places};
-use crate::{ADDRESS, Browser, DIALOG, FIND, Message, NEW_TAB_SEARCH, Page, PageDialog, PageMenu, Popup, SettingChange, Tab, address, blocker, certificate, clock, lists, motion, scene};
+use crate::{ADDRESS, Browser, Category, DIALOG, FIND, Message, NEW_TAB_SEARCH, Page, PageDialog, PageMenu, Popup, SETTINGS, SettingChange, Tab, address, blocker, certificate, clock, lists, motion, scene};
 use iced::widget::{
     button, center, checkbox, column, container, hover, image, mouse_area, pick_list, popover, row, rule, scrollable, shader, space,
     stack, svg, text, text_input, transition,
@@ -180,7 +180,7 @@ impl Browser {
                 })
                 .boxed()
         } else {
-            icon(match tab.page { Page::Settings => Icon::Settings, Page::Passwords => Icon::Key, Page::Filters => Icon::Shield, Page::History => Icon::Clock, Page::Bookmarks => Icon::Star, _ => Icon::Search }, look.muted, 14.0)
+            icon(if matches!(tab.page, Page::Settings(_)) { Icon::Settings } else { Icon::Search }, look.muted, 14.0)
         }
     }
 
@@ -306,11 +306,7 @@ impl Browser {
         let value: &str = match (&self.editing, tab.page) {
             (Some(text), _) => text,
             (None, Page::Web) => &tab.shown,
-            (None, Page::Settings) => "browser://settings",
-            (None, Page::Passwords) => "browser://passwords",
-            (None, Page::Filters) => "browser://filters",
-            (None, Page::History) => "browser://history",
-            (None, Page::Bookmarks) => "browser://bookmarks",
+            (None, Page::Settings(category)) => category.address(),
             (None, Page::NewTab) => "",
         };
         let input = text_input(self.settings.search.placeholder(), value)
@@ -419,7 +415,7 @@ impl Browser {
         }
         let clear = button(text("Clear all history").size(12)).padding(Padding::from([5, 10])).style(look.row(false)).on_press(Message::ForgetHistory);
         let note = if self.settings.clear_on_exit { "Cleared when the browser closes (Settings)." } else { "Kept on this computer only." };
-        library(look, "History", "Search history", note, &self.places_query, list, Some(clear.boxed()))
+        library(look, Category::History.name(), "Search history", note, &self.places_query, list, Some(clear.boxed()))
     }
 
     fn bookmarks_page(&self, look: Look) -> Element<'_, Message> {
@@ -431,12 +427,22 @@ impl Browser {
         if found.is_empty() {
             list = list.push(text(if self.places_query.is_empty() { "No bookmarks yet. The star in the address bar, or Ctrl+D, keeps a page here." } else { "Nothing found." }).size(13).color(look.muted).boxed());
         }
-        library(look, "Bookmarks", "Search bookmarks", "Kept on this computer only.", &self.places_query, list, None)
+        library(look, Category::Bookmarks.name(), "Search bookmarks", "Kept on this computer only.", &self.places_query, list, None)
     }
 
     fn filters_page(&self, look: Look) -> Element<'_, Message> {
+        let mut list = column![].spacing(2);
+        for part in self.filter_parts(look, &self.places_query) {
+            list = list.push(part.element());
+        }
+        let note = if self.settings.block_trackers { "Each list makes pages a little slower to check: choose what you need. They are fetched from those who keep them, and renewed by themselves." } else { "Tracker blocking is off in Settings: no list is in use." };
+        library(look, Category::Filters.name(), "Search filter lists", note, &self.places_query, list, None)
+    }
+
+    /// The lists that fit the query (all for none), then the user's own.
+    fn filter_parts(&self, look: Look, query: &str) -> Vec<Part<'_>> {
         let s = &self.settings;
-        let query = self.places_query.to_lowercase();
+        let query = query.to_lowercase();
         let fits = |texts: [&str; 2]| query.is_empty() || texts.iter().any(|t| t.to_lowercase().contains(&query));
         // How many rules; "on their way" until the list is there.
         let rules = |urls: &[&str]| match blocker::count(urls) {
@@ -446,28 +452,28 @@ impl Browser {
         let entry = |on: bool, name: &str, about: &str, count: Option<String>, change: Option<Message>| {
             let words = column![text(name.to_owned()).size(13), text(about.to_owned()).size(12).color(look.muted)].spacing(1).width(Fill);
             let line = row![checkbox(on).size(16).on_toggle_maybe(change.clone().map(|m| move |_: bool| m.clone())), words, text(count.unwrap_or_default()).size(12).color(look.muted)].spacing(12).align_y(Alignment::Center);
-            button(line).padding(Padding::from([7, 12])).width(Fill).style(look.row(false)).on_press_maybe(change).boxed()
+            Part::Line(format!("{name} {about}"), button(line).padding(Padding::from([7, 12])).width(Fill).style(look.row(false)).on_press_maybe(change).boxed())
         };
-        let mut list = column![].spacing(2);
-        let heading = |name: &'static str| container(text(name).size(12).color(look.muted)).padding(Padding { top: 12.0, right: 0.0, bottom: 4.0, left: 12.0 }).boxed();
+        let mut parts = vec![];
+        let heading = |name: &'static str| Part::Other(container(text(name).size(12).color(look.muted)).padding(Padding { top: 12.0, right: 0.0, bottom: 4.0, left: 12.0 }).boxed());
         if fits(["always in use", "easylist easyprivacy ublock origin"]) {
-            list = list.push(entry(s.block_trackers, "Ads and trackers", "Always in use. EasyList, EasyPrivacy, uBlock Origin", None, None));
+            parts.push(entry(s.block_trackers, "Ads and trackers", "Always in use. EasyList, EasyPrivacy, uBlock Origin", None, None));
         }
         for group in lists::Group::ALL {
             let some: Vec<_> = lists::ALL.iter().filter(|l| l.group == group && fits([l.name, l.about])).collect();
             if some.is_empty() {
                 continue;
             }
-            list = list.push(heading(group.name()));
+            parts.push(heading(group.name()));
             for l in some {
                 let on = l.is_on(&s.filter_lists);
-                list = list.push(entry(on, l.name, l.about, (on && s.block_trackers).then(|| rules(l.from)), Some(Message::ChooseList(l.id, !on))));
+                parts.push(entry(on, l.name, l.about, (on && s.block_trackers).then(|| rules(l.from)), Some(Message::ChooseList(l.id, !on))));
             }
         }
-        list = list.push(heading("Your own"));
+        parts.push(heading("Your own"));
         for own in s.own_lists.iter().chain(&s.own_rules) {
             let count = s.own_lists.contains(own).then(|| rules(&[own]));
-            list = list.push(
+            parts.push(Part::Other(
                 row![
                     text(own.clone()).size(13).width(Fill).wrapping(text::Wrapping::WordOrGlyph),
                     text(count.unwrap_or_default()).size(12).color(look.muted),
@@ -477,13 +483,12 @@ impl Browser {
                 .align_y(Alignment::Center)
                 .padding(Padding::from([3, 12]))
                 .boxed(),
-            );
+            ));
         }
         let typed = text_input("Address of a list (https://...), or a rule such as  example.com##.banner", &self.filter_typed).on_input(Message::FilterEdited).on_submit(Message::AddFilter).size(13).padding(9).style(look.input());
         let add = button(text("Add").size(13)).padding(Padding::from([8, 14])).style(look.row(false)).on_press(Message::AddFilter);
-        list = list.push(container(row![typed, add].spacing(8).align_y(Alignment::Center)).padding(Padding::from([4, 12])).boxed());
-        let note = if s.block_trackers { "Each list makes pages a little slower to check: choose what you need. They are fetched from those who keep them, and renewed by themselves." } else { "Tracker blocking is off in Settings: no list is in use." };
-        library(look, "Filter lists", "Search filter lists", note, &self.places_query, list, None)
+        parts.push(Part::Other(container(row![typed, add].spacing(8).align_y(Alignment::Center)).padding(Padding::from([4, 12])).boxed()));
+        parts
     }
 
     fn progress(&self, look: Look) -> Element<'_, Message> {
@@ -500,11 +505,7 @@ impl Browser {
         let tab = self.tab();
         match tab.page {
             Page::NewTab => self.new_tab_page(look),
-            Page::Settings => self.arrives(look, self.settings_page(look)),
-            Page::Passwords => self.arrives(look, self.passwords_page(look)),
-            Page::Filters => self.arrives(look, self.filters_page(look)),
-            Page::History => self.arrives(look, self.history_page(look)),
-            Page::Bookmarks => self.arrives(look, self.bookmarks_page(look)),
+            Page::Settings(category) => self.arrives(look, self.settings_page(look, category)),
             Page::Web => {
                 let Some(view) = tab.view else { return space().boxed() };
                 if let Some(why) = &tab.crashed {
@@ -661,8 +662,7 @@ impl Browser {
             let none = if self.passwords_query.is_empty() { "No saved passwords yet. When you log in somewhere, the browser offers to save it." } else { "Nothing found." };
             list = list.push(text(none).size(13).color(look.muted).boxed());
         }
-        let content = column![text("Passwords").size(24), status, search, container(list).padding(8).width(Fill).style(look.card())].spacing(16).width(Fill.max(820));
-        scrollable(container(content).center_x(Fill).padding(32)).boxed()
+        column![text(Category::Passwords.name()).size(24), status, search, container(list).padding(8).width(Fill).style(look.card())].spacing(16).width(Fill.max(820)).boxed()
     }
 
     /// alert() and its like: clearly the page's words, not ours.
@@ -787,7 +787,7 @@ impl Browser {
             if s.start_picture == StartPicture::Mountains {
                 corner = corner.push(button(text("Another picture").size(12)).padding(Padding::from([6, 12])).style(foot.plain()).on_press(Message::NextPicture).boxed());
             }
-            corner = corner.push(icon_button(foot, Icon::Settings, 15.0).on_press(Message::OpenSettings).boxed());
+            corner = corner.push(icon_button(foot, Icon::Settings, 15.0).on_press(Message::OpenSettings(Category::General)).boxed());
             if height > 560.0 { column![top, space().height(Fill), corner].boxed() } else { column![space().height(Fill), corner].boxed() }
         });
         let content = stack![
@@ -1120,12 +1120,12 @@ impl Browser {
                 item("Page source", "Ctrl+U", Message::ViewSource),
                 item("Developer tools", "F12", Message::DevTools),
                 zoom_row,
-                item("History", "Ctrl+H", Message::OpenPage(Page::History)),
-                item("Bookmarks", "Ctrl+Shift+O", Message::OpenPage(Page::Bookmarks)),
-                item("Passwords", "", Message::OpenPasswords),
+                item("History", "Ctrl+H", Message::OpenSettings(Category::History)),
+                item("Bookmarks", "Ctrl+Shift+O", Message::OpenSettings(Category::Bookmarks)),
+                item("Passwords", "", Message::OpenSettings(Category::Passwords)),
                 item("Extensions", "", Message::OpenNew(EXTENSIONS)),
                 rule::horizontal(1),
-                item("Settings", "Ctrl+,", Message::OpenSettings),
+                item("Settings", "Ctrl+,", Message::OpenSettings(Category::General)),
                 item("Quit", "Ctrl+Q", Message::Quit),
             ]
             .spacing(2),
@@ -1161,155 +1161,214 @@ impl Browser {
         motion::drop_in(look, container(bar).padding(8).style(look.popup()).boxed(), look.popup_radius()).boxed()
     }
 
-    fn settings_page(&self, look: Look) -> Element<'_, Message> {
-        let s = &self.settings;
-        let section = |title: &'static str, body: Element<'static, Message>| -> Element<'static, Message> {
-            column![
-                text(title).size(15),
-                container(body).padding(16).width(Fill).style(look.card()),
-            ]
-            .spacing(8)
-            .boxed()
-        };
-        let line = |label: &'static str, hint: &'static str, control: Element<'static, Message>| -> Element<'static, Message> {
-            row![
-                column![text(label).size(14), text(hint).size(12).color(look.muted)].spacing(2).width(Fill),
-                control,
-            ]
-            .spacing(16)
-            .align_y(Alignment::Center)
-            .boxed()
-        };
-
-        let mut rules = column![].spacing(6);
-        if s.site_engines.is_empty() {
-            rules = rules.push(text("No site rules yet. Pick an engine for a site from the address bar.").size(12).color(look.muted).boxed());
+    /// The settings: a column of categories, and the chosen one's content, or what the search found.
+    fn settings_page(&self, look: Look, category: Category) -> Element<'_, Message> {
+        let narrow = self.size.width < NARROW_SETTINGS;
+        // Narrow, there is no room for the search field.
+        let query = if narrow { "" } else { self.settings_query.trim() };
+        let mut side = column![].spacing(2);
+        if !narrow {
+            let search = text_input("Search settings", &self.settings_query).on_input(Message::SettingsQuery).size(13).padding(8).style(look.input());
+            side = side.push(container(search).padding(Padding { bottom: 10.0, ..Padding::ZERO }).boxed());
         }
-        for (site, engine) in &s.site_engines {
-            let site_name = site.clone();
-            rules = rules.push(
-                row![
-                    text(site.clone()).size(13).width(Fill),
-                    pick_list(Some(*engine), EngineKind::ALL, EngineKind::to_string)
-                        .on_select(move |e| Message::Set(SettingChange::SiteEngine(site_name.clone(), e)))
-                        .text_size(13),
-                    icon_button(look, Icon::Close, 13.0).on_press(Message::ForgetSite(site.clone())),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center)
-                .boxed(),
-            );
+        for c in Category::ALL {
+            let chosen = c == category && query.is_empty();
+            let mark = icon(c.icon(), look.text, 16.0);
+            let entry = if narrow { mark } else { row![mark, text(c.name()).size(13)].spacing(10).align_y(Alignment::Center).boxed() };
+            side = side.push(button(entry).padding(Padding::from([8, 12])).width(Fill).style(look.row(chosen)).on_press(Message::OpenSettings(c)).boxed());
         }
-
-        let engines = column![
-            line(
-                "Default engine",
-                "Used for every site without a rule of its own.",
-                pick_list(Some(s.default_engine), EngineKind::ALL.into_iter().filter(|e| e.available()).collect::<Vec<_>>(), EngineKind::to_string)
-                    .on_select(|e| Message::Set(SettingChange::DefaultEngine(e)))
-                    .text_size(13)
-                    .boxed(),
-            ),
-            rule::horizontal(1),
-            text("Site rules").size(13).color(look.muted),
-            rules,
-        ]
-        .spacing(12);
-
-        let search = line(
-            "Search engine",
-            "Used when the address bar gets words instead of an address.",
-            pick_list(Some(s.search), SearchEngine::ALL, SearchEngine::to_string)
-                .on_select(|e| Message::Set(SettingChange::Search(e)))
-                .text_size(13)
-                .boxed(),
-        );
-
-        let fingerprinting = EngineKind::ALL.iter().any(|e| e.available() && e.resists_fingerprinting()).then(|| {
-            line("Protect from fingerprinting", "Sites recognize a computer by its graphics, sound and fonts. Each gets slightly different values, new ones each time the browser starts. If a site misbehaves, switch it off there with the shield.",
-                motion::switch(look, s.resist_fingerprinting).on_toggle(|on| Message::Set(SettingChange::ResistFingerprinting(on))).boxed())
-        });
-        let privacy = column![
-            line("Block trackers", "And most ads, which track too. Lists: EasyList, EasyPrivacy, uBlock Origin's and those for your language.",
-                motion::switch(look, s.block_trackers).on_toggle(|on| Message::Set(SettingChange::BlockTrackers(on))).boxed()),
-            line("Filter lists", "Cookie notices, YouTube Shorts, newsletters, other languages and more.",
-                button(text("Choose").size(13)).padding(Padding::from([6, 12])).style(look.row(false)).on_press(Message::OpenPage(Page::Filters)).boxed()),
-            line("Block cookies from other sites", "They follow you from site to site. Some logins need them: allow them per site with the shield.",
-                motion::switch(look, s.block_foreign_cookies).on_toggle(|on| Message::Set(SettingChange::ForeignCookies(on))).boxed()),
-            line("HTTPS only", "Encrypted connections, except on your own network. Asks before opening a site that has none.",
-                motion::switch(look, s.https_only).on_toggle(|on| Message::Set(SettingChange::HttpsOnly(on))).boxed()),
-            fingerprinting,
-            line("Protected media", "Not connected to real pages yet.",
-                motion::switch(look, s.drm == Drm::Ask).on_toggle(|on| Message::Set(SettingChange::Drm(on))).boxed()),
-            line("Clear data on exit", "Cookies, logins, history, cache and permission answers go when you close the browser.",
-                motion::switch(look, s.clear_on_exit).on_toggle(|on| Message::Set(SettingChange::ClearOnExit(on))).boxed()),
-        ]
-        .spacing(14);
-
-        let start = column![
-            line("Picture", "The mountains are drawn by the browser itself; nothing is downloaded.",
-                pick_list(Some(s.start_picture), StartPicture::ALL, StartPicture::to_string)
-                    .on_select(|p| Message::Set(SettingChange::StartPicture(p)))
-                    .text_size(13)
-                    .boxed()),
-            line("Most visited sites", "From your history, which never leaves this computer.",
-                motion::switch(look, s.start_sites).on_toggle(|on| Message::Set(SettingChange::StartSites(on))).boxed()),
-            line("Clock", "",
-                motion::switch(look, s.start_clock).on_toggle(|on| Message::Set(SettingChange::StartClock(on))).boxed()),
-            line("Number of blocked trackers and ads", "Clearing the history sets it to zero.",
-                motion::switch(look, s.start_count).on_toggle(|on| Message::Set(SettingChange::StartCount(on))).boxed()),
-        ]
-        .spacing(14);
-
-        let appearance = column![
-            line("Theme", "",
-                pick_list(Some(s.theme), ThemeChoice::ALL, ThemeChoice::to_string)
-                    .on_select(|t| Message::Set(SettingChange::Theme(t)))
-                    .text_size(13)
-                    .boxed()),
-            line("Bring tabs back", "The tabs open when the browser closed come back when it starts. Never private tabs, and not with \"Clear data on exit\".",
-                motion::switch(look, s.restore_tabs).on_toggle(|on| Message::Set(SettingChange::RestoreTabs(on))).boxed()),
-            line("Search suggestions", "Your search engine suggests searches while you type. It then hears everything typed in the address bar.",
-                motion::switch(look, s.search_suggestions).on_toggle(|on| Message::Set(SettingChange::SearchSuggestions(on))).boxed()),
-            line("Tabs on the side", "A column on the left. Drag its edge to make it wider, or narrow down to icons.",
-                motion::switch(look, s.side_tabs).on_toggle(|on| Message::Set(SettingChange::SideTabs(on))).boxed()),
-            line("True glass", "The browser's frame turns to glass over your desktop, blurred where the desktop can do it.",
-                motion::switch(look, s.glass).on_toggle(|on| Message::Set(SettingChange::Glass(on))).boxed()),
-            line("Animations", "Small movements in tabs, menus and pages. Nothing waits for them. Also off when your desktop asks for less motion.",
-                motion::switch(look, s.animations).on_toggle(|on| Message::Set(SettingChange::Animations(on))).boxed()),
-            line("Compact", "A lower tab strip.",
-                motion::switch(look, s.compact).on_toggle(|on| Message::Set(SettingChange::Compact(on))).boxed()),
-        ]
-        .spacing(14);
-
-        let note = self.default_note.clone().unwrap_or_else(|| "Opens web links from other programs.".into());
-        let default = line_owned(look, "Default browser", note,
-            button(text("Make default").size(13)).padding(Padding::from([6, 12])).style(look.row(false)).on_press(Message::MakeDefault).boxed());
-        let import = (!self.imports.is_empty()).then(|| {
-            let lines = self.imports.iter().map(|i| {
-                let control = match i.state {
-                    ImportState::Running => text("Importing...").size(13).color(look.muted).boxed(),
-                    _ => button(text("Import").size(13)).padding(Padding::from([6, 12])).style(look.row(false)).on_press(Message::Import(i.profile.id.clone())).boxed(),
-                };
-                let hint = if let ImportState::Done(note) = &i.state { note.clone() } else { i.profile.counts.to_string() };
-                line_owned(look, i.profile.name.clone(), hint, control)
-            });
-            section("Import", column(lines).spacing(14).boxed())
-        });
-        let content = column![
-            text("Settings").size(24),
-            section("General", default),
-            import,
-            section("Engines", engines.boxed()),
-            section("Search", search),
-            section("Privacy", privacy.boxed()),
-            section("Appearance", appearance.boxed()),
-            section("Start page", start.boxed()),
-        ]
-        .spacing(24)
-        .width(Fill.max(720));
-        scrollable(container(content).center_x(Fill).padding(32)).boxed()
+        let side = container(side).width(if narrow { 56 } else { 220 }).padding(Padding { top: 32.0, right: 8.0, bottom: 8.0, left: 8.0 });
+        let (content, key) = if query.is_empty() { (self.category(look, category), category as u64 + 1) } else { (self.found(look, query), 0) };
+        let content = scrollable(container(content).center_x(Fill).padding(32)).id(SETTINGS).width(Fill).height(Fill).boxed();
+        let fresh = self.settings_switched.is_some_and(|t| t.elapsed() < Duration::from_millis(350));
+        row![side, rule::vertical(1), motion::rise(look, content, key, fresh)].boxed()
     }
+
+    /// A category's content, under its name.
+    fn category(&self, look: Look, category: Category) -> Element<'_, Message> {
+        match category {
+            Category::Filters => self.filters_page(look),
+            Category::Passwords => self.passwords_page(look),
+            Category::Bookmarks => self.bookmarks_page(look),
+            Category::History => self.history_page(look),
+            _ => {
+                let mut content = column![text(category.name()).size(24)].spacing(24).width(Fill.max(720));
+                for (title, parts) in self.groups(look, category) {
+                    content = content.push(section(look, title.map(|t| text(t).size(15).boxed()), column(parts.into_iter().map(Part::element)).spacing(14), 16));
+                }
+                content.boxed()
+            }
+        }
+    }
+
+    /// The lines of every category that have all the query's words, under their category's name, which opens it.
+    fn found(&self, look: Look, query: &str) -> Element<'_, Message> {
+        let query = query.to_lowercase();
+        let has = |words: &str| {
+            let words = words.to_lowercase();
+            query.split_whitespace().all(|w| words.contains(w))
+        };
+        let mut content = column![].spacing(24).width(Fill.max(720));
+        let mut any = false;
+        for c in Category::ALL {
+            let (parts, padding, spacing) = match c {
+                Category::Filters => (self.filter_parts(look, ""), 8, 2),
+                _ => (self.groups(look, c).into_iter().flat_map(|(_, parts)| parts).collect(), 16, 14),
+            };
+            let lines: Vec<_> = parts.into_iter().filter_map(|p| if let Part::Line(words, line) = p { has(&words).then_some(line) } else { None }).collect();
+            if lines.is_empty() && !has(c.name()) {
+                continue;
+            }
+            any = true;
+            let name = button(text(c.name()).size(15)).padding(0).style(look.plain()).on_press(Message::OpenSettings(c));
+            content = if lines.is_empty() { content.push(name.boxed()) } else { content.push(section(look, Some(name.boxed()), column(lines).spacing(spacing), padding)) };
+        }
+        if !any {
+            content = content.push(text("Nothing found").size(13).color(look.muted).boxed());
+        }
+        content.boxed()
+    }
+
+    /// The settings of a category made of them, in groups (with a title or not). Others have none.
+    fn groups(&self, look: Look, category: Category) -> Vec<(Option<&'static str>, Vec<Part<'_>>)> {
+        let s = &self.settings;
+        match category {
+            Category::General => {
+                let note = self.default_note.clone().unwrap_or_else(|| "Opens web links from other programs.".into());
+                let start = vec![
+                    setting(look, "Default browser", note, button(text("Make default").size(13)).padding(Padding::from([6, 12])).style(look.row(false)).on_press(Message::MakeDefault).boxed()),
+                    setting(look, "Bring tabs back", "The tabs open when the browser closed come back when it starts. Never private tabs, and not with \"Clear data on exit\".",
+                        motion::switch(look, s.restore_tabs).on_toggle(|on| Message::Set(SettingChange::RestoreTabs(on))).boxed()),
+                ];
+                let mut groups = vec![(None, start)];
+                if !self.imports.is_empty() {
+                    let lines = self.imports.iter().map(|i| {
+                        let control = match i.state {
+                            ImportState::Running => text("Importing...").size(13).color(look.muted).boxed(),
+                            _ => button(text("Import").size(13)).padding(Padding::from([6, 12])).style(look.row(false)).on_press(Message::Import(i.profile.id.clone())).boxed(),
+                        };
+                        let hint = if let ImportState::Done(note) = &i.state { note.clone() } else { i.profile.counts.to_string() };
+                        setting(look, i.profile.name.clone(), hint, control)
+                    });
+                    groups.push((Some("Import"), lines.collect()));
+                }
+                groups.push((Some("Search"), vec![
+                    setting(look, "Search engine", "Used when the address bar gets words instead of an address.",
+                        pick_list(Some(s.search), SearchEngine::ALL, SearchEngine::to_string).on_select(|e| Message::Set(SettingChange::Search(e))).text_size(13).boxed()),
+                    setting(look, "Search suggestions", "Your search engine suggests searches while you type. It then hears everything typed in the address bar.",
+                        motion::switch(look, s.search_suggestions).on_toggle(|on| Message::Set(SettingChange::SearchSuggestions(on))).boxed()),
+                ]));
+                groups
+            }
+            Category::Engines => {
+                let mut rules = column![].spacing(6);
+                if s.site_engines.is_empty() {
+                    rules = rules.push(text("No site rules yet. Pick an engine for a site from the address bar.").size(12).color(look.muted).boxed());
+                }
+                for (site, engine) in &s.site_engines {
+                    let site_name = site.clone();
+                    rules = rules.push(
+                        row![
+                            text(site.clone()).size(13).width(Fill),
+                            pick_list(Some(*engine), EngineKind::ALL, EngineKind::to_string)
+                                .on_select(move |e| Message::Set(SettingChange::SiteEngine(site_name.clone(), e)))
+                                .text_size(13),
+                            icon_button(look, Icon::Close, 13.0).on_press(Message::ForgetSite(site.clone())),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center)
+                        .boxed(),
+                    );
+                }
+                vec![(None, vec![
+                    setting(look, "Default engine", "Used for every site without a rule of its own.",
+                        pick_list(Some(s.default_engine), EngineKind::ALL.into_iter().filter(|e| e.available()).collect::<Vec<_>>(), EngineKind::to_string)
+                            .on_select(|e| Message::Set(SettingChange::DefaultEngine(e)))
+                            .text_size(13)
+                            .boxed()),
+                    Part::Other(rule::horizontal(1).boxed()),
+                    Part::Other(text("Site rules").size(13).color(look.muted).boxed()),
+                    Part::Other(rules.boxed()),
+                ])]
+            }
+            Category::Privacy => {
+                let mut lines = vec![
+                    setting(look, "Block trackers", "And most ads, which track too. Lists: EasyList, EasyPrivacy, uBlock Origin's and those for your language.",
+                        motion::switch(look, s.block_trackers).on_toggle(|on| Message::Set(SettingChange::BlockTrackers(on))).boxed()),
+                    setting(look, "Filter lists", "Cookie notices, YouTube Shorts, newsletters, other languages and more.",
+                        button(text("Choose").size(13)).padding(Padding::from([6, 12])).style(look.row(false)).on_press(Message::OpenSettings(Category::Filters)).boxed()),
+                    setting(look, "Block cookies from other sites", "They follow you from site to site. Some logins need them: allow them per site with the shield.",
+                        motion::switch(look, s.block_foreign_cookies).on_toggle(|on| Message::Set(SettingChange::ForeignCookies(on))).boxed()),
+                    setting(look, "HTTPS only", "Encrypted connections, except on your own network. Asks before opening a site that has none.",
+                        motion::switch(look, s.https_only).on_toggle(|on| Message::Set(SettingChange::HttpsOnly(on))).boxed()),
+                ];
+                if EngineKind::ALL.iter().any(|e| e.available() && e.resists_fingerprinting()) {
+                    lines.push(setting(look, "Protect from fingerprinting", "Sites recognize a computer by its graphics, sound and fonts. Each gets slightly different values, new ones each time the browser starts. If a site misbehaves, switch it off there with the shield.",
+                        motion::switch(look, s.resist_fingerprinting).on_toggle(|on| Message::Set(SettingChange::ResistFingerprinting(on))).boxed()));
+                }
+                lines.push(setting(look, "Protected media", "Not connected to real pages yet.",
+                    motion::switch(look, s.drm == Drm::Ask).on_toggle(|on| Message::Set(SettingChange::Drm(on))).boxed()));
+                lines.push(setting(look, "Clear data on exit", "Cookies, logins, history, cache and permission answers go when you close the browser.",
+                    motion::switch(look, s.clear_on_exit).on_toggle(|on| Message::Set(SettingChange::ClearOnExit(on))).boxed()));
+                vec![(None, lines)]
+            }
+            Category::Appearance => vec![
+                (None, vec![
+                    setting(look, "Theme", "",
+                        pick_list(Some(s.theme), ThemeChoice::ALL, ThemeChoice::to_string).on_select(|t| Message::Set(SettingChange::Theme(t))).text_size(13).boxed()),
+                    setting(look, "Tabs on the side", "A column on the left. Drag its edge to make it wider, or narrow down to icons.",
+                        motion::switch(look, s.side_tabs).on_toggle(|on| Message::Set(SettingChange::SideTabs(on))).boxed()),
+                    setting(look, "True glass", "The browser's frame turns to glass over your desktop, blurred where the desktop can do it.",
+                        motion::switch(look, s.glass).on_toggle(|on| Message::Set(SettingChange::Glass(on))).boxed()),
+                    setting(look, "Compact", "A lower tab strip.",
+                        motion::switch(look, s.compact).on_toggle(|on| Message::Set(SettingChange::Compact(on))).boxed()),
+                    setting(look, "Animations", "Small movements in tabs, menus and pages. Nothing waits for them. Also off when your desktop asks for less motion.",
+                        motion::switch(look, s.animations).on_toggle(|on| Message::Set(SettingChange::Animations(on))).boxed()),
+                ]),
+                (Some("Start page"), vec![
+                    setting(look, "Picture", "The mountains are drawn by the browser itself; nothing is downloaded.",
+                        pick_list(Some(s.start_picture), StartPicture::ALL, StartPicture::to_string).on_select(|p| Message::Set(SettingChange::StartPicture(p))).text_size(13).boxed()),
+                    setting(look, "Most visited sites", "From your history, which never leaves this computer.",
+                        motion::switch(look, s.start_sites).on_toggle(|on| Message::Set(SettingChange::StartSites(on))).boxed()),
+                    setting(look, "Clock", "",
+                        motion::switch(look, s.start_clock).on_toggle(|on| Message::Set(SettingChange::StartClock(on))).boxed()),
+                    setting(look, "Number of blocked trackers and ads", "Clearing the history sets it to zero.",
+                        motion::switch(look, s.start_count).on_toggle(|on| Message::Set(SettingChange::StartCount(on))).boxed()),
+                ]),
+            ],
+            Category::Filters | Category::Passwords | Category::Bookmarks | Category::History => vec![],
+        }
+    }
+}
+
+/// Narrower windows show the settings' categories by their icons only.
+const NARROW_SETTINGS: f32 = 900.0;
+
+/// A piece of a settings category.
+enum Part<'a> {
+    /// A line the settings' search finds, by these words (its label and hint).
+    Line(String, Element<'a, Message>),
+    /// Headings and the like: only in the category itself.
+    Other(Element<'a, Message>),
+}
+
+impl<'a> Part<'a> {
+    fn element(self) -> Element<'a, Message> {
+        match self {
+            Part::Line(_, element) | Part::Other(element) => element,
+        }
+    }
+}
+
+/// A settings line, found by its label and hint.
+fn setting<'a>(look: Look, label: impl Into<String>, hint: impl Into<String>, control: Element<'a, Message>) -> Part<'a> {
+    let (label, hint) = (label.into(), hint.into());
+    Part::Line(format!("{label} {hint}"), line_owned(look, label, hint, control))
+}
+
+/// Settings in a card, with a heading above it or not.
+fn section<'a>(look: Look, heading: Option<Element<'a, Message>>, body: iced::widget::Column<Element<'a, Message>>, padding: u16) -> Element<'a, Message> {
+    column![heading, container(body).padding(padding).width(Fill).style(look.card())].spacing(8).boxed()
 }
 
 /// What a new tab shows besides its search field, fading in (0 to 1) after some milliseconds.
@@ -1332,12 +1391,11 @@ fn extension_icon<'a>(look: Look, e: &Extension, size: f32, lit: bool) -> Elemen
     }
 }
 
-/// A history or bookmarks page: a search over a list.
+/// A category that is a list with a search of its own.
 fn library<'a>(look: Look, title: &'static str, placeholder: &'static str, note: &'static str, query: &'a str, list: iced::widget::Column<Element<'a, Message>>, extra: Option<Element<'a, Message>>) -> Element<'a, Message> {
     let search = text_input(placeholder, query).on_input(Message::PlacesQuery).size(14).padding(10).style(look.input());
     let head = row![column![text(title).size(24), text(note).size(12).color(look.muted)].spacing(4).width(Fill)].push(extra.unwrap_or_else(|| space().boxed())).align_y(Alignment::Center);
-    let content = column![head, search, container(list).padding(8).width(Fill).style(look.card())].spacing(16).width(Fill.max(820));
-    scrollable(container(content).center_x(Fill).padding(32)).boxed()
+    column![head, search, container(list).padding(8).width(Fill).style(look.card())].spacing(16).width(Fill.max(820)).boxed()
 }
 
 /// One page in a list: opens on a click, with a button that takes it out.
@@ -1401,7 +1459,7 @@ fn labelled<'a>(look: Look, on: bool, label: String, works: bool, change: impl F
     line.spacing(10).align_y(Alignment::Center).boxed()
 }
 
-/// A settings line whose words are made at run time.
+/// A settings line: its label, a few words on it, and its control at the right.
 fn line_owned<'a>(look: Look, label: impl text::IntoFragment<'a>, hint: String, control: Element<'a, Message>) -> Element<'a, Message> {
     row![column![text(label).size(14), text(hint).size(12).color(look.muted)].spacing(2).width(Fill), control].spacing(16).align_y(Alignment::Center).boxed()
 }

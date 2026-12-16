@@ -3,7 +3,7 @@
 #   until N [COUNTx] REGEX   go on once that many lines of the pages' reports match, after N seconds at the latest
 #   served N [COUNTx] REGEX  the same, for the pages asked for
 #   exists N FILE            the same, once the file is there
-#   do FILE                  runs this script, with the browser's XDG_RUNTIME_DIR, and goes on when it has ended
+#   do FILE                  runs this script in the test desktop (its XDG_RUNTIME_DIR, SWAYSOCK), goes on when it has ended
 #   gone N                   the same, once nothing of the browser is left
 # At the end it notes what is left of the browser (WORK/left) and stops it. WORK/late: what did not happen in time.
 # How: the probe writes a screenshot into a pipe, which blocks until somebody reads it.
@@ -21,7 +21,10 @@ def lines(file, count, what):
     with open(work + file, errors='replace') as f: return sum(bool(re.search(what, l)) for l in f) >= count
 def run(file):
     env = dict(v.split('=', 1) for v in open('/proc/' + open(work + '/pid').read().strip() + '/environ', errors='replace').read().split('\0') if '=' in v)
-    return subprocess.run(['bash', file], env=os.environ | {'XDG_RUNTIME_DIR': env['XDG_RUNTIME_DIR']}).returncode == 0
+    test = {k: env[k] for k in ('XDG_RUNTIME_DIR', 'LATENCY_BENCH', 'SWAYSOCK', 'WAYLAND_DISPLAY') if k in env}
+    # The test desktop's own: never the real one.
+    if test.get('LATENCY_BENCH') != test['XDG_RUNTIME_DIR'] or not test.get('SWAYSOCK', test['XDG_RUNTIME_DIR']).startswith(test['XDG_RUNTIME_DIR'] + '/'): return False
+    return subprocess.run(['bash', file], env=os.environ | test).returncode == 0
 gates, script = [], []
 for c in (c.strip().replace('@/', work + '/') for c in (commands + '; end').split(';')):
     word, _, rest = c.partition(' ')
@@ -35,9 +38,11 @@ for c in (c.strip().replace('@/', work + '/') for c in (commands + '; end').spli
             met = lambda f='/log' if word == 'until' else '/log.served', n=int(m[1]) if m else 1, w=what[m.end():] if m else what: lines(f, n, w)
         else: met = (lambda w=what: os.path.exists(w)) if word == 'exists' else lambda: not left()
     pipes = [f'{work}/gate-{len(gates)}{x}' for x in 'ab']
+    first = word in ('until', 'served') and not any(g[0].split()[0] in ('until', 'served') for g in gates)
     for p in pipes:
         if os.path.lexists(p): os.remove(p)
         os.mkfifo(p); script.append('shot ' + p)
+    if first: script.append(f'shot {work}/first.raw')   # what the page looked like then: lib.sh checks that it is not all black
     gates.append((c, seconds, met, pipes))
 for f in 'left', 'late', 'pid':
     if os.path.exists(f'{work}/{f}'): os.remove(f'{work}/{f}')

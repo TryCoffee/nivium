@@ -8,6 +8,7 @@
 use crate::engine::{Command, Input, ViewId};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 struct State {
     /// The page that may get pointer movement directly.
@@ -16,9 +17,13 @@ struct State {
     /// UI's is open.
     focus: Option<ViewId>,
     held: Vec<(u32, ViewId)>,
+    /// Keys on their way through the UI, and since when the last one is. Others must not overtake them: a
+    /// release before its press leaves the key down for the page, which then repeats it.
+    queued: usize,
+    queued_at: Option<Instant>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { pointer: None, focus: None, held: vec![] });
+static STATE: Mutex<State> = Mutex::new(State { pointer: None, focus: None, held: vec![], queued: 0, queued_at: None });
 
 /// The pointer's last place in the window, and where the page area begins (`f32` bits).
 static POINTER: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
@@ -82,8 +87,26 @@ pub fn take_held() -> Vec<(u32, ViewId)> {
 
 /// Sends a key directly, if the page has the keyboard. `false`: the UI must decide.
 pub fn key(code: u32, pressed: bool) -> bool {
-    let Some(view) = STATE.lock().unwrap().focus else { return false };
+    let view = {
+        let s = STATE.lock().unwrap();
+        // One that got lost on its way must not close this way for good.
+        let waits = s.queued > 0 && s.queued_at.is_some_and(|at| at.elapsed() < Duration::from_secs(1));
+        s.focus.filter(|_| !waits)
+    };
+    let Some(view) = view else { return false };
     send(Input::Key { code, pressed }, view)
+}
+
+/// A key goes through the UI.
+pub fn queued() {
+    let mut s = STATE.lock().unwrap();
+    (s.queued, s.queued_at) = (s.queued + 1, Some(Instant::now()));
+}
+
+/// The UI has dealt with one.
+pub fn arrived() {
+    let mut s = STATE.lock().unwrap();
+    s.queued = s.queued.saturating_sub(1);
 }
 
 /// Sends pointer input directly, where nothing in the UI depends on it.
@@ -112,4 +135,20 @@ fn send(input: Input, view: ViewId) -> bool {
 /// may move the keyboard elsewhere.
 pub fn pause() {
     aim(None, None);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_do_not_overtake() {
+        aim(None, Some(ViewId(1)));
+        queued();
+        // Its press waits in the UI: the release must go the same way.
+        assert!(!key(34, false));
+        arrived();
+        let s = STATE.lock().unwrap();
+        assert_eq!((s.queued, s.focus), (0, Some(ViewId(1))));
+    }
 }

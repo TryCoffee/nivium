@@ -24,7 +24,7 @@ per site. Chromium (CEF) and Servo show real pages; Ladybird is not connected ye
   message to the UI would redraw the whole window just when the page needs the GPU.
 - `ui/src/blocker.rs`: tracker blocking. Every http(s) request of a page is checked against EasyList and
   EasyPrivacy, uBlock Origin's lists and those the user chose, with Brave's `adblock` crate (MPL-2.0).
-  `ui/src/lists.rs` is the catalogue for `browser://filters` (after Brave's); the one for the system's
+  `ui/src/lists.rs` is the catalogue for Settings > Filter lists (after Brave's); the one for the system's
   language is on by itself. Which are in use is written to `filters/in-use.json`, for Servo's helper, too.
   Rules CSS cannot express (`:has-text()` and the like) are carried out in `hide.js`, not in Servo yet.
   `$removeparam` takes tracking codes out of addresses. Test: `testing/kit/rules.sh`. The lists are downloaded on first use into `$XDG_DATA_HOME/browser/filters` and renewed
@@ -229,9 +229,10 @@ picture where every pixel differs takes 10 ms per million pixels, not 4.
 
 `testing/kit`: run with `bash`, `WORK` is a scratch folder, `B` the browser to test.
 
-- `all.sh [quick]`: everything that worked must still work: `regress.sh`, `leave.sh` and `import.sh` side
-  by side (each check in its own folder, desktop and web server port; at most 4 desktops), the typing test
-  alone afterwards. 3.5 minutes, quick 75 s. It waits while a game runs (`FORCE=1` does not), at nice 10.
+- `all.sh [quick]`: everything that worked must still work: `regress.sh`, `leave.sh`, `import.sh` and `settings.sh`
+  side by side (each check in its own folder, desktop and web server port), the typing test alone afterwards.
+  7 minutes. At most 2 desktops: 4 and another program once hung the graphics driver of the real desktop; the
+  kit stops everything at the first driver error. It waits while a game runs (`FORCE=1` does not), at nice 10.
   Each script also runs alone. `film.sh`: eight shots of a movement.
 - `upgrade.sh OLD NEW`: a profile made by one version works in a newer one.
 - `fingerprint.sh`: what sites can tell this computer by (`ENGINE=Servo` for Servo). `foreign.sh ENGINE`:
