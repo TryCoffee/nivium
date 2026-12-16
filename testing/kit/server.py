@@ -1,6 +1,7 @@
-# Serves the test pages on 127.0.0.1:8123 and logs what they report. usage: server.py PAGES LOG
+# Serves the test pages on 127.0.0.1 and logs what they report. usage: server.py PAGES LOG [PORTFILE]
+# With PORTFILE on a free port, written there; else on 8123. Pages say 8123 and get the real one.
 import http.server,sys,os
-os.chdir(sys.argv[1]); log=open(sys.argv[2],'a',buffering=1)
+os.chdir(sys.argv[1]); log,served=(open(sys.argv[2]+x,'a',buffering=1) for x in ('','.served'))   # .served: which pages were asked for
 class H(http.server.SimpleHTTPRequestHandler):
     def do_GET(s):
         if s.path=='/redir': s.send_response(302); s.send_header('Location','https://www.google-analytics.com/analytics.js?r'); s.end_headers(); return
@@ -22,8 +23,15 @@ class H(http.server.SimpleHTTPRequestHandler):
                 b=min(step,stop-sent); s.wfile.write(b'x'*b); sent+=b
                 if k.startswith('slow'): time.sleep(.25)
             return
+        if s.path.partition('?')[0].endswith('.html'):
+            try: b=open(s.translate_path(s.path),'rb').read()
+            except OSError: s.send_error(404); return
+            served.write(s.path+'\n'); s.send_response(200); s.send_header('Content-Type','text/html'); s.send_header('Last-Modified',s.date_time_string(os.path.getmtime(s.translate_path(s.path))))
+            b=b.replace(b':8123',b':%d'%server.server_port); s.send_header('Content-Length',str(len(b))); s.end_headers(); s.wfile.write(b); return
         super().do_GET()
     def do_POST(s):
         log.write(s.rfile.read(int(s.headers['Content-Length'])).decode()+'\n'); s.send_response(204); s.end_headers()
     def log_message(s,*a): pass
-http.server.ThreadingHTTPServer(('127.0.0.1',8123),H).serve_forever()
+server=http.server.ThreadingHTTPServer(('127.0.0.1',0 if len(sys.argv)>3 else 8123),H)
+if len(sys.argv)>3: open(sys.argv[3],'w').write(str(server.server_port))
+server.serve_forever()

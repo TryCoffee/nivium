@@ -1,8 +1,11 @@
-# Lists what went out, from a --log-net-log file.
-import json,sys,re,collections
-raw=open(sys.argv[1]).read()
-try: d=json.loads(raw)
-except Exception: d=json.loads(raw.rstrip().rstrip(',')+']}')
+# Lists what went out, from a --log-net-log file. Fails if the log cannot be read.
+import json,sys,collections
+raw=open(sys.argv[1],errors='replace').read().rstrip()
+# A browser that was stopped leaves the end off: nothing missing, `}`, `]}`, or half a line more.
+for text in raw, raw+'}', raw.rstrip(',')+']}', raw.rpartition('\n')[0].rstrip().rstrip(',')+']}':
+    try: d=json.loads(text); break
+    except ValueError: pass
+else: print('the log cannot be read'); sys.exit(1)
 et={v:k for k,v in d['constants']['logEventTypes'].items()}
 urls=collections.Counter()
 for e in d['events']:

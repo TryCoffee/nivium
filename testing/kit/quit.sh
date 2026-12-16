@@ -10,6 +10,6 @@ for c in plain plain servo; do
     while [ -n "$m" ] && [ -d "/proc/$m" ]; do sleep .01; done
     echo "$c: $(( ($(date +%s%N) - s) / 1000000 )) ms" ) &
   go t $c "wait 5000; ctrl 16; wait 9500" $U/trackers.html; wait $!
-  grep -aq 'did not shut down' "$RAW/kit.app.log" && echo "   Chromium did not end by itself"
+  grep -aq 'did not shut down' "$WORK/run.app.log" && echo "   Chromium did not end by itself"
 done
 exit 0

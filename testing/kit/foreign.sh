@@ -7,5 +7,5 @@ for c in one two; do rm -rf "$WORK/data-3"; mkdir -p "$WORK/data-3/browser"; [ -
   echo "== $e, $([ $c = one ] && echo blocking || echo 'with an exception for the site')"; sort -u "$WORK/log" | grep -v 'third-party .*=$'; done
 # A frame of the page's own site keeps them: at first, coming from another site, and going back.
 echo "== $e, frames of the site itself"
-go 3 one "wait 6000; ctrl 38; wait 300; type http://shop.localhost:8123/third.html; key 28; wait 5000; ctrl 38; wait 300; type $U/ownframe.html?2; key 28; wait 5000; alt 105; wait 3000; alt 105; wait 5000" $U/ownframe.html
+go 3 one "wait 6000; ctrl 38; wait 300; type http://shop.localhost:$PORT/third.html; key 28; wait 5000; ctrl 38; wait 300; type $U/ownframe.html?2; key 28; wait 5000; alt 105; wait 3000; alt 105; wait 5000" $U/ownframe.html
 grep -E 'own site frame|ownframe|third-party cookie' "$WORK/log"

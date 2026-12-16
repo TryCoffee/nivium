@@ -3,7 +3,7 @@
 
 use iced::widget::image::Handle;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -25,7 +25,7 @@ pub struct Bookmark {
 }
 
 #[derive(Default, Serialize, Deserialize)]
-struct Places {
+pub struct Places {
     history: Vec<Visit>,
     bookmarks: Vec<Bookmark>,
     /// Trackers and ads blocked so far.
@@ -34,6 +34,9 @@ struct Places {
     /// Sites the user took off the start page.
     #[serde(default)]
     hidden: Vec<String>,
+    /// Profiles of other browsers whose history is here, and up to when (in their time).
+    #[serde(default)]
+    imported: BTreeMap<String, i64>,
 }
 
 /// A site on the start page.
@@ -41,6 +44,48 @@ struct Places {
 pub struct Top {
     pub url: String,
     pub host: String,
+}
+
+impl Places {
+    /// Up to when the history of another browser's profile is here.
+    pub fn imported_until(&self, profile: &str) -> i64 {
+        self.imported.get(profile).copied().unwrap_or_default()
+    }
+
+    /// Adds another browser's visits to ours, up to this time of its own.
+    pub fn add_history(&mut self, profile: &str, visits: Vec<Visit>, until: i64) {
+        let mut known: HashMap<String, usize> = self.history.iter().enumerate().map(|(i, v)| (v.url.clone(), i)).collect();
+        for new in visits {
+            if let Some(i) = known.get(&new.url) {
+                let v = &mut self.history[*i];
+                (v.visits, v.last) = (v.visits.saturating_add(new.visits), v.last.max(new.last));
+                if v.title.is_empty() {
+                    v.title = new.title;
+                }
+            } else {
+                known.insert(new.url.clone(), self.history.len());
+                self.history.push(new);
+            }
+        }
+        self.imported.insert(profile.to_owned(), until);
+        self.trim();
+    }
+
+    /// Adds the bookmarks we do not have; how many.
+    pub fn add_bookmarks(&mut self, bookmarks: Vec<Bookmark>) -> usize {
+        let mut known: HashSet<String> = self.bookmarks.iter().map(|b| b.url.clone()).collect();
+        let before = self.bookmarks.len();
+        self.bookmarks.extend(bookmarks.into_iter().filter(|b| known.insert(b.url.clone())));
+        self.bookmarks.len() - before
+    }
+
+    fn trim(&mut self) {
+        if self.history.len() > MOST {
+            let t = now();
+            self.history.sort_by_key(|v| std::cmp::Reverse(score(v, t)));
+            self.history.truncate(MOST * 9 / 10);
+        }
+    }
 }
 
 /// A site's mark.
@@ -81,7 +126,7 @@ struct State {
     dirty: bool,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { places: Places { history: vec![], bookmarks: vec![], blocked: 0, hidden: vec![] }, top: vec![], marks: None, loaded: false, dirty: false });
+static STATE: Mutex<State> = Mutex::new(State { places: Places { history: vec![], bookmarks: vec![], blocked: 0, hidden: vec![], imported: BTreeMap::new() }, top: vec![], marks: None, loaded: false, dirty: false });
 
 /// The most kept; the least visited, longest ago go first.
 const MOST: usize = 50_000;
@@ -252,7 +297,7 @@ pub fn blocked() -> u64 {
     STATE.lock().unwrap().places.blocked
 }
 
-fn worth(url: &str) -> bool {
+pub fn worth(url: &str) -> bool {
     (url.starts_with("http://") || url.starts_with("https://") || url.starts_with("file://")) && url.len() < 4096
 }
 
@@ -267,11 +312,20 @@ pub fn visited(url: &str) {
         Some(v) => (v.visits, v.last) = (v.visits + 1, t),
         None => s.places.history.push(Visit { url: url.to_owned(), title: String::new(), visits: 1, last: t }),
     }
-    if s.places.history.len() > MOST {
-        s.places.history.sort_by_key(|v| std::cmp::Reverse(score(v, t)));
-        s.places.history.truncate(MOST * 9 / 10);
-    }
+    s.places.trim();
     s.dirty = true;
+}
+
+pub fn imported_until(profile: &str) -> i64 {
+    STATE.lock().unwrap().places.imported_until(profile)
+}
+
+/// Takes in what another browser's profile has; how many bookmarks were new.
+pub fn import(profile: &str, bookmarks: Vec<Bookmark>, visits: Vec<Visit>, until: i64) -> usize {
+    let mut s = STATE.lock().unwrap();
+    s.places.add_history(profile, visits, until);
+    s.dirty = true;
+    s.places.add_bookmarks(bookmarks)
 }
 
 pub fn titled(url: &str, title: &str) {
@@ -315,6 +369,8 @@ pub fn forget_history() {
     let mut s = STATE.lock().unwrap();
     s.places.history.clear();
     s.places.hidden.clear();
+    // Whoever imports again wants it back.
+    s.places.imported.clear();
     s.places.blocked = 0;
     s.dirty = true;
     s.rank();

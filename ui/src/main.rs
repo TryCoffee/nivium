@@ -11,6 +11,7 @@ mod direct;
 mod downloads;
 mod engine;
 mod icons;
+mod import;
 mod desktop_file;
 mod keys;
 mod lists;
@@ -138,6 +139,19 @@ pub enum Offer {
     Place(places::Suggestion),
     /// A search the search engine suggests.
     Search(String),
+}
+
+/// A profile of another browser, in the settings.
+pub struct Import {
+    pub profile: import::Profile,
+    pub state: ImportState,
+}
+
+pub enum ImportState {
+    Ready,
+    Running,
+    /// What came of it.
+    Done(String),
 }
 
 struct Leaving {
@@ -303,6 +317,8 @@ pub struct Browser {
     /// The passwords page: its search, and the login whose password shows.
     pub passwords_query: String,
     pub password_shown: Option<(String, String)>,
+    /// What can be imported from other browsers; looked for when the settings open.
+    pub imports: Vec<Import>,
     /// Downloads ended since the list was last open.
     pub downloads_news: bool,
     /// The lock shows all about the certificate.
@@ -472,6 +488,11 @@ pub enum Message {
     OpenNew(&'static str),
 
     OpenSettings,
+    ImportsFound(Vec<import::Profile>),
+    /// Imports from this profile (its id).
+    Import(String),
+    /// It is done, and what came of it.
+    Imported(String, String),
     Set(SettingChange),
     ForgetSite(String),
 
@@ -589,6 +610,7 @@ impl Browser {
             scene_wanted: None,
             filter_typed: String::new(),
             password_shown: None,
+            imports: vec![],
             quit_asked: false,
             engines: Engines::start(tx),
             tabs: vec![],
@@ -2021,7 +2043,30 @@ impl Browser {
                 } else {
                     let task = self.new_tab(false, None);
                     self.tab_mut().page = Page::Settings;
-                    return task.discard();
+                    let (done, found) = iced::futures::channel::oneshot::channel();
+                    std::thread::spawn(move || drop(done.send(import::found())));
+                    return Task::batch([task.discard(), Task::perform(found, |found| Message::ImportsFound(found.unwrap_or_default()))]);
+                }
+            }
+            Message::ImportsFound(found) => {
+                let mut before = std::mem::take(&mut self.imports);
+                let import = |profile: import::Profile| {
+                    let state = before.iter().position(|i| i.profile.id == profile.id).map_or(ImportState::Ready, |at| before.swap_remove(at).state);
+                    Import { profile, state }
+                };
+                self.imports = found.into_iter().map(import).collect();
+            }
+            Message::Import(id) => {
+                let Some(import) = self.imports.iter_mut().find(|i| i.profile.id == id) else { return Task::none() };
+                import.state = ImportState::Running;
+                let profile = import.profile.clone();
+                let (done, came) = iced::futures::channel::oneshot::channel();
+                std::thread::spawn(move || drop(done.send(import::run(&profile))));
+                return Task::perform(came, move |came| Message::Imported(id.clone(), came.unwrap_or_else(|_| "Importing failed.".into())));
+            }
+            Message::Imported(id, came) => {
+                if let Some(import) = self.imports.iter_mut().find(|i| i.profile.id == id) {
+                    import.state = ImportState::Done(came);
                 }
             }
             Message::Set(change) => {

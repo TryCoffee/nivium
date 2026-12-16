@@ -1,7 +1,6 @@
 #!/bin/bash
 # A profile made by one browser must work in a newer one. usage: [WORK=dir] upgrade.sh OLD NEW
-. "$(dirname "$(realpath "$0")")/lib.sh"; old=$1; new=$2; fails=0
-check() { if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "FAIL  $1: got '$2', want '$3'"; fails=$((fails+1)); fi; }
+. "$(dirname "$(realpath "$0")")/lib.sh"; old=$1; new=$2
 rm -rf "$WORK/data-up"; serve; trap unserve EXIT
 B=$old; go up plain "wait 6000; ctrl 16; wait 5000" $U/cookie.html
 go up plain "wait 5000; move 260 160; click; wait 300; type me@test.pl; move 260 210; click; wait 300; type hunter2!; key 28; wait 2500; move 352 219; click; wait 1500; ctrl 16; wait 5000" $U/login.html

@@ -135,15 +135,25 @@ fn write(store: &Store) -> Result<(), String> {
     std::fs::rename(tmp, path).map_err(|e| e.to_string())
 }
 
+/// Has the keyring make the key, if there is none yet. One at a time: a second key would replace the first.
+fn first_key() -> Result<(), String> {
+    static MAKING: Mutex<()> = Mutex::new(());
+    let _one = MAKING.lock().unwrap();
+    if STORE.lock().unwrap().key.is_none() {
+        let key = async_io::block_on(key(true))?;
+        STORE.lock().unwrap().key = Some(key);
+    }
+    Ok(())
+}
+
 fn save(store: &Store) {
     if store.key.is_none() {
         // The first one: the keyring makes a key (and may ask to be unlocked), in the background.
         std::thread::spawn(|| {
-            let made = async_io::block_on(key(true));
+            let made = first_key();
             let mut store = STORE.lock().unwrap();
             match made {
-                Ok(key) => {
-                    store.key = Some(key);
+                Ok(()) => {
                     if let Err(e) = write(&store) {
                         eprintln!("passwords not saved: {e}");
                     }
@@ -207,6 +217,37 @@ pub fn keep(origin: String, username: String, password: String) {
     save(&store);
 }
 
+impl Book {
+    /// Adds the logins whose site and name are not here yet; how many.
+    fn add(&mut self, logins: Vec<Login>) -> usize {
+        let before = self.logins.len();
+        for l in logins {
+            if !self.logins.iter().any(|k| k.origin == l.origin && k.username == l.username) {
+                self.logins.push(l);
+            }
+        }
+        self.logins.len() - before
+    }
+}
+
+/// Keeps logins from another browser; what is here already stays. How many are new, and how many were here.
+/// The keyring may ask the user to unlock it: not for the UI's thread.
+pub fn import(logins: Vec<Login>) -> Result<(usize, usize), String> {
+    if logins.is_empty() {
+        return Ok((0, 0));
+    }
+    status()?;
+    first_key()?;
+    let mut store = STORE.lock().unwrap();
+    let (all, before) = (logins.len(), store.book.logins.len());
+    let new = store.book.add(logins);
+    if new > 0 {
+        // Not on disk: then not here either, so that importing again can work.
+        write(&store).inspect_err(|_| store.book.logins.truncate(before))?;
+    }
+    Ok((new, all - new))
+}
+
 pub fn never(origin: String) {
     let mut store = STORE.lock().unwrap();
     if !store.book.never.contains(&origin) {
@@ -247,6 +288,15 @@ pub fn generate() -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn what_is_here_stays() {
+        let login = |username: &str, password: &str| super::Login { origin: "https://a.com".into(), username: username.into(), password: password.into(), saved: 0, used: 0 };
+        let mut book = super::Book { logins: vec![login("me", "ours")], never: vec![] };
+        let theirs = || vec![login("me", "theirs"), login("other", "theirs")];
+        assert_eq!((book.add(theirs()), book.add(theirs())), (1, 0));
+        assert_eq!(book.logins, [login("me", "ours"), login("other", "theirs")]);
+    }
+
     #[test]
     fn origins_and_new_passwords() {
         assert_eq!(super::origin("https://www.example.com/login?x=1").as_deref(), Some("https://www.example.com"));

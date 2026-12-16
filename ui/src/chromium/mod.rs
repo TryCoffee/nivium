@@ -32,6 +32,9 @@ type Events = Arc<Mutex<Option<mpsc::UnboundedSender<(ViewId, Event)>>>>;
 static CHROMIUM: OnceLock<Chromium> = OnceLock::new();
 
 /// Browsers (CEF's) that exist: ours and Chromium's own. CEF must not shut down before all are gone.
+/// Chromium is shutting down: no new requests of ours (starting one then crashes it).
+static ENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 static ALIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static FAILURE: OnceLock<String> = OnceLock::new();
 
@@ -370,6 +373,7 @@ fn run_glib() {
 /// deletes all that pages have left.
 pub fn shutdown(clear: bool) {
     let Some(c) = get() else { return };
+    ENDING.store(true, std::sync::atomic::Ordering::SeqCst);
     let mut lock = c.lock.lock().unwrap().take();
     if let Some(lock) = &mut lock {
         lock.closing();
@@ -680,6 +684,9 @@ fn fetch(url: &str) -> Option<Vec<u8>> {
     let (done, result) = std::sync::mpsc::channel();
     let url = url.to_owned();
     on_ui(move || {
+        if ENDING.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
         let Some(mut request) = request_create() else { return };
         request.set_url(Some(&url.as_str().into()));
         urlrequest_create(Some(&mut request), Some(&mut Download::new(Default::default(), done)), None);

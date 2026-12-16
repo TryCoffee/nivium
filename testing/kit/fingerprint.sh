@@ -4,7 +4,7 @@
 . "$(dirname "$(realpath "$0")")/lib.sh"; serve; trap unserve EXIT
 E=${ENGINE:+servo}; d="default_engine = \"${ENGINE:-Chromium}\"\n"
 config bare "${d}resist_fingerprinting = false\n"; config excepted "${d}fingerprinting_allowed = [\"sub.news.localhost\"]\n"
-other=http://shop.localhost:8123
+other=http://shop.localhost:$PORT
 one() { go f "$2" "$3" "$4"; python3 -c "
 import sys
 for l in open(sys.argv[1]):

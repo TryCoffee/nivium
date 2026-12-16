@@ -40,6 +40,10 @@ per site. Chromium (CEF) and Servo show real pages; Ladybird is not connected ye
   with uBlock's). Our own CEF asks for a page's script when it commits (`cef_set_page_script_source`) and
   runs it before any of the page's, in frames, too. Arch's CEF cannot, nor can Servo yet. Test:
   `testing/kit/youtube.sh`.
+- `ui/src/import.rs`: bookmarks, history and passwords from Chromium's relatives (Settings > Import). Their
+  files are read from copies in `$XDG_RUNTIME_DIR`, deleted at once; their key comes from the keyring after the
+  user pressed the button. What is here stays; `places.json` remembers up to when a profile's history was
+  taken, so importing again adds only newer visits. Needs the system's SQLite. Test: `testing/kit/import.sh`.
 - `ui/src/motion.rs`: animations, 0.13 to 0.45 s. They change only how things are drawn: layout and clicks
   are at the end of a movement from its first frame. Off by the setting, or when the desktop asks for less
   motion (its portal). Moving text is kept to whole pixels and never scaled (letters would be drawn anew for
@@ -225,7 +229,10 @@ picture where every pixel differs takes 10 ms per million pixels, not 4.
 
 `testing/kit`: run with `bash`, `WORK` is a scratch folder, `B` the browser to test.
 
-- `regress.sh [quick]`: everything that worked must still work, about 10 minutes.
+- `all.sh [quick]`: everything that worked must still work: `regress.sh`, `leave.sh` and `import.sh` side
+  by side (each check in its own folder, desktop and web server port; at most 4 desktops), the typing test
+  alone afterwards. 3.5 minutes, quick 75 s. It waits while a game runs (`FORCE=1` does not), at nice 10.
+  Each script also runs alone. `film.sh`: eight shots of a movement.
 - `upgrade.sh OLD NEW`: a profile made by one version works in a newer one.
 - `fingerprint.sh`: what sites can tell this computer by (`ENGINE=Servo` for Servo). `foreign.sh ENGINE`:
   cookies and storage of sites embedded in a page. `quit.sh`: how long quitting takes. `speedometer.sh ROUNDS NAME=BROWSER...`: scores, taking turns.
@@ -267,8 +274,7 @@ In a real page, after that fix, runs interleaved:
 - Trackers: WebSockets (CEF does not show them to us), trackers behind a site's own subdomain (CNAME).
   Ad boxes with scrambled class names stay (wp.pl). The tab's own address is never blocked.
 - Location, clicks on a page's notifications (they show as "Chromium"), resuming downloads after a restart. Servo's pages are not asked about unsaved changes. Copying anything but text to other apps; middle-click paste; dragging files in, or anything out of the
-  page, and the picture of what is dragged; more than one window; clearing data without closing; importing
-  bookmarks and passwords; cursors
-  that are a page's own picture (the arrow stands in).
+  page, and the picture of what is dragged; more than one window; clearing data without closing; folders for
+  bookmarks (imported ones lose theirs); cursors that are a page's own picture (the arrow stands in).
 - Display scaling other than 1.
 - Linux/Wayland only. Data: `$XDG_DATA_HOME/browser/chromium`.

@@ -6,7 +6,7 @@ use crate::engine::{Answer, Ask, DialogKind, EngineKind, Extension, MenuItem, Pe
 use crate::icons::Icon;
 use crate::settings::{self, Drm, SearchEngine, StartPicture, ThemeChoice};
 use crate::style::Look;
-use crate::{LoginMenu, Offer, SaveLogin, TabAction, TabMenu, passwords, places};
+use crate::{ImportState, LoginMenu, Offer, SaveLogin, TabAction, TabMenu, passwords, places};
 use crate::{ADDRESS, Browser, DIALOG, FIND, Message, NEW_TAB_SEARCH, Page, PageDialog, PageMenu, Popup, SettingChange, Tab, address, blocker, certificate, clock, lists, motion, scene};
 use iced::widget::{
     button, center, checkbox, column, container, hover, image, mouse_area, pick_list, popover, row, rule, scrollable, shader, space,
@@ -787,7 +787,7 @@ impl Browser {
             if s.start_picture == StartPicture::Mountains {
                 corner = corner.push(button(text("Another picture").size(12)).padding(Padding::from([6, 12])).style(foot.plain()).on_press(Message::NextPicture).boxed());
             }
-            corner = corner.push(icon_button(foot, Icon::Settings, 15.0).on_press(Message::OpenPage(Page::Settings)).boxed());
+            corner = corner.push(icon_button(foot, Icon::Settings, 15.0).on_press(Message::OpenSettings).boxed());
             if height > 560.0 { column![top, space().height(Fill), corner].boxed() } else { column![space().height(Fill), corner].boxed() }
         });
         let content = stack![
@@ -1285,9 +1285,21 @@ impl Browser {
         let note = self.default_note.clone().unwrap_or_else(|| "Opens web links from other programs.".into());
         let default = line_owned(look, "Default browser", note,
             button(text("Make default").size(13)).padding(Padding::from([6, 12])).style(look.row(false)).on_press(Message::MakeDefault).boxed());
+        let import = (!self.imports.is_empty()).then(|| {
+            let lines = self.imports.iter().map(|i| {
+                let control = match i.state {
+                    ImportState::Running => text("Importing...").size(13).color(look.muted).boxed(),
+                    _ => button(text("Import").size(13)).padding(Padding::from([6, 12])).style(look.row(false)).on_press(Message::Import(i.profile.id.clone())).boxed(),
+                };
+                let hint = if let ImportState::Done(note) = &i.state { note.clone() } else { i.profile.counts.to_string() };
+                line_owned(look, i.profile.name.clone(), hint, control)
+            });
+            section("Import", column(lines).spacing(14).boxed())
+        });
         let content = column![
             text("Settings").size(24),
             section("General", default),
+            import,
             section("Engines", engines.boxed()),
             section("Search", search),
             section("Privacy", privacy.boxed()),
@@ -1339,14 +1351,14 @@ fn place_line<'a>(look: Look, title: &str, url: &str, remove: (Message, Message)
     row![open, icon_button(look, Icon::Close, 12.0).on_press(remove.1)].spacing(4).align_y(Alignment::Center).boxed()
 }
 
-/// A day as people say it.
 /// "12,345"
-fn thousands(n: usize) -> String {
+pub fn thousands(n: usize) -> String {
     let digits = n.to_string();
     let groups: Vec<&str> = (0..digits.len()).rev().step_by(3).map(|end| &digits[end.saturating_sub(2)..=end]).collect();
     groups.into_iter().rev().collect::<Vec<_>>().join(",")
 }
 
+/// A day as people say it.
 fn days_ago(when: u64) -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default();
     // Days by the local calendar would need the time zone; whole days back from now are near enough.
@@ -1390,7 +1402,7 @@ fn labelled<'a>(look: Look, on: bool, label: String, works: bool, change: impl F
 }
 
 /// A settings line whose words are made at run time.
-fn line_owned<'a>(look: Look, label: &'static str, hint: String, control: Element<'a, Message>) -> Element<'a, Message> {
+fn line_owned<'a>(look: Look, label: impl text::IntoFragment<'a>, hint: String, control: Element<'a, Message>) -> Element<'a, Message> {
     row![column![text(label).size(14), text(hint).size(12).color(look.muted)].spacing(2).width(Fill), control].spacing(16).align_y(Alignment::Center).boxed()
 }
 
