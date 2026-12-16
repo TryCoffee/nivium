@@ -14,6 +14,7 @@ mod icons;
 mod desktop_file;
 mod keys;
 mod lists;
+mod motion;
 mod scene;
 mod scriptlets;
 mod session;
@@ -157,6 +158,7 @@ struct Quitting {
 }
 
 pub struct Tab {
+    opened: Instant,
     /// The address last written into the history.
     recorded: String,
     pub login_menu: Option<LoginMenu>,
@@ -210,6 +212,15 @@ pub struct Tab {
 }
 
 impl Tab {
+    /// Just opened: what it shows arrives.
+    pub fn is_fresh(&self) -> bool {
+        motion::on() && self.opened.elapsed() < Duration::from_millis(350)
+    }
+
+    pub fn key(&self) -> u64 {
+        self.id.0
+    }
+
     /// Whether the question on screen is about closing it, not only about its page.
     pub fn closes(&self) -> bool {
         self.leaving && self.then.is_none()
@@ -274,6 +285,9 @@ pub struct Browser {
     pub places_query: String,
     /// The start page's picture, kept ready: new tabs open with it at once.
     pub scene: Option<iced::widget::image::Allocation>,
+    /// The one before, while they melt into each other, and since when.
+    pub scene_before: Option<iced::widget::image::Allocation>,
+    pub scene_since: Instant,
     scene_wanted: Option<scene::Scene>,
     /// A filter list or rule being typed.
     pub filter_typed: String,
@@ -340,6 +354,8 @@ pub enum Message {
     Scale(f32),
     WindowSize(Size),
     SystemDark(bool),
+    /// The desktop asks for less motion.
+    LessMotion(bool),
     Shortcut(Shortcut),
     /// A key press no field took: its evdev code, and its text if it types any.
     Unclaimed { code: Option<u32>, text: Option<String>, repeat: bool, paste: bool },
@@ -432,6 +448,8 @@ pub enum Message {
     NextPicture,
     /// The start page's picture is ready to be shown.
     Scene(scene::Scene, Option<iced::widget::image::Allocation>),
+    /// It has replaced the one before.
+    SceneShown,
     /// A site is taken off the start page.
     HideTop(String),
     /// A minute has passed while the start page is shown.
@@ -492,6 +510,7 @@ pub enum SettingChange {
     ClearOnExit(bool),
     Theme(ThemeChoice),
     Compact(bool),
+    Animations(bool),
     Glass(bool),
     SideTabs(bool),
     SearchSuggestions(bool),
@@ -565,6 +584,8 @@ impl Browser {
             suggested: (String::new(), vec![]),
             places_query: String::new(),
             scene: None,
+            scene_before: None,
+            scene_since: Instant::now(),
             scene_wanted: None,
             filter_typed: String::new(),
             password_shown: None,
@@ -648,6 +669,7 @@ impl Browser {
     }
 
     fn configure_engines(&mut self) {
+        motion::set_wanted(self.settings.animations);
         blocker::configure(self.settings.block_trackers, &self.settings.trackers_allowed);
         blocker::choose(lists::files(&self.settings.filter_lists, &self.settings.own_lists), self.settings.own_rules.clone());
         chromium::label::DARK.store(self.look().dark, std::sync::atomic::Ordering::Relaxed);
@@ -708,6 +730,7 @@ impl Browser {
             save_login: None,
             picked: None,
             menu: None,
+            opened: Instant::now(),
             dialog: None,
             leaving: false,
             agreed: false,
@@ -1425,6 +1448,7 @@ impl Browser {
                 .discard();
             }
             Message::Scale(scale) => self.scale = scale,
+            Message::LessMotion(less) => motion::set_still(less),
             Message::WindowSize(size) => self.size = size,
             Message::SystemDark(dark) => {
                 self.system_dark = dark;
@@ -1641,9 +1665,11 @@ impl Browser {
             Message::Scene(scene, picture) => {
                 // Another one may be wanted by now.
                 if self.scene_wanted.as_ref() == Some(&scene) {
-                    self.scene = picture;
+                    self.scene_before = std::mem::replace(&mut self.scene, picture);
+                    self.scene_since = Instant::now();
                 }
             }
+            Message::SceneShown => self.scene_before = None,
             Message::HideTop(host) => places::hide_top(&host),
             Message::AddFilter => {
                 let typed = std::mem::take(&mut self.filter_typed).trim().to_owned();
@@ -2014,6 +2040,7 @@ impl Browser {
                     SettingChange::ClearOnExit(on) => s.clear_on_exit = on,
                     SettingChange::Theme(t) => s.theme = t,
                     SettingChange::Compact(on) => s.compact = on,
+                    SettingChange::Animations(on) => s.animations = on,
                     SettingChange::Glass(on) => s.glass = on,
                     SettingChange::SideTabs(on) => s.side_tabs = on,
                     SettingChange::SearchSuggestions(on) => s.search_suggestions = on,
@@ -2157,6 +2184,7 @@ impl Browser {
         Subscription::batch([
             if clock { Subscription::run(clock::minutes).map(|_| Message::Minute) } else { Subscription::none() },
             Subscription::run(engine_events),
+            Subscription::run(less_motion).map(Message::LessMotion),
             iced::event::listen_with(shortcuts),
             window::close_requests().map(|_| Message::Quit),
             iced::system::theme_changes().map(|mode| Message::SystemDark(mode == iced::theme::Mode::Dark)),
@@ -2169,6 +2197,30 @@ fn toggle_site(list: &mut Vec<String>, site: String, on: bool) {
     if on {
         list.push(site);
     }
+}
+
+/// Whether the desktop asks programs to move less, now and whenever that changes.
+fn less_motion() -> impl iced::futures::Stream<Item = bool> {
+    use ashpd::desktop::settings::Settings;
+    const APPEARANCE: (&str, &str) = ("org.freedesktop.appearance", "reduced-motion");
+    const GNOME: (&str, &str) = ("org.gnome.desktop.interface", "enable-animations");
+    iced::stream::channel(4, async |mut output| {
+        let Ok(portal) = Settings::new().await else { return };
+        let Ok(mut changes) = portal.receive_setting_changed().await else { return };
+        loop {
+            let less = portal.read::<u32>(APPEARANCE.0, APPEARANCE.1).await.is_ok_and(|v| v == 1) || portal.read::<bool>(GNOME.0, GNOME.1).await.is_ok_and(|on| !on);
+            if output.send(less).await.is_err() {
+                return;
+            }
+            // Others of its settings change, too.
+            loop {
+                let Some(change) = changes.next().await else { return };
+                if [APPEARANCE, GNOME].contains(&(change.namespace(), change.key())) {
+                    break;
+                }
+            }
+        }
+    })
 }
 
 fn engine_events() -> impl iced::futures::Stream<Item = Message> {

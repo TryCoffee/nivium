@@ -36,6 +36,8 @@ pub struct Settings {
     pub clear_on_exit: bool,
     pub theme: ThemeChoice,
     pub compact: bool,
+    /// Movement in the browser's own interface (`motion.rs`).
+    pub animations: bool,
     /// "True glass": translucent, over the blurred desktop.
     pub glass: bool,
     /// The tabs of the last session come back at the start.
@@ -78,6 +80,7 @@ impl Default for Settings {
             clear_on_exit: false,
             theme: ThemeChoice::System,
             compact: false,
+            animations: true,
             glass: false,
             restore_tabs: false,
             site_zoom: BTreeMap::new(),

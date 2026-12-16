@@ -7,12 +7,15 @@ use crate::icons::Icon;
 use crate::settings::{self, Drm, SearchEngine, StartPicture, ThemeChoice};
 use crate::style::Look;
 use crate::{LoginMenu, Offer, SaveLogin, TabAction, TabMenu, passwords, places};
-use crate::{ADDRESS, Browser, DIALOG, FIND, Message, NEW_TAB_SEARCH, Page, PageDialog, PageMenu, Popup, SettingChange, Tab, address, blocker, certificate, clock, lists, scene};
+use crate::{ADDRESS, Browser, DIALOG, FIND, Message, NEW_TAB_SEARCH, Page, PageDialog, PageMenu, Popup, SettingChange, Tab, address, blocker, certificate, clock, lists, motion, scene};
 use iced::widget::{
     button, center, checkbox, column, container, hover, image, mouse_area, pick_list, popover, row, rule, scrollable, shader, space,
-    stack, svg, text, text_input, toggler,
+    stack, svg, text, text_input, transition,
 };
+use iced::animation::{Animation, Easing};
 use iced::{Alignment, Element, Fill, Length, Padding, Widget, mouse, window};
+
+use std::time::Duration;
 
 const EXTENSIONS: &str = "chrome://extensions/";
 const STORE: &str = "https://chromewebstore.google.com/";
@@ -52,15 +55,17 @@ impl Browser {
         // place to grab the window.
         let room = (self.size.width - 8.0 - 36.0 - 3.0 * 42.0 - 80.0).max(MIN_TAB_WIDTH);
         let width = (room / self.tabs.len() as f32 - 2.0).clamp(MIN_TAB_WIDTH, TAB_WIDTH);
-        let tabs = row(self.tabs.iter().enumerate().map(|(i, tab)| self.tab_button(look, tab, i == self.active, width)))
-            .spacing(2)
-            .clip(true);
+        let mut tabs = motion::Strip::across(2.0);
+        for (i, tab) in self.tabs.iter().enumerate() {
+            tabs = tabs.push(tab.key(), self.tab_button(look, tab, i == self.active, width));
+        }
         let new_tab = icon_button(look, Icon::Plus, 15.0).on_press(Message::NewTab { private: false });
+        let tabs = tabs.push(u64::MAX, container(new_tab).padding(Padding { left: 2.0, ..Padding::ZERO }).boxed()).active(self.tab().key(), look.active_tab());
         // The empty part of the strip is the window's title bar.
         let grip = mouse_area(space().width(Fill).height(Fill))
             .on_press(Message::Drag)
             .on_double_click(Message::ToggleMaximize);
-        container(row![tabs, new_tab, grip, self.window_controls(look)].spacing(4).align_y(Alignment::Center))
+        container(row![tabs, grip, self.window_controls(look)].spacing(4).align_y(Alignment::Center))
             .padding(Padding { top: 6.0, right: 6.0, bottom: 0.0, left: 8.0 })
             .height(if self.settings.compact { 36 } else { 42 })
             .boxed()
@@ -96,22 +101,22 @@ impl Browser {
         let width = 220.0;
         let left = menu.at.x.min(self.size.width - width - 4.0).max(0.0);
         let outside = mouse_area(space().width(Fill).height(Fill)).on_press(Message::ClosePopup).on_right_press(Message::ClosePopup);
-        stack![outside, container(container(list).padding(4).width(width).style(look.popup())).padding(Padding { top: menu.at.y + 4.0, right: 0.0, bottom: 0.0, left })].boxed()
+        stack![outside, container(motion::drop_in(look, container(list).padding(4).width(width).style(look.popup()).boxed(), look.popup_radius())).padding(Padding { top: menu.at.y + 4.0, right: 0.0, bottom: 0.0, left })].boxed()
     }
 
     /// The tabs in a column on the left, with an edge that changes its width.
     fn side_tabs(&self, look: Look) -> Element<'_, Message> {
         let narrow = self.settings.side_width <= settings::NARROW;
-        let mut list = column![].spacing(2);
+        let mut list = motion::Strip::down(2.0);
         for (i, tab) in self.tabs.iter().enumerate() {
-            list = list.push(self.side_tab(look, tab, i == self.active, narrow));
+            list = list.push(tab.key(), self.side_tab(look, tab, i == self.active, narrow));
         }
         let new_tab = button(row![icon(Icon::Plus, look.muted, 14.0), if narrow { space().boxed() } else { text("New tab").size(13).color(look.muted).boxed() }].spacing(10).align_y(Alignment::Center))
             .padding(Padding { top: 7.0, right: 8.0, bottom: 7.0, left: if narrow { 12.0 } else { 10.0 } })
             .width(Fill)
             .style(look.plain())
             .on_press(Message::NewTab { private: false });
-        let column = column![scrollable(list.push(new_tab.boxed())).spacing(4).height(Fill)].padding(Padding { top: 6.0, right: 4.0, bottom: 6.0, left: 6.0 });
+        let column = column![scrollable(list.push(u64::MAX, new_tab.boxed()).active(self.tab().key(), look.active_tab())).spacing(4).height(Fill)].padding(Padding { top: 6.0, right: 4.0, bottom: 6.0, left: 6.0 });
         let edge = mouse_area(container(space()).width(5).height(Fill).style(look.bar(look.border)))
             .on_press(Message::SideResizeStart)
             .interaction(mouse::Interaction::ResizingHorizontally);
@@ -146,7 +151,8 @@ impl Browser {
 
     /// What a tab shows before its title: private, recording, or its engine's colour.
     fn tab_marker<'a>(&'a self, look: Look, tab: &'a Tab) -> Element<'a, Message> {
-        let marker = self.tab_mark(look, tab);
+        // As wide in every state: the title stays where it is.
+        let marker = container(self.tab_mark(look, tab)).center_x(16).boxed();
         if tab.muted {
             row![marker, icon(Icon::Muted, look.muted, 12.0)].spacing(3).align_y(Alignment::Center).boxed()
         } else {
@@ -161,6 +167,8 @@ impl Browser {
             icon(Icon::Mask, look.private, 14.0)
         } else if let (Some(icon), None) = (&tab.icon, tab.progress) {
             image(icon.clone()).width(16).height(16).boxed()
+        } else if tab.page == Page::Web && tab.progress.is_some() && motion::on() {
+            motion::spinner(look.engine(tab.engine)).boxed()
         } else if tab.page == Page::Web {
             // The engine's colour, dimmed while loading.
             let c = look.engine(tab.engine);
@@ -210,7 +218,7 @@ impl Browser {
                 }
                 None => space().boxed(),
             };
-            let button = button(row![icon(Icon::Download, color, 18.0), done].spacing(4).align_y(Alignment::Center))
+            let button = button(row![motion::pulse(icon(Icon::Download, color, 18.0), self.downloads.len() as u64), done].spacing(4).align_y(Alignment::Center))
                 .padding(6)
                 .style(look.plain())
                 .on_press(Message::Toggle(Popup::Downloads));
@@ -360,7 +368,7 @@ impl Browser {
 
         let star: Element<'_, Message> = if web && !editing {
             let on = places::is_bookmarked(&tab.url);
-            button(icon(Icon::Star, if on { look.accent } else { look.muted }, 15.0)).padding(4).style(look.plain()).on_press(Message::ToggleBookmark).boxed()
+            button(motion::pulse(icon(Icon::Star, if on { look.accent } else { look.muted }, 15.0), on as u64)).padding(4).style(look.plain()).on_press(Message::ToggleBookmark).boxed()
         } else {
             space().boxed()
         };
@@ -391,7 +399,7 @@ impl Browser {
             .align_y(Alignment::Center);
             list = list.push(button(line).padding(Padding { top: 6.0, right: 10.0, bottom: 6.0, left: 10.0 }).width(Fill).style(look.row(self.offer == Some(i))).on_press(Message::TakeOffer(i)).boxed());
         }
-        container(list).padding(4).width(width).style(look.popup()).boxed()
+        motion::drop_in(look, container(list).padding(4).width(width).style(look.popup()).boxed(), look.popup_radius()).boxed()
     }
 
     fn history_page(&self, look: Look) -> Element<'_, Message> {
@@ -479,30 +487,24 @@ impl Browser {
     }
 
     fn progress(&self, look: Look) -> Element<'_, Message> {
-        let line = match self.tab().progress {
-            Some(p) => {
-                // Never shown as empty: a fresh load already shows a little progress.
-                let done = (p.clamp(0.0, 1.0) * 0.9 + 0.1) * 1000.0;
-                row![
-                    container(space()).width(Length::FillPortion(done as u16)).height(2).style(look.bar(look.accent)),
-                    container(space()).width(Length::FillPortion(1000 - done as u16)).height(2),
-                ]
-                .boxed()
-            }
-            None => space().height(2).boxed(),
-        };
+        let line = motion::progress(self.tab().progress, look.accent, self.tab().key());
         container(line).style(look.page()).boxed()
+    }
+
+    /// A page of ours, rising into place in a new tab.
+    fn arrives<'a>(&self, look: Look, page: Element<'a, Message>) -> Element<'a, Message> {
+        motion::rise(look, page, self.tab().key(), self.tab().is_fresh()).boxed()
     }
 
     fn page(&self, look: Look) -> Element<'_, Message> {
         let tab = self.tab();
         match tab.page {
             Page::NewTab => self.new_tab_page(look),
-            Page::Settings => self.settings_page(look),
-            Page::Passwords => self.passwords_page(look),
-            Page::Filters => self.filters_page(look),
-            Page::History => self.history_page(look),
-            Page::Bookmarks => self.bookmarks_page(look),
+            Page::Settings => self.arrives(look, self.settings_page(look)),
+            Page::Passwords => self.arrives(look, self.passwords_page(look)),
+            Page::Filters => self.arrives(look, self.filters_page(look)),
+            Page::History => self.arrives(look, self.history_page(look)),
+            Page::Bookmarks => self.arrives(look, self.bookmarks_page(look)),
             Page::Web => {
                 let Some(view) = tab.view else { return space().boxed() };
                 if let Some(why) = &tab.crashed {
@@ -580,7 +582,7 @@ impl Browser {
             (y - wanted.min(above), wanted.min(above))
         };
         let left = x.min(area_w - width).max(0.0);
-        let list = container(scrollable(list)).padding(4).width(width).height(height).style(look.popup());
+        let list = motion::drop_in(look, container(scrollable(list)).padding(4).width(width).height(height).style(look.popup()).boxed(), look.popup_radius()).key(menu.id);
         // A press anywhere else closes it.
         let outside = mouse_area(space().width(Fill).height(Fill))
             .on_press(Message::MenuPick(menu.id, None))
@@ -606,7 +608,7 @@ impl Browser {
         let rows = menu.names.len() + menu.fresh as usize;
         let height = rows as f32 * 44.0 + 12.0;
         let top = if y + h + height <= self.page_size.1 { y + h + 2.0 } else { (y - height - 2.0).max(0.0) };
-        let list = container(list).padding(4).width(width).style(look.popup());
+        let list = motion::drop_in(look, container(list).padding(4).width(width).style(look.popup()).boxed(), look.popup_radius());
         container(list).padding(Padding { top, right: 0.0, bottom: 0.0, left }).boxed()
     }
 
@@ -760,30 +762,34 @@ impl Browser {
         }
 
         let picture = s.start_picture != StartPicture::None;
-        let below = offers.unwrap_or_else(|| if s.start_sites { self.top_sites(look, picture, width) } else { space().boxed() });
+        let fresh = self.tab().is_fresh();
+        let below = offers.unwrap_or_else(|| if s.start_sites { fade_in(self.tab(), 60, move |t| self.top_sites(look, picture, width, t)) } else { space().boxed() });
         let middle = column![search, below].spacing(22).width(Fill.max(640)).align_x(Alignment::Center);
 
-        // Along the top: what was blocked, and the time.
-        let mut top = row![].width(Fill);
-        let blocked = places::blocked();
-        if s.start_count && blocked > 0 {
-            let words = if blocked == 1 { "tracker or ad blocked" } else { "trackers and ads blocked" };
-            top = top.push(column![text(thousands(blocked as usize)).size(34).color(if picture { look.text } else { look.accent }), text(words).size(13)].spacing(2).boxed());
-        }
-        top = top.push(space().width(Fill).boxed());
-        if s.start_clock {
-            top = top.push(column![text(clock::time()).size(56).line_height(1.0), text(clock::date()).size(14)].spacing(6).align_x(Alignment::End).boxed());
-        }
-        // The mountains are dark at their foot in either theme.
-        let foot = if s.start_picture == StartPicture::Mountains { Look::DARK } else { look };
-        let mut corner = row![space().width(Fill)].spacing(6);
-        if s.start_picture == StartPicture::Mountains {
-            corner = corner.push(button(text("Another picture").size(12)).padding(Padding::from([6, 12])).style(foot.plain()).on_press(Message::NextPicture).boxed());
-        }
-        corner = corner.push(icon_button(foot, Icon::Settings, 15.0).on_press(Message::OpenPage(Page::Settings)).boxed());
-
-        // Low windows have room for the search alone.
-        let around = if height > 560.0 { column![top, space().height(Fill), corner] } else { column![space().height(Fill), corner] };
+        // Along the top: what was blocked, and the time. In the corner: buttons. Low windows have room for the
+        // search alone.
+        let around = fade_in(self.tab(), 0, move |t| {
+            let look = look.faded(t);
+            let mut top = row![].width(Fill);
+            let blocked = places::blocked();
+            if s.start_count && blocked > 0 {
+                let words = if blocked == 1 { "tracker or ad blocked" } else { "trackers and ads blocked" };
+                let number = text(thousands(blocked as usize)).size(34).color(if picture { look.text } else { look.accent });
+                top = top.push(column![number, text(words).size(13).color(look.text)].spacing(2).boxed());
+            }
+            top = top.push(space().width(Fill).boxed());
+            if s.start_clock {
+                top = top.push(column![text(clock::time()).size(56).line_height(1.0).color(look.text), text(clock::date()).size(14).color(look.text)].spacing(6).align_x(Alignment::End).boxed());
+            }
+            // The mountains are dark at their foot in either theme.
+            let foot = if s.start_picture == StartPicture::Mountains { Look::DARK.faded(t) } else { look };
+            let mut corner = row![space().width(Fill)].spacing(6);
+            if s.start_picture == StartPicture::Mountains {
+                corner = corner.push(button(text("Another picture").size(12)).padding(Padding::from([6, 12])).style(foot.plain()).on_press(Message::NextPicture).boxed());
+            }
+            corner = corner.push(icon_button(foot, Icon::Settings, 15.0).on_press(Message::OpenPage(Page::Settings)).boxed());
+            if height > 560.0 { column![top, space().height(Fill), corner].boxed() } else { column![space().height(Fill), corner].boxed() }
+        });
         let content = stack![
             container(around).padding(Padding { top: 28.0, right: 36.0, bottom: 14.0, left: 36.0 }).width(Fill).height(Fill),
             container(middle).padding(Padding { top: (height * 0.30).max(40.0), right: 24.0, bottom: 0.0, left: 24.0 }).center_x(Fill),
@@ -792,24 +798,44 @@ impl Browser {
             return content.boxed();
         }
         let radius = if look.glass { 10.0 } else { 0.0 };
+        let show = move |picture: &image::Allocation| image(picture.handle().clone()).width(Fill).height(Fill).content_fit(iced::ContentFit::Cover).border_radius(radius);
+        let colors = move || {
+            let (number, dark) = self.mountains();
+            let [sky, middle, far, near] = scene::colors(number, dark);
+            let fill = iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI)).add_stop(0.0, sky).add_stop(0.33, middle).add_stop(0.6, far).add_stop(1.0, near);
+            container(space())
+                .width(Fill)
+                .height(Fill)
+                .style(move |_| container::Style { background: Some(fill.into()), border: iced::Border::default().rounded(radius), ..Default::default() })
+                .boxed()
+        };
         let behind: Element<'_, Message> = match &self.scene {
-            Some(ready) => image(ready.handle().clone()).width(Fill).height(Fill).content_fit(iced::ContentFit::Cover).border_radius(radius).boxed(),
-            None => {
-                let (number, dark) = self.mountains();
-                let [sky, middle, far, near] = scene::colors(number, dark);
-                let fill = iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI)).add_stop(0.0, sky).add_stop(0.33, middle).add_stop(0.6, far).add_stop(1.0, near);
-                container(space())
-                    .width(Fill)
-                    .height(Fill)
-                    .style(move |_| container::Style { background: Some(fill.into()), border: iced::Border::default().rounded(radius), ..Default::default() })
-                    .boxed()
+            Some(ready) => {
+                // Another one melts into the one before; in a new tab it settles, from a little closer.
+                let melts = motion::on() && self.scene_since.elapsed() < Duration::from_millis(600);
+                let whole = Duration::from_millis(if melts { 450 } else { 380 });
+                let start = move || Animation::new(!(melts || fresh)).duration(whole).easing(Easing::EaseOutCubic);
+                transition(true, start, move |a, now| {
+                    let t = a.interpolate(0.0, 1.0, now);
+                    let picture = show(ready).opacity(if melts { t } else { 1.0 }).scale(if fresh { 1.05 - 0.05 * t } else { 1.0 });
+                    if !melts || t >= 1.0 {
+                        return picture.boxed();
+                    }
+                    let before = self.scene_before.as_ref().map_or_else(colors, |b| show(b).boxed());
+                    stack![before, picture].boxed()
+                })
+                .key((ready.handle().id(), self.tab().key()))
+                .on_finish(Message::SceneShown)
+                .boxed()
             }
+            None => colors(),
         };
         stack![behind, content].boxed()
     }
 
     /// The most visited sites, as tiles.
-    fn top_sites(&self, look: Look, picture: bool, width: f32) -> Element<'_, Message> {
+    fn top_sites(&self, look: Look, picture: bool, width: f32, t: f32) -> Element<'_, Message> {
+        let look = look.faded(t);
         const TILE: f32 = 78.0;
         let room = (((width - 80.0).min(8.0 * TILE)) / TILE).floor().max(1.0) as usize;
         let sites = places::top(room);
@@ -823,18 +849,18 @@ impl Browser {
             let mark: Element<'_, Message> = match places::mark(&site.url) {
                 Some((mark, bright)) => {
                     if bright > 0.85 && !look.dark {
-                        plate = Look::DARK;
+                        plate = Look::DARK.faded(t);
                     } else if bright < 0.15 && look.dark {
-                        plate = Look::LIGHT;
+                        plate = Look::LIGHT.faded(t);
                     }
-                    image(mark).width(28).height(28).boxed()
+                    image(mark).width(28).height(28).opacity(t).boxed()
                 }
-                None => text(site.host.chars().next().unwrap_or('•').to_uppercase().to_string()).size(20).boxed(),
+                None => text(site.host.chars().next().unwrap_or('•').to_uppercase().to_string()).size(20).color(look.text).boxed(),
             };
             let name = address::site_name(&site.host).to_owned();
             let tile = column![
                 container(mark).center(50).style(plate.over(if picture { 0.9 } else { 1.0 }, 14.0)),
-                text(name).size(11).wrapping(text::Wrapping::None).ellipsis(text::Ellipsis::End),
+                text(name).size(11).color(look.text).wrapping(text::Wrapping::None).ellipsis(text::Ellipsis::End),
             ]
             .spacing(7)
             .align_x(Alignment::Center)
@@ -876,10 +902,7 @@ impl Browser {
                     .boxed(),
             );
         }
-        let remember = toggler(remembered.is_some())
-            .label(format!("Always use {} for {site}", tab.engine.name()))
-            .text_size(13)
-            .on_toggle(Message::RememberEngine);
+        let remember = labelled(look, remembered.is_some(), format!("Always use {} for {site}", tab.engine.name()), true, Message::RememberEngine);
         let default = text(format!("Other sites: {} (Settings)", self.settings.default_engine.name())).size(11).color(look.muted);
         popup_box(look, column![list, rule::horizontal(1), remember, default].spacing(10), 300.0)
     }
@@ -1005,19 +1028,13 @@ impl Browser {
             })
             .size(14)
         };
-        let trackers = toggler(self.settings.block_trackers && !allowed)
-            .label("Block trackers and foreign cookies on this site")
-            .text_size(13)
-            .on_toggle_maybe(self.settings.block_trackers.then_some(|on: bool| Message::AllowTrackers(!on)));
-        let mut switches = column![trackers.boxed()].spacing(10);
+        let blocks = self.settings.block_trackers;
+        let trackers = labelled(look, blocks && !allowed, "Block trackers and foreign cookies on this site".into(), blocks, |on| Message::AllowTrackers(!on));
+        let mut switches = column![trackers].spacing(10);
         if tab.engine.resists_fingerprinting() {
             let s = &self.settings;
             switches = switches.push(
-                toggler(s.resist_fingerprinting && !s.fingerprinting_allowed.contains(&site))
-                    .label("Protect from fingerprinting on this site")
-                    .text_size(13)
-                    .on_toggle_maybe(s.resist_fingerprinting.then_some(|on: bool| Message::AllowFingerprinting(!on)))
-                    .boxed(),
+                labelled(look, s.resist_fingerprinting && !s.fingerprinting_allowed.contains(&site), "Protect from fingerprinting on this site".into(), s.resist_fingerprinting, |on| Message::AllowFingerprinting(!on)),
             );
         }
         popup_box(look, column![header, rule::horizontal(1), switches].spacing(10), 320.0)
@@ -1141,7 +1158,7 @@ impl Browser {
         ]
         .spacing(4)
         .align_y(Alignment::Center);
-        container(bar).padding(8).style(look.popup()).boxed()
+        motion::drop_in(look, container(bar).padding(8).style(look.popup()).boxed(), look.popup_radius()).boxed()
     }
 
     fn settings_page(&self, look: Look) -> Element<'_, Message> {
@@ -1210,22 +1227,22 @@ impl Browser {
 
         let fingerprinting = EngineKind::ALL.iter().any(|e| e.available() && e.resists_fingerprinting()).then(|| {
             line("Protect from fingerprinting", "Sites recognize a computer by its graphics, sound and fonts. Each gets slightly different values, new ones each time the browser starts. If a site misbehaves, switch it off there with the shield.",
-                toggler(s.resist_fingerprinting).on_toggle(|on| Message::Set(SettingChange::ResistFingerprinting(on))).boxed())
+                motion::switch(look, s.resist_fingerprinting).on_toggle(|on| Message::Set(SettingChange::ResistFingerprinting(on))).boxed())
         });
         let privacy = column![
             line("Block trackers", "And most ads, which track too. Lists: EasyList, EasyPrivacy, uBlock Origin's and those for your language.",
-                toggler(s.block_trackers).on_toggle(|on| Message::Set(SettingChange::BlockTrackers(on))).boxed()),
+                motion::switch(look, s.block_trackers).on_toggle(|on| Message::Set(SettingChange::BlockTrackers(on))).boxed()),
             line("Filter lists", "Cookie notices, YouTube Shorts, newsletters, other languages and more.",
                 button(text("Choose").size(13)).padding(Padding::from([6, 12])).style(look.row(false)).on_press(Message::OpenPage(Page::Filters)).boxed()),
             line("Block cookies from other sites", "They follow you from site to site. Some logins need them: allow them per site with the shield.",
-                toggler(s.block_foreign_cookies).on_toggle(|on| Message::Set(SettingChange::ForeignCookies(on))).boxed()),
+                motion::switch(look, s.block_foreign_cookies).on_toggle(|on| Message::Set(SettingChange::ForeignCookies(on))).boxed()),
             line("HTTPS only", "Encrypted connections, except on your own network. Asks before opening a site that has none.",
-                toggler(s.https_only).on_toggle(|on| Message::Set(SettingChange::HttpsOnly(on))).boxed()),
+                motion::switch(look, s.https_only).on_toggle(|on| Message::Set(SettingChange::HttpsOnly(on))).boxed()),
             fingerprinting,
             line("Protected media", "Not connected to real pages yet.",
-                toggler(s.drm == Drm::Ask).on_toggle(|on| Message::Set(SettingChange::Drm(on))).boxed()),
+                motion::switch(look, s.drm == Drm::Ask).on_toggle(|on| Message::Set(SettingChange::Drm(on))).boxed()),
             line("Clear data on exit", "Cookies, logins, history, cache and permission answers go when you close the browser.",
-                toggler(s.clear_on_exit).on_toggle(|on| Message::Set(SettingChange::ClearOnExit(on))).boxed()),
+                motion::switch(look, s.clear_on_exit).on_toggle(|on| Message::Set(SettingChange::ClearOnExit(on))).boxed()),
         ]
         .spacing(14);
 
@@ -1236,11 +1253,11 @@ impl Browser {
                     .text_size(13)
                     .boxed()),
             line("Most visited sites", "From your history, which never leaves this computer.",
-                toggler(s.start_sites).on_toggle(|on| Message::Set(SettingChange::StartSites(on))).boxed()),
+                motion::switch(look, s.start_sites).on_toggle(|on| Message::Set(SettingChange::StartSites(on))).boxed()),
             line("Clock", "",
-                toggler(s.start_clock).on_toggle(|on| Message::Set(SettingChange::StartClock(on))).boxed()),
+                motion::switch(look, s.start_clock).on_toggle(|on| Message::Set(SettingChange::StartClock(on))).boxed()),
             line("Number of blocked trackers and ads", "Clearing the history sets it to zero.",
-                toggler(s.start_count).on_toggle(|on| Message::Set(SettingChange::StartCount(on))).boxed()),
+                motion::switch(look, s.start_count).on_toggle(|on| Message::Set(SettingChange::StartCount(on))).boxed()),
         ]
         .spacing(14);
 
@@ -1251,15 +1268,17 @@ impl Browser {
                     .text_size(13)
                     .boxed()),
             line("Bring tabs back", "The tabs open when the browser closed come back when it starts. Never private tabs, and not with \"Clear data on exit\".",
-                toggler(s.restore_tabs).on_toggle(|on| Message::Set(SettingChange::RestoreTabs(on))).boxed()),
+                motion::switch(look, s.restore_tabs).on_toggle(|on| Message::Set(SettingChange::RestoreTabs(on))).boxed()),
             line("Search suggestions", "Your search engine suggests searches while you type. It then hears everything typed in the address bar.",
-                toggler(s.search_suggestions).on_toggle(|on| Message::Set(SettingChange::SearchSuggestions(on))).boxed()),
+                motion::switch(look, s.search_suggestions).on_toggle(|on| Message::Set(SettingChange::SearchSuggestions(on))).boxed()),
             line("Tabs on the side", "A column on the left. Drag its edge to make it wider, or narrow down to icons.",
-                toggler(s.side_tabs).on_toggle(|on| Message::Set(SettingChange::SideTabs(on))).boxed()),
+                motion::switch(look, s.side_tabs).on_toggle(|on| Message::Set(SettingChange::SideTabs(on))).boxed()),
             line("True glass", "The browser's frame turns to glass over your desktop, blurred where the desktop can do it.",
-                toggler(s.glass).on_toggle(|on| Message::Set(SettingChange::Glass(on))).boxed()),
+                motion::switch(look, s.glass).on_toggle(|on| Message::Set(SettingChange::Glass(on))).boxed()),
+            line("Animations", "Small movements in tabs, menus and pages. Nothing waits for them. Also off when your desktop asks for less motion.",
+                motion::switch(look, s.animations).on_toggle(|on| Message::Set(SettingChange::Animations(on))).boxed()),
             line("Compact", "A lower tab strip.",
-                toggler(s.compact).on_toggle(|on| Message::Set(SettingChange::Compact(on))).boxed()),
+                motion::switch(look, s.compact).on_toggle(|on| Message::Set(SettingChange::Compact(on))).boxed()),
         ]
         .spacing(14);
 
@@ -1279,6 +1298,13 @@ impl Browser {
         .width(Fill.max(720));
         scrollable(container(content).center_x(Fill).padding(32)).boxed()
     }
+}
+
+/// What a new tab shows besides its search field, fading in (0 to 1) after some milliseconds.
+fn fade_in<'a>(tab: &Tab, after: u64, build: impl Fn(f32) -> Element<'a, Message> + 'a) -> Element<'a, Message> {
+    let fresh = tab.is_fresh();
+    let start = move || Animation::new(!fresh).duration(Duration::from_millis(260)).delay(Duration::from_millis(after)).easing(Easing::EaseOutCubic);
+    transition(true, start, move |a, now| build(a.interpolate(0.0, 1.0, now))).key(tab.key()).boxed()
 }
 
 fn icon<'a>(icon: Icon, color: iced::Color, size: f32) -> Element<'a, Message> {
@@ -1336,20 +1362,31 @@ fn days_ago(when: u64) -> String {
 
 /// A tab: selects on a press (and may be dragged from there), closes on a middle click, has a menu.
 fn tab_area<'a>(look: Look, tab: &Tab, active: bool, content: Element<'a, Message>, width: Length, height: Length) -> Element<'a, Message> {
-    let style = look.tab(active);
+    // The active one's background is drawn by the strip: it glides from tab to tab.
+    let color = if active { look.text } else { look.muted };
     let body = container(content)
         .padding(Padding { top: 6.0, right: 6.0, bottom: 6.0, left: 10.0 })
         .width(width)
         .height(height)
-        .style(move |theme| {
-            let b = style(theme, button::Status::Active);
-            container::Style { background: b.background, text_color: Some(b.text_color), border: b.border, ..Default::default() }
-        });
+        .style(move |_| container::Style { text_color: Some(color), ..Default::default() });
     mouse_area(body)
         .on_press(Message::TabPress(tab.id))
         .on_middle_press(Message::CloseTab(tab.id))
         .on_right_press(Message::TabMenu(tab.id))
         .boxed()
+}
+
+/// A switch with its words next to it, which work it, too.
+fn labelled<'a>(look: Look, on: bool, label: String, works: bool, change: impl Fn(bool) -> Message + 'a) -> Element<'a, Message> {
+    let words = text(label).size(13).color(if works { look.text } else { look.muted });
+    let switch = motion::switch(look, on);
+    let line = if works {
+        let pressed = change(!on);
+        row![switch.on_toggle(change), mouse_area(words).on_press(pressed)]
+    } else {
+        row![switch, words]
+    };
+    line.spacing(10).align_y(Alignment::Center).boxed()
 }
 
 /// A settings line whose words are made at run time.
@@ -1372,7 +1409,7 @@ fn window_button<'a>(look: Look, which: Icon, message: Message, close: bool) -> 
 }
 
 fn popup_box<'a>(look: Look, content: impl Widget<Message> + 'a, width: f32) -> Element<'a, Message> {
-    container(content).padding(12).width(width).style(look.popup()).boxed()
+    motion::drop_in(look, container(content).padding(12).width(width).style(look.popup()).boxed(), look.popup_radius()).boxed()
 }
 
 /// Thin areas along the window's edges that resize it (the window has no system frame).

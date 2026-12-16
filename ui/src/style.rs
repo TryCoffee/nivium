@@ -73,6 +73,24 @@ impl Look {
         }
     }
 
+    /// On its way in (0 to 1): all of it lets through what is behind.
+    pub fn faded(self, t: f32) -> Look {
+        let f = |c: Color| c.scale_alpha(t);
+        Look {
+            chrome: f(self.chrome),
+            surface: f(self.surface),
+            hover: f(self.hover),
+            pressed: f(self.pressed),
+            text: f(self.text),
+            muted: f(self.muted),
+            border: f(self.border),
+            accent: f(self.accent),
+            danger: f(self.danger),
+            private: f(self.private),
+            ..self
+        }
+    }
+
     /// A pane of glass: light from above, a bright rim, a soft shadow beneath.
     fn pane(self, radius: f32, strength: f32) -> (Background, Border, Shadow) {
         let a = |c: Color, alpha: f32| Color { a: alpha * strength, ..c };
@@ -129,30 +147,6 @@ impl Look {
             background: (!self.glass).then(|| self.surface.into()),
             text_color: Some(self.text),
             ..Default::default()
-        }
-    }
-
-    /// A tab: the active one is raised into the toolbar's colour.
-    pub fn tab(self, active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
-        move |_, status| {
-            let background = match (active, status) {
-                (true, _) => self.surface,
-                (false, button::Status::Hovered) => self.hover,
-                (false, button::Status::Pressed) => self.pressed,
-                _ => self.chrome,
-            };
-            if self.glass && active {
-                let (background, border, shadow) = self.pane(12.0, 1.0);
-                return button::Style { background: Some(background), text_color: self.text, border, shadow, snap: true };
-            }
-            let background = if self.glass && !active && background == self.chrome { Color::TRANSPARENT } else { background };
-            button::Style {
-                background: Some(background.into()),
-                text_color: if active { self.text } else { self.muted },
-                border: Border::default().rounded(if self.glass { 12 } else { 8 }),
-                shadow: Shadow::default(),
-                snap: true,
-            }
         }
     }
 
@@ -266,11 +260,24 @@ impl Look {
         }
     }
 
+    /// What lies behind the active tab: it is raised into the toolbar's colour.
+    pub fn active_tab(self) -> container::Style {
+        if self.glass {
+            let (background, border, shadow) = self.pane(12.0, 1.0);
+            return container::Style { background: Some(background), border, shadow, ..Default::default() };
+        }
+        container::Style { background: Some(self.surface.into()), border: Border::default().rounded(8), ..Default::default() }
+    }
+
+    pub fn popup_radius(self) -> f32 {
+        if self.glass { 16.0 } else { 12.0 }
+    }
+
     pub fn popup(self) -> impl Fn(&Theme) -> container::Style {
         move |_| container::Style {
             background: Some(self.surface.into()),
             text_color: Some(self.text),
-            border: Border { color: self.border, width: 1.0, radius: if self.glass { 16.0 } else { 12.0 }.into() },
+            border: Border { color: self.border, width: 1.0, radius: self.popup_radius().into() },
             shadow: Shadow {
                 color: Color::BLACK.scale_alpha(if self.dark { 0.5 } else { 0.18 }),
                 offset: Vector::new(0.0, 6.0),
@@ -295,7 +302,8 @@ impl Look {
     /// On the start page's picture: what lies on it, letting it through.
     pub fn over(self, alpha: f32, radius: f32) -> impl Fn(&Theme) -> container::Style {
         move |_| container::Style {
-            background: Some(Color { a: alpha, ..self.surface }.into()),
+            // `surface` is solid but on its way in.
+            background: Some(Color { a: alpha * if self.glass { 1.0 } else { self.surface.a }, ..self.surface }.into()),
             text_color: Some(self.text),
             border: Border { color: self.text.scale_alpha(0.08), width: 1.0, radius: radius.into() },
             ..Default::default()

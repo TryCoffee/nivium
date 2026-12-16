@@ -40,6 +40,11 @@ per site. Chromium (CEF) and Servo show real pages; Ladybird is not connected ye
   with uBlock's). Our own CEF asks for a page's script when it commits (`cef_set_page_script_source`) and
   runs it before any of the page's, in frames, too. Arch's CEF cannot, nor can Servo yet. Test:
   `testing/kit/youtube.sh`.
+- `ui/src/motion.rs`: animations, 0.13 to 0.45 s. They change only how things are drawn: layout and clicks
+  are at the end of a movement from its first frame. Off by the setting, or when the desktop asks for less
+  motion (its portal). Moving text is kept to whole pixels and never scaled (letters would be drawn anew for
+  each step). The tab strip (`Strip`) draws the active tab's background. Nothing redraws while idle; the
+  spinner does at 30 Hz, the loading line at 60. To look at a movement: `testing/kit/film.sh`.
 - `ui/src/chromium/leave.rs`: closing pages. The page goes to `about:blank` first, its tab already off the
   screen, and is shut 3 s later (at quitting: 0.3 s). So Chromium asks it about unsaved changes, and its last
   requests get out; CEF aborts those of a page that is simply shut. If it objects, the tab comes back with
