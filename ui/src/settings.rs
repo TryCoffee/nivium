@@ -59,6 +59,7 @@ pub struct Settings {
     pub start_count: bool,
     /// Extensions without a button of their own in the toolbar (they are in its menu).
     pub unpinned: Vec<String>,
+    pub bookmarks_bar: BookmarksBar,
 }
 
 impl Default for Settings {
@@ -96,6 +97,7 @@ impl Default for Settings {
             start_clock: true,
             start_count: true,
             unpinned: vec![],
+            bookmarks_bar: BookmarksBar::NewTabs,
         }
     }
 }
@@ -228,6 +230,28 @@ impl std::fmt::Display for StartPicture {
             StartPicture::Mountains => "Mountains, new every day",
             StartPicture::Own => "My own picture...",
             StartPicture::None => "None",
+        })
+    }
+}
+
+/// When the bookmarks bar is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BookmarksBar {
+    Always,
+    NewTabs,
+    Never,
+}
+
+impl BookmarksBar {
+    pub const ALL: [BookmarksBar; 3] = [BookmarksBar::Always, BookmarksBar::NewTabs, BookmarksBar::Never];
+}
+
+impl std::fmt::Display for BookmarksBar {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            BookmarksBar::Always => "Always",
+            BookmarksBar::NewTabs => "On new tabs",
+            BookmarksBar::Never => "Never",
         })
     }
 }

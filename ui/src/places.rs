@@ -22,12 +22,73 @@ pub struct Bookmark {
     pub url: String,
     pub title: String,
     pub added: u64,
+    #[serde(default)]
+    pub folder: u64,
+    /// Where it stands in its folder: the order of these numbers, else that of the list.
+    #[serde(default)]
+    place: usize,
+}
+
+impl Bookmark {
+    pub fn new(url: String, title: String, added: u64) -> Self {
+        Self { url, title, added, folder: BAR, place: 0 }
+    }
+}
+
+/// A bookmark from another browser, with the names of the folders it is in there.
+pub type Foreign = (Vec<String>, Bookmark);
+
+/// The folder all others are in: what the bookmarks bar shows.
+pub const BAR: u64 = 0;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Folder {
+    pub id: u64,
+    pub name: String,
+    pub parent: u64,
+    #[serde(default)]
+    place: usize,
+}
+
+/// What a folder holds.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Item {
+    Page(Bookmark),
+    Folder(Folder),
+}
+
+/// A bookmark (each address is kept once), or a folder by its id.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Which {
+    Page(String),
+    Folder(u64),
+}
+
+impl Item {
+    pub fn which(&self) -> Which {
+        match self {
+            Item::Page(b) => Which::Page(b.url.clone()),
+            Item::Folder(f) => Which::Folder(f.id),
+        }
+    }
+
+    fn place(&self) -> usize {
+        match self {
+            Item::Page(b) => b.place,
+            Item::Folder(f) => f.place,
+        }
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Places {
     history: Vec<Visit>,
     bookmarks: Vec<Bookmark>,
+    #[serde(default)]
+    folders: Vec<Folder>,
+    /// The folder a bookmark was last put in by hand: new ones go there.
+    #[serde(default)]
+    last_folder: u64,
     /// Trackers and ads blocked so far.
     #[serde(default)]
     blocked: u64,
@@ -71,12 +132,175 @@ impl Places {
         self.trim();
     }
 
-    /// Adds the bookmarks we do not have; how many.
-    pub fn add_bookmarks(&mut self, bookmarks: Vec<Bookmark>) -> usize {
-        let mut known: HashSet<String> = self.bookmarks.iter().map(|b| b.url.clone()).collect();
-        let before = self.bookmarks.len();
-        self.bookmarks.extend(bookmarks.into_iter().filter(|b| known.insert(b.url.clone())));
-        self.bookmarks.len() - before
+    /// Adds another browser's bookmarks, each with the names of the folders it is in. Ours stay where they
+    /// are, except those on the bar that are in a folder there: they move into it. How many are new, and
+    /// how many moved.
+    pub fn add_bookmarks(&mut self, bookmarks: Vec<Foreign>) -> (usize, usize) {
+        let mut known: HashMap<String, usize> = self.bookmarks.iter().enumerate().map(|(i, b)| (b.url.clone(), i)).collect();
+        let (mut added, mut moved) = (0, 0);
+        for (path, b) in bookmarks {
+            match known.get(&b.url).copied() {
+                None => {
+                    let folder = self.folder_at(&path, None);
+                    known.insert(b.url.clone(), self.bookmarks.len());
+                    let place = self.end(folder);
+                    self.bookmarks.push(Bookmark { folder, place, ..b });
+                    added += 1;
+                }
+                Some(i) if self.bookmarks[i].folder == BAR && !path.is_empty() => {
+                    let folder = self.folder_at(&path, Some(&b.url));
+                    (self.bookmarks[i].folder, self.bookmarks[i].place) = (folder, self.end(folder));
+                    moved += 1;
+                }
+                Some(_) => {}
+            }
+        }
+        (added, moved)
+    }
+
+    /// The folder with this path from the bar, made where it is missing. One on the bar takes the place of
+    /// the bookmark that is about to move into it: so folders come to stand where the other browser has them.
+    fn folder_at(&mut self, path: &[String], instead_of: Option<&str>) -> u64 {
+        path.iter().fold(BAR, |parent, name| {
+            if let Some(f) = self.folders.iter().find(|f| f.parent == parent && f.name == *name) {
+                return f.id;
+            }
+            let id = self.add_folder(name, parent);
+            if parent == BAR && let Some(at) = instead_of.and_then(|url| self.items(BAR).iter().position(|i| matches!(i, Item::Page(b) if b.url == url))) {
+                self.put(&Which::Folder(id), BAR, at);
+            }
+            id
+        })
+    }
+
+    /// The place after the last one in a folder.
+    fn end(&self, folder: u64) -> usize {
+        let pages = self.bookmarks.iter().filter(|b| b.folder == folder).map(|b| b.place);
+        self.folders.iter().filter(|f| f.parent == folder).map(|f| f.place).chain(pages).max().map_or(0, |p| p + 1)
+    }
+
+    /// What is in a folder, in order.
+    pub fn items(&self, folder: u64) -> Vec<Item> {
+        let folders = self.folders.iter().filter(|f| f.parent == folder).cloned().map(Item::Folder);
+        let mut found: Vec<Item> = folders.chain(self.bookmarks.iter().filter(|b| b.folder == folder).cloned().map(Item::Page)).collect();
+        found.sort_by_key(Item::place);
+        found
+    }
+
+    pub fn folder(&self, id: u64) -> Option<&Folder> {
+        self.folders.iter().find(|f| f.id == id)
+    }
+
+    pub fn bookmark(&self, url: &str) -> Option<&Bookmark> {
+        self.bookmarks.iter().find(|b| b.url == url)
+    }
+
+    /// All folders but `without` and those in it, each after the one it is in, with how deep it is.
+    pub fn folder_tree(&self, without: Option<u64>) -> Vec<(usize, Folder)> {
+        fn add(places: &Places, parent: u64, depth: usize, without: Option<u64>, found: &mut Vec<(usize, Folder)>) {
+            for item in places.items(parent) {
+                if let Item::Folder(f) = item && Some(f.id) != without {
+                    let id = f.id;
+                    found.push((depth, f));
+                    add(places, id, depth + 1, without, found);
+                }
+            }
+        }
+        let mut found = vec![];
+        add(self, BAR, 0, without, &mut found);
+        found
+    }
+
+    /// A folder and all folders in it.
+    fn below(&self, id: u64) -> Vec<u64> {
+        let mut ids = vec![id];
+        let mut i = 0;
+        while i < ids.len() {
+            let parent = ids[i];
+            ids.extend(self.folders.iter().filter(|f| f.parent == parent).map(|f| f.id));
+            i += 1;
+        }
+        ids
+    }
+
+    /// How many bookmarks and folders are in a folder, also in those in it.
+    pub fn count(&self, folder: u64) -> (usize, usize) {
+        let all = self.below(folder);
+        (self.bookmarks.iter().filter(|b| all.contains(&b.folder)).count(), all.len() - 1)
+    }
+
+    /// Makes a folder, the last one in its parent.
+    pub fn add_folder(&mut self, name: &str, parent: u64) -> u64 {
+        let id = self.folders.iter().map(|f| f.id).max().unwrap_or(BAR) + 1;
+        let place = self.end(parent);
+        self.folders.push(Folder { id, name: name.to_owned(), parent, place });
+        id
+    }
+
+    /// Keeps a page, in the folder last chosen.
+    pub fn add_bookmark(&mut self, url: &str, title: &str) {
+        let folder = self.folder(self.last_folder).map_or(BAR, |f| f.id);
+        let place = self.end(folder);
+        self.bookmarks.push(Bookmark { folder, place, ..Bookmark::new(url.to_owned(), title.to_owned(), now()) });
+    }
+
+    /// Where new bookmarks go from now on.
+    pub fn choose_folder(&mut self, folder: u64) {
+        self.last_folder = folder;
+    }
+
+    /// Puts something into a folder, before what is the `at`-th there now. Not a folder into itself or one
+    /// within it: then nothing happens.
+    pub fn put(&mut self, which: &Which, folder: u64, at: usize) -> bool {
+        let there = match which {
+            Which::Page(url) => self.bookmark(url).is_some(),
+            Which::Folder(id) => self.folder(*id).is_some() && !self.below(*id).contains(&folder),
+        };
+        if !there || folder != BAR && self.folder(folder).is_none() {
+            return false;
+        }
+        let mut order: Vec<Which> = self.items(folder).iter().map(Item::which).collect();
+        let mut at = at.min(order.len());
+        if let Some(was) = order.iter().position(|w| w == which) {
+            order.remove(was);
+            at -= usize::from(was < at);
+        }
+        order.insert(at, which.clone());
+        for (place, w) in order.iter().enumerate() {
+            match w {
+                Which::Page(url) => self.bookmarks.iter_mut().filter(|b| b.url == *url).for_each(|b| (b.folder, b.place) = (folder, place)),
+                Which::Folder(id) => self.folders.iter_mut().filter(|f| f.id == *id).for_each(|f| (f.parent, f.place) = (folder, place)),
+            }
+        }
+        true
+    }
+
+    pub fn rename(&mut self, which: &Which, name: &str) {
+        match which {
+            Which::Page(url) => self.bookmarks.iter_mut().filter(|b| b.url == *url).for_each(|b| b.title = name.to_owned()),
+            Which::Folder(id) => self.folders.iter_mut().filter(|f| f.id == *id).for_each(|f| f.name = name.to_owned()),
+        }
+    }
+
+    /// Takes out a bookmark, or a folder with all that is in it.
+    pub fn remove(&mut self, which: &Which) {
+        match which {
+            Which::Page(url) => self.bookmarks.retain(|b| b.url != *url),
+            Which::Folder(id) => {
+                let gone = self.below(*id);
+                self.bookmarks.retain(|b| !gone.contains(&b.folder));
+                self.folders.retain(|f| !gone.contains(&f.id));
+            }
+        }
+    }
+
+    /// Brings to the bar what a damaged file has in no folder, or in folders that are in each other: it
+    /// could not be reached.
+    fn mend(&mut self) {
+        let reached = self.below(BAR);
+        self.folders.iter_mut().filter(|f| !reached.contains(&f.id)).for_each(|f| f.parent = BAR);
+        let folders: HashSet<u64> = self.folders.iter().map(|f| f.id).collect();
+        self.bookmarks.iter_mut().filter(|b| !folders.contains(&b.folder)).for_each(|b| b.folder = BAR);
     }
 
     fn trim(&mut self) {
@@ -126,7 +350,7 @@ struct State {
     dirty: bool,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { places: Places { history: vec![], bookmarks: vec![], blocked: 0, hidden: vec![], imported: BTreeMap::new() }, top: vec![], marks: None, loaded: false, dirty: false });
+static STATE: Mutex<State> = Mutex::new(State { places: Places { history: vec![], bookmarks: vec![], folders: vec![], last_folder: BAR, blocked: 0, hidden: vec![], imported: BTreeMap::new() }, top: vec![], marks: None, loaded: false, dirty: false });
 
 /// The most kept; the least visited, longest ago go first.
 const MOST: usize = 50_000;
@@ -141,7 +365,8 @@ fn now() -> u64 {
 
 /// Reads the file, and from then on writes changes every few seconds, off the UI thread.
 pub fn load() {
-    let places = std::fs::read(file()).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
+    let mut places: Places = std::fs::read(file()).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
+    places.mend();
     {
         let mut s = STATE.lock().unwrap();
         s.places = places;
@@ -320,8 +545,8 @@ pub fn imported_until(profile: &str) -> i64 {
     STATE.lock().unwrap().places.imported_until(profile)
 }
 
-/// Takes in what another browser's profile has; how many bookmarks were new.
-pub fn import(profile: &str, bookmarks: Vec<Bookmark>, visits: Vec<Visit>, until: i64) -> usize {
+/// Takes in what another browser's profile has; how many bookmarks are new, and how many moved.
+pub fn import(profile: &str, bookmarks: Vec<Foreign>, visits: Vec<Visit>, until: i64) -> (usize, usize) {
     let mut s = STATE.lock().unwrap();
     s.places.add_history(profile, visits, until);
     s.dirty = true;
@@ -377,6 +602,7 @@ pub fn forget_history() {
     s.forget_marks();
 }
 
+/// The bookmarks with all the query's words, the latest first.
 pub fn bookmarks(query: &str) -> Vec<Bookmark> {
     let s = STATE.lock().unwrap();
     let mut found: Vec<Bookmark> = s.places.bookmarks.iter().filter(|b| matches(query, &b.url, &b.title)).cloned().collect();
@@ -385,22 +611,19 @@ pub fn bookmarks(query: &str) -> Vec<Bookmark> {
 }
 
 pub fn is_bookmarked(url: &str) -> bool {
-    STATE.lock().unwrap().places.bookmarks.iter().any(|b| b.url == url)
+    look(|p| p.bookmark(url).is_some())
 }
 
-/// Adds or removes a bookmark; whether it is one now.
-pub fn toggle_bookmark(url: &str, title: &str) -> bool {
-    if !worth(url) {
-        return false;
-    }
+/// Reads the bookmarks and their folders.
+pub fn look<T>(at: impl FnOnce(&Places) -> T) -> T {
+    at(&STATE.lock().unwrap().places)
+}
+
+/// Changes them.
+pub fn change<T>(how: impl FnOnce(&mut Places) -> T) -> T {
     let mut s = STATE.lock().unwrap();
     s.dirty = true;
-    if let Some(i) = s.places.bookmarks.iter().position(|b| b.url == url) {
-        s.places.bookmarks.remove(i);
-        return false;
-    }
-    s.places.bookmarks.push(Bookmark { url: url.to_owned(), title: title.to_owned(), added: now() });
-    true
+    how(&mut s.places)
 }
 
 /// Every word of the query, anywhere in the address or the title.
@@ -481,6 +704,83 @@ mod tests {
         s.rank();
         let found: Vec<_> = s.top.iter().map(|t| (t.host.as_str(), t.url.as_str())).collect();
         assert_eq!(found, [("b.org", "https://b.org/x"), ("a.com", "https://a.com/"), ("c.net", "https://c.net/"), ("localhost:8080", "http://me:word@localhost:8080/app")]);
+    }
+
+    /// "a.com" or "News(b.org Deep(c.net))", in order.
+    fn shown(p: &Places, folder: u64) -> String {
+        let one = |i: &Item| match i {
+            Item::Page(b) => b.url.trim_start_matches("https://").to_owned(),
+            Item::Folder(f) => format!("{}({})", f.name, shown(p, f.id)),
+        };
+        p.items(folder).iter().map(one).collect::<Vec<_>>().join(" ")
+    }
+
+    fn page(host: &str) -> Which {
+        Which::Page(format!("https://{host}"))
+    }
+
+    fn with(hosts: &[&str]) -> Places {
+        let mut p = Places::default();
+        hosts.iter().for_each(|h| p.add_bookmark(&format!("https://{h}"), ""));
+        p
+    }
+
+    #[test]
+    fn reads_files_without_folders() {
+        let old = r#"{"history":[],"bookmarks":[{"url":"https://b.org","title":"B","added":7},{"url":"https://a.com","title":"A","added":9}],"blocked":3}"#;
+        let mut p: Places = serde_json::from_str(old).unwrap();
+        p.mend();
+        assert_eq!(shown(&p, BAR), "b.org a.com");
+        // A new one goes to the end, and all of it survives being written.
+        p.add_bookmark("https://c.net", "C");
+        let p: Places = serde_json::from_slice(&serde_json::to_vec(&p).unwrap()).unwrap();
+        assert_eq!((shown(&p, BAR).as_str(), p.bookmark("https://a.com").unwrap().added), ("b.org a.com c.net", 9));
+    }
+
+    #[test]
+    fn folders_in_folders() {
+        let mut p = with(&["a.com", "b.org", "c.net"]);
+        let news = p.add_folder("News", BAR);
+        let deep = p.add_folder("Deep", news);
+        assert!(p.put(&page("b.org"), news, 0) && p.put(&page("c.net"), deep, 0));
+        assert_eq!(shown(&p, BAR), "a.com News(b.org Deep(c.net))");
+        assert_eq!(p.count(news), (2, 1));
+        assert_eq!(p.folder_tree(None).iter().map(|(depth, f)| (*depth, f.name.as_str())).collect::<Vec<_>>(), [(0, "News"), (1, "Deep")]);
+        assert!(p.folder_tree(Some(news)).is_empty());
+        // Not into itself, nor into one within it, nor to where nothing is.
+        assert!(!p.put(&Which::Folder(news), news, 0) && !p.put(&Which::Folder(news), deep, 0) && !p.put(&page("a.com"), 99, 0));
+        assert_eq!(shown(&p, BAR), "a.com News(b.org Deep(c.net))");
+        // New bookmarks go into the folder last chosen, until it is gone.
+        p.choose_folder(deep);
+        p.add_bookmark("https://d.io", "");
+        assert_eq!(shown(&p, deep), "c.net d.io");
+        p.remove(&Which::Folder(news));
+        assert_eq!((shown(&p, BAR).as_str(), p.bookmarks.len(), p.folders.len()), ("a.com", 1, 0));
+        p.add_bookmark("https://e.eu", "");
+        assert_eq!(shown(&p, BAR), "a.com e.eu");
+    }
+
+    #[test]
+    fn keeps_the_order() {
+        let mut p = with(&["a.com", "b.org", "c.net"]);
+        let news = Which::Folder(p.add_folder("News", BAR));
+        assert!(p.put(&page("a.com"), BAR, 2));
+        assert_eq!(shown(&p, BAR), "b.org a.com c.net News()");
+        assert!(p.put(&news, BAR, 0) && p.put(&page("b.org"), BAR, 99));
+        assert_eq!(shown(&p, BAR), "News() a.com c.net b.org");
+        // To where it is already.
+        assert!(p.put(&page("a.com"), BAR, 1) && p.put(&page("a.com"), BAR, 2));
+        assert_eq!(shown(&p, BAR), "News() a.com c.net b.org");
+    }
+
+    #[test]
+    fn brings_back_what_is_lost() {
+        let folder = |id, parent| Folder { id, name: id.to_string(), parent, place: 0 };
+        let mut p = with(&["a.com"]);
+        p.folders = vec![folder(1, 2), folder(2, 1), folder(3, 77)];
+        p.bookmarks[0].folder = 55;
+        p.mend();
+        assert_eq!(shown(&p, BAR), "1() 2() 3() a.com");
     }
 
     #[test]

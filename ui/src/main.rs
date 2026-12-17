@@ -3,6 +3,7 @@
 
 mod address;
 mod blocker;
+mod bookmarks;
 mod certificate;
 mod chromium;
 mod clock;
@@ -315,6 +316,10 @@ pub enum Popup {
     Downloads,
     Extensions,
     Menu,
+    /// The box under the star.
+    Bookmark,
+    /// A list or menu of the bookmarks bar.
+    BookmarksBar,
 }
 
 /// A tab's own menu (right click), where the pointer was.
@@ -423,6 +428,8 @@ pub struct Browser {
     /// The passwords page: its search, and the login whose password shows.
     pub passwords_query: String,
     pub password_shown: Option<(String, String)>,
+    /// The bookmarks bar's lists and menus, and the bookmark being edited.
+    pub bookmarks: bookmarks::State,
     /// The lock shows all about the certificate.
     pub certificate_details: bool,
     pub tabs: Vec<Tab>,
@@ -546,7 +553,7 @@ pub enum Message {
     /// The arrows in the address bar's list: down, or up.
     OfferMove(bool),
     TakeOffer(usize),
-    ToggleBookmark,
+    Bookmarks(bookmarks::Act),
     PlacesQuery(String),
     /// A filter list (by its id) is switched on or off.
     ChooseList(&'static str, bool),
@@ -567,7 +574,6 @@ pub enum Message {
     Minute,
     ForgetVisit(String),
     ForgetHistory,
-    ForgetBookmark(String),
     /// A saved login picked under a login field; `None`: a new password.
     PickLogin(Option<String>),
     /// Keep the login a form sent (`Some(true)`), not now (`Some(false)`), never for this site (`None`).
@@ -649,6 +655,7 @@ pub enum SettingChange {
     StartSites(bool),
     StartClock(bool),
     StartCount(bool),
+    BookmarksBar(settings::BookmarksBar),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -676,6 +683,7 @@ pub enum Shortcut {
     Bookmark,
     History,
     Bookmarks,
+    BookmarksBar,
     Fullscreen,
     ViewSource,
     ReloadFresh,
@@ -1195,6 +1203,7 @@ impl Browser {
             passwords_query: String::new(),
             password_shown: None,
             certificate_details: false,
+            bookmarks: Default::default(),
             tabs: vec![],
             active: 0,
             leaving: vec![],
@@ -1263,6 +1272,12 @@ impl Browser {
     /// one field takes the keyboard from all others).
     fn here(&self, operation: impl iced::advanced::widget::Operation<Message> + 'static) -> Task<Message> {
         iced::advanced::widget::operate(iced::advanced::widget::operation::scope(self.root.clone(), operation))
+    }
+
+    /// What a popover shows lies outside the window's root, in an overlay: operations reach fields there
+    /// through this.
+    pub fn in_reach<'a>(&self, content: iced::Element<'a, Message>) -> iced::Element<'a, Message> {
+        iced::widget::container(content).id(self.root.clone()).boxed()
     }
 
     fn focus(&self, id: &'static str) -> Task<Message> {
@@ -2152,12 +2167,7 @@ impl Browser {
                 self.offer = Some(i);
                 return self.handle(app, Message::AddressSubmitted);
             }
-            Message::ToggleBookmark => {
-                let tab = self.tab();
-                if tab.page == Page::Web {
-                    places::toggle_bookmark(&tab.url, &tab.title);
-                }
-            }
+            Message::Bookmarks(act) => return self.bookmark(app, act),
             Message::PlacesQuery(q) => self.places_query = q,
             Message::ChooseList(id, on) => {
                 app.settings.filter_lists.insert(id.to_owned(), on);
@@ -2192,9 +2202,6 @@ impl Browser {
             }
             Message::ForgetVisit(url) => places::forget(&url),
             Message::ForgetHistory => places::forget_history(),
-            Message::ForgetBookmark(url) => {
-                places::toggle_bookmark(&url, "");
-            }
             Message::AddressSubmitted => {
                 self.address_pending = None;
                 let offer = self.offer.and_then(|i| self.offers.get(i).cloned());
@@ -2579,6 +2586,7 @@ impl Browser {
                     SettingChange::StartSites(on) => s.start_sites = on,
                     SettingChange::StartClock(on) => s.start_clock = on,
                     SettingChange::StartCount(on) => s.start_count = on,
+                    SettingChange::BookmarksBar(when) => s.bookmarks_bar = when,
                 }
                 app.save();
             }
@@ -2667,7 +2675,8 @@ impl Browser {
             Shortcut::ZoomOut => Some(Message::ZoomBy(-0.1)),
             Shortcut::ZoomReset => Some(Message::ZoomReset),
             Shortcut::Downloads => Some(Message::Toggle(Popup::Downloads)),
-            Shortcut::Bookmark => Some(Message::ToggleBookmark),
+            Shortcut::Bookmark => Some(Message::Bookmarks(bookmarks::Act::Star)),
+            Shortcut::BookmarksBar => Some(Message::Bookmarks(bookmarks::Act::ToggleBar)),
             Shortcut::Fullscreen => Some(Message::ToggleFullscreen),
             Shortcut::ViewSource => Some(Message::ViewSource),
             Shortcut::ReloadFresh => Some(Message::ReloadFresh),
@@ -2835,6 +2844,7 @@ fn shortcut_for(key: &Key, m: keyboard::Modifiers) -> Option<Shortcut> {
             ("u", false) => S::ViewSource,
             ("h", false) => S::History,
             ("o", true) => S::Bookmarks,
+            ("b", true) => S::BookmarksBar,
             (",", _) => S::Settings,
             ("=", _) | ("+", _) => S::ZoomIn,
             ("-", _) => S::ZoomOut,
