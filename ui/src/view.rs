@@ -34,7 +34,7 @@ impl Browser {
         let body: Element<'_, Message> = if self.fullscreen {
             page.boxed()
         } else if self.settings.side_tabs {
-            let top = container(column![self.toolbar(look), self.progress(look)]).style(look.chrome());
+            let top = container(column![self.toolbar(look), self.bookmarks_bar(look), self.progress(look)]).style(look.chrome());
             if self.settings.side_slim {
                 let resting = space().width(settings::NARROW + EDGE).height(Fill);
                 column![top, stack![row![resting, page], self.slim_tabs(look)]].boxed()
@@ -42,7 +42,7 @@ impl Browser {
                 column![top, row![self.side_tabs(look, self.settings.side_width, 1.0), page]].boxed()
             }
         } else {
-            let chrome = container(column![self.tab_strip(look), self.toolbar(look), self.progress(look)]).style(look.chrome());
+            let chrome = container(column![self.tab_strip(look), self.toolbar(look), self.bookmarks_bar(look), self.progress(look)]).style(look.chrome());
             column![chrome, page].boxed()
         };
         let body = container(body).width(Fill).height(Fill).style(look.frame()).boxed();
@@ -392,7 +392,8 @@ impl Browser {
 
         let star: Element<'_, Message> = if web && !editing {
             let on = places::is_bookmarked(&tab.url);
-            button(motion::pulse(icon(Icon::Star, if on { look.accent } else { look.muted }, 15.0), on as u64)).padding(4).style(look.plain()).on_press(Message::ToggleBookmark).boxed()
+            let star = button(motion::pulse(icon(Icon::Star, if on { look.accent } else { look.muted }, 15.0), on as u64)).padding(4).style(look.plain()).on_press(Message::Bookmarks(crate::bookmarks::Act::Star));
+            popover(star, (self.popup == Some(Popup::Bookmark)).then(|| self.edit_box(look))).position(popover::Position::Bottom).gap(8).on_close(Message::ClosePopup).boxed()
         } else {
             space().boxed()
         };
@@ -444,18 +445,6 @@ impl Browser {
         let clear = button(text("Clear all history").size(12)).padding(Padding::from([5, 10])).style(look.row(false)).on_press(Message::ForgetHistory);
         let note = if self.settings.clear_on_exit { "Cleared when the browser closes (Settings)." } else { "Kept on this computer only." };
         library(look, Category::History.name(), "Search history", note, &self.places_query, list, Some(clear.boxed()))
-    }
-
-    fn bookmarks_page(&self, look: Look) -> Element<'_, Message> {
-        let found = places::bookmarks(&self.places_query);
-        let mut list = column![].spacing(2);
-        for b in &found {
-            list = list.push(place_line(look, &b.title, &b.url, (Message::Navigate(b.url.clone()), Message::ForgetBookmark(b.url.clone()))));
-        }
-        if found.is_empty() {
-            list = list.push(text(if self.places_query.is_empty() { "No bookmarks yet. The star in the address bar, or Ctrl+D, keeps a page here." } else { "Nothing found." }).size(13).color(look.muted).boxed());
-        }
-        library(look, Category::Bookmarks.name(), "Search bookmarks", "Kept on this computer only.", &self.places_query, list, None)
     }
 
     fn filters_page(&self, look: Look) -> Element<'_, Message> {
@@ -1350,6 +1339,8 @@ impl Browser {
                         motion::switch(look, s.side_slim).on_toggle(|on| Message::Set(SettingChange::SideSlim(on))).boxed()),
                     setting(look, "True glass", "The browser's frame turns to glass over your desktop, blurred where the desktop can do it.",
                         motion::switch(look, s.glass).on_toggle(|on| Message::Set(SettingChange::Glass(on))).boxed()),
+                    setting(look, "Bookmarks bar", "Under the toolbar. Ctrl+Shift+B shows or hides it.",
+                        pick_list(Some(s.bookmarks_bar), settings::BookmarksBar::ALL, settings::BookmarksBar::to_string).on_select(|b| Message::Set(SettingChange::BookmarksBar(b))).text_size(13).boxed()),
                     setting(look, "Compact", "A lower tab strip.",
                         motion::switch(look, s.compact).on_toggle(|on| Message::Set(SettingChange::Compact(on))).boxed()),
                     setting(look, "Animations", "Small movements in tabs, menus and pages. Nothing waits for them. Also off when your desktop asks for less motion.",
@@ -1408,7 +1399,7 @@ fn fade_in<'a>(tab: &Tab, after: u64, build: impl Fn(f32) -> Element<'a, Message
     transition(true, start, move |a, now| build(a.interpolate(0.0, 1.0, now))).key(tab.key()).boxed()
 }
 
-fn icon<'a>(icon: Icon, color: iced::Color, size: f32) -> Element<'a, Message> {
+pub fn icon<'a>(icon: Icon, color: iced::Color, size: f32) -> Element<'a, Message> {
     svg(icon.handle()).width(size).height(size).style(Look::icon(color)).boxed()
 }
 
@@ -1422,7 +1413,7 @@ fn extension_icon<'a>(look: Look, e: &Extension, size: f32, lit: bool) -> Elemen
 }
 
 /// A category that is a list with a search of its own.
-fn library<'a>(look: Look, title: &'static str, placeholder: &'static str, note: &'static str, query: &'a str, list: iced::widget::Column<Element<'a, Message>>, extra: Option<Element<'a, Message>>) -> Element<'a, Message> {
+pub fn library<'a>(look: Look, title: &'static str, placeholder: &'static str, note: &'static str, query: &'a str, list: iced::widget::Column<Element<'a, Message>>, extra: Option<Element<'a, Message>>) -> Element<'a, Message> {
     let search = text_input(placeholder, query).on_input(Message::PlacesQuery).size(14).padding(10).style(look.input());
     let head = row![column![text(title).size(24), text(note).size(12).color(look.muted)].spacing(4).width(Fill)].push(extra.unwrap_or_else(|| space().boxed())).align_y(Alignment::Center);
     column![head, search, container(list).padding(8).width(Fill).style(look.card())].spacing(16).width(Fill.max(820)).boxed()
