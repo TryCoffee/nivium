@@ -366,6 +366,11 @@ pub struct Browser {
     /// The one before, while they melt into each other, and since when.
     pub scene_before: Option<iced::widget::image::Allocation>,
     pub scene_since: Instant,
+    /// Slim side tabs: the pointer is on them; they are open, or about to be; they lie over the page
+    /// (also while they close).
+    side_hovered: bool,
+    pub side_open: bool,
+    side_over: bool,
     scene_wanted: Option<scene::Scene>,
     /// A filter list or rule being typed.
     pub filter_typed: String,
@@ -376,6 +381,8 @@ pub struct Browser {
     dragging: Option<TabId>,
     /// The width tabs had in the strip, for dragging.
     pub tab_width: std::cell::Cell<f32>,
+    /// How much lies above the page.
+    top: f32,
     /// What making it the default browser came to.
     pub default_note: Option<String>,
     /// The passwords page: its search, and the login whose password shows.
@@ -561,6 +568,10 @@ pub enum Message {
     ForgetSite(String),
 
     /// The side tab bar's edge: pressed, moved to, let go.
+    /// The pointer came onto the slim side tabs, or left them.
+    SideHover(bool),
+    /// They have opened or closed.
+    SideSettled,
     SideResizeStart,
     SideResize(f32),
     SideResizeEnd,
@@ -598,6 +609,7 @@ pub enum SettingChange {
     Animations(bool),
     Glass(bool),
     SideTabs(bool),
+    SideSlim(bool),
     SearchSuggestions(bool),
     RestoreTabs(bool),
     StartPicture(settings::StartPicture),
@@ -664,6 +676,7 @@ impl Browser {
             tab_menu: None,
             dragging: None,
             tab_width: std::cell::Cell::new(220.0),
+            top: 48.0,
             offers: vec![],
             offer: None,
             suggested: (String::new(), vec![]),
@@ -673,6 +686,9 @@ impl Browser {
             scene: None,
             scene_before: None,
             scene_since: Instant::now(),
+            side_hovered: false,
+            side_open: false,
+            side_over: false,
             scene_wanted: None,
             filter_typed: String::new(),
             password_shown: None,
@@ -1258,6 +1274,10 @@ impl Browser {
     fn update(&mut self, message: Message) -> Task<Message> {
         let key = matches!(message, Message::Unclaimed { .. } | Message::KeyReleased(_));
         let task = self.handle(message);
+        // Open as long as something is done with them, wherever the pointer goes meanwhile.
+        let busy = self.dragging.is_some() || self.tab_menu.is_some() || direct::RESIZING.load(std::sync::atomic::Ordering::Relaxed);
+        self.side_open = self.settings.side_tabs && self.settings.side_slim && !self.fullscreen && (self.side_hovered || self.side_open && busy);
+        self.side_over = self.side_open || self.side_over && motion::on() && self.settings.side_slim && self.settings.side_tabs && !self.fullscreen;
         let tab = self.tab();
         let page = tab.view.filter(|_| tab.page == Page::Web && tab.crashed.is_none() && tab.engine.available());
         let ready = page.filter(|_| self.waiting.is_none());
@@ -1271,7 +1291,7 @@ impl Browser {
         // The page lies on top of our window only while it is there and nothing of ours is over it.
         // Fullscreen: a page over all of our window would leave it unseen, and the desktop then stops
         // giving it frames (seen with sway): beneath it, the page still shows through the hole.
-        let covered = page.is_none_or(|_| tab.painted.is_none()) || drawn || offering || self.tab_menu.is_some() || self.fullscreen || tab.login_menu.is_some() || tab.save_login.is_some() || self.popup.is_some() || self.find.is_some() || !tab.asks.is_empty();
+        let covered = page.is_none_or(|_| tab.painted.is_none()) || drawn || offering || self.tab_menu.is_some() || self.fullscreen || tab.login_menu.is_some() || tab.save_login.is_some() || self.popup.is_some() || self.find.is_some() || !tab.asks.is_empty() || self.side_over;
         let front = tab.asks.first().map(|a| a.id).filter(|_| tab.page == Page::Web);
         if self.asking.map(|a| a.0) != front {
             self.asking = front.map(|id| (id, std::time::Instant::now()));
@@ -1646,7 +1666,7 @@ impl Browser {
             Message::TabDragTo(x, y) => {
                 let Some(id) = self.dragging else { return Task::none() };
                 let Some(from) = self.tabs.iter().position(|t| t.id == id) else { return Task::none() };
-                let at = if self.settings.side_tabs { ((y - 6.0) / 36.0) as usize } else { ((x - 8.0) / (self.tab_width.get() + 2.0)) as usize };
+                let at = if self.settings.side_tabs { ((y - self.top - 6.0) / 36.0).max(0.0) as usize } else { ((x - 8.0) / (self.tab_width.get() + 2.0)) as usize };
                 // Pinned tabs stay among themselves.
                 let pinned = self.tabs.iter().filter(|t| t.pinned).count();
                 let range = if self.tabs[from].pinned { 0..pinned } else { pinned..self.tabs.len() };
@@ -1858,6 +1878,7 @@ impl Browser {
             }
             Message::PagePlace(view, size) => {
                 direct::page_corner(size.x as f32, size.y as f32);
+                self.top = size.y as f32;
                 self.page_rect = [size.x as i32, size.y as i32, size.width as i32, size.height as i32];
                 self.page_size = (size.width as f32, size.height as f32);
                 if let Some(c) = chromium::get() {
@@ -2139,6 +2160,7 @@ impl Browser {
                     SettingChange::Animations(on) => s.animations = on,
                     SettingChange::Glass(on) => s.glass = on,
                     SettingChange::SideTabs(on) => s.side_tabs = on,
+                    SettingChange::SideSlim(on) => s.side_slim = on,
                     SettingChange::SearchSuggestions(on) => s.search_suggestions = on,
                     SettingChange::RestoreTabs(on) => s.restore_tabs = on,
                     SettingChange::StartPicture(settings::StartPicture::Own) => {
@@ -2160,6 +2182,9 @@ impl Browser {
             }
 
             Message::SideResizeStart => direct::RESIZING.store(true, std::sync::atomic::Ordering::Relaxed),
+            Message::SideHover(on) => self.side_hovered = on,
+            Message::SideSettled => self.side_over = self.side_open,
+            Message::SideResize(x) if self.settings.side_slim => self.settings.side_width = settings::open_width(x),
             Message::SideResize(x) => self.settings.side_width = settings::side_width(x),
             Message::SideResizeEnd => {
                 direct::RESIZING.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -2332,11 +2357,22 @@ fn engine_events() -> impl iced::futures::Stream<Item = Message> {
 
 /// Browser shortcuts, also while a text field has the keyboard.
 fn shortcuts(event: iced::Event, status: iced::event::Status, _window: window::Id) -> Option<Message> {
+    if let iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left) | iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) = event {
+        let down = matches!(event, iced::Event::Mouse(iced::mouse::Event::ButtonPressed(_)));
+        direct::LEFT.store(down, std::sync::atomic::Ordering::Relaxed);
+    }
     match event {
         iced::Event::Window(window::Event::Rescaled(scale)) => return Some(Message::Scale(scale)),
         // A press does not say where it was.
         iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
             direct::pointer_at(position.x, position.y);
+            let held = direct::LEFT.load(std::sync::atomic::Ordering::Relaxed);
+            if !held && direct::RESIZING.load(std::sync::atomic::Ordering::Relaxed) {
+                return Some(Message::SideResizeEnd);
+            }
+            if !held && direct::DRAGGING.load(std::sync::atomic::Ordering::Relaxed) {
+                return Some(Message::TabDragEnd);
+            }
             if direct::RESIZING.load(std::sync::atomic::Ordering::Relaxed) {
                 return Some(Message::SideResize(position.x));
             }

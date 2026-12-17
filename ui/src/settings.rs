@@ -48,6 +48,8 @@ pub struct Settings {
     pub side_tabs: bool,
     /// Its width; narrow ones show only the tabs' marks.
     pub side_width: f32,
+    /// Only the tabs' marks, until the pointer is on them.
+    pub side_slim: bool,
     /// The start page: its picture, the user's own one, and how often another one was asked for.
     pub start_picture: StartPicture,
     pub start_own: PathBuf,
@@ -86,6 +88,7 @@ impl Default for Settings {
             site_zoom: BTreeMap::new(),
             side_tabs: false,
             side_width: 240.0,
+            side_slim: false,
             start_picture: StartPicture::Mountains,
             start_own: PathBuf::new(),
             start_next: 0,
@@ -100,6 +103,11 @@ impl Default for Settings {
 /// The side tab bar's width for an edge dragged to `x`: snaps to icons only when narrow.
 pub fn side_width(x: f32) -> f32 {
     if x < 120.0 { NARROW } else { x.min(480.0) }
+}
+
+/// The same where it opens under the pointer: never so narrow that opening shows nothing.
+pub fn open_width(width: f32) -> f32 {
+    width.clamp(180.0, 480.0)
 }
 
 /// The side tab bar with marks only.

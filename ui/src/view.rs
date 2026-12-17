@@ -9,7 +9,7 @@ use crate::style::Look;
 use crate::{ImportState, LoginMenu, Offer, SaveLogin, TabAction, TabMenu, passwords, places};
 use crate::{ADDRESS, Browser, Category, DIALOG, FIND, Message, NEW_TAB_SEARCH, Page, PageDialog, PageMenu, Popup, SETTINGS, SettingChange, Tab, address, blocker, certificate, clock, lists, motion, scene};
 use iced::widget::{
-    button, center, checkbox, column, container, hover, image, mouse_area, pick_list, popover, row, rule, scrollable, shader, space,
+    button, center, checkbox, column, container, hover, image, mouse_area, opaque, pick_list, popover, row, rule, scrollable, shader, space,
     stack, svg, text, text_input, transition,
 };
 use iced::animation::{Animation, Easing};
@@ -20,6 +20,8 @@ use std::time::Duration;
 const EXTENSIONS: &str = "chrome://extensions/";
 const STORE: &str = "https://chromewebstore.google.com/";
 
+/// The side tabs' edge, which changes their width.
+const EDGE: f32 = 5.0;
 const TAB_WIDTH: f32 = 220.0;
 const MIN_TAB_WIDTH: f32 = 64.0;
 
@@ -33,7 +35,12 @@ impl Browser {
             page.boxed()
         } else if self.settings.side_tabs {
             let top = container(column![self.toolbar(look), self.progress(look)]).style(look.chrome());
-            column![top, row![self.side_tabs(look), page]].boxed()
+            if self.settings.side_slim {
+                let resting = space().width(settings::NARROW + EDGE).height(Fill);
+                column![top, stack![row![resting, page], self.slim_tabs(look)]].boxed()
+            } else {
+                column![top, row![self.side_tabs(look, self.settings.side_width, 1.0), page]].boxed()
+            }
         } else {
             let chrome = container(column![self.tab_strip(look), self.toolbar(look), self.progress(look)]).style(look.chrome());
             column![chrome, page].boxed()
@@ -105,34 +112,55 @@ impl Browser {
     }
 
     /// The tabs in a column on the left, with an edge that changes its width.
-    fn side_tabs(&self, look: Look) -> Element<'_, Message> {
-        let narrow = self.settings.side_width <= settings::NARROW;
+    /// `open`: how far slim ones have opened (0 to 1).
+    fn side_tabs(&self, look: Look, width: f32, open: f32) -> Element<'_, Message> {
+        let slim = self.settings.side_slim;
+        let narrow = !slim && width <= settings::NARROW;
         let mut list = motion::Strip::down(2.0);
         for (i, tab) in self.tabs.iter().enumerate() {
-            list = list.push(tab.key(), self.side_tab(look, tab, i == self.active, narrow));
+            list = list.push(tab.key(), self.side_tab(look, tab, i == self.active, narrow, open));
         }
-        let new_tab = button(row![icon(Icon::Plus, look.muted, 14.0), if narrow { space().boxed() } else { text("New tab").size(13).color(look.muted).boxed() }].spacing(10).align_y(Alignment::Center))
-            .padding(Padding { top: 7.0, right: 8.0, bottom: 7.0, left: if narrow { 12.0 } else { 10.0 } })
+        let new_tab = button(row![icon(Icon::Plus, look.muted, 14.0), if narrow { space().boxed() } else { container(text("New tab").size(13).color(look.muted.scale_alpha(open)).wrapping(text::Wrapping::None)).width(Fill).clip(true).boxed() }].spacing(10).align_y(Alignment::Center))
+            .padding(Padding { top: 7.0, right: if slim { 0.0 } else { 8.0 }, bottom: 7.0, left: if slim { 14.0 } else if narrow { 12.0 } else { 10.0 } })
             .width(Fill)
             .style(look.plain())
             .on_press(Message::NewTab { private: false });
         let column = column![scrollable(list.push(u64::MAX, new_tab.boxed()).active(self.tab().key(), look.active_tab())).spacing(4).height(Fill)].padding(Padding { top: 6.0, right: 4.0, bottom: 6.0, left: 6.0 });
-        let edge = mouse_area(container(space()).width(5).height(Fill).style(look.bar(look.border)))
+        let edge = mouse_area(container(space()).width(EDGE).height(Fill).style(look.bar(look.border)))
             .on_press(Message::SideResizeStart)
             .interaction(mouse::Interaction::ResizingHorizontally);
-        row![container(column).width(self.settings.side_width).height(Fill).style(look.chrome()), edge].boxed()
+        row![container(column).width(width).height(Fill).style(look.chrome()), edge].boxed()
     }
 
-    fn side_tab<'a>(&'a self, look: Look, tab: &'a Tab, active: bool, narrow: bool) -> Element<'a, Message> {
+    /// The side tabs where they rest as a strip of marks: they open over the page, which stays as it is.
+    fn slim_tabs(&self, look: Look) -> Element<'_, Message> {
+        let bar = move |open: f32| {
+            let width = settings::NARROW + (settings::open_width(self.settings.side_width) - settings::NARROW) * open;
+            container(self.side_tabs(look, width.round(), open)).height(Fill).style(look.over_page(open)).boxed()
+        };
+        let bar: Element<'_, Message> = if motion::on() {
+            let start = move || Animation::new(self.side_open).duration(Duration::from_millis(150)).easing(Easing::EaseOutCubic);
+            transition(self.side_open, start, move |a, now| bar(a.interpolate(0.0, 1.0, now))).on_finish(Message::SideSettled).boxed()
+        } else {
+            bar(if self.side_open { 1.0 } else { 0.0 })
+        };
+        mouse_area(opaque(bar)).on_enter(Message::SideHover(true)).on_exit(Message::SideHover(false)).boxed()
+    }
+
+    fn side_tab<'a>(&'a self, look: Look, tab: &'a Tab, active: bool, narrow: bool, open: f32) -> Element<'a, Message> {
+        let slim = self.settings.side_slim;
         let marker = self.tab_marker(look, tab);
         let content: Element<'a, Message> = if narrow {
             container(marker).center_x(Fill).boxed()
         } else {
             let label = text(tab.label()).size(13).wrapping(text::Wrapping::None).ellipsis(text::Ellipsis::End);
-            let close = button(icon(Icon::Close, look.muted, 12.0)).padding(3).style(look.plain()).on_press(Message::CloseTab(tab.id));
+            let label = label.color(if active { look.text } else { look.muted }.scale_alpha(open));
+            // Not while there is no room: it would take the click meant for the tab.
+            let close = (open > 0.7).then(|| button(icon(Icon::Close, look.muted, 12.0)).padding(3).style(look.plain()).on_press(Message::CloseTab(tab.id)));
             row![marker, container(label).width(Fill), close].spacing(8).align_y(Alignment::Center).boxed()
         };
-        tab_area(look, tab, active, content, Fill, Length::Fixed(34.0))
+        // Slim ones: their marks are in the middle of the strip, and stay there when it opens.
+        tab_area(look, tab, active, content, Fill, Length::Fixed(34.0), if slim { 13.0 } else { 10.0 })
     }
 
     fn tab_button<'a>(&'a self, look: Look, tab: &'a Tab, active: bool, width: f32) -> Element<'a, Message> {
@@ -146,7 +174,7 @@ impl Browser {
         self.tab_width.set(width);
         // Pinned tabs: their mark only.
         let (content, width): (Element<'a, Message>, f32) = if tab.pinned { (container(self.tab_marker(look, tab)).center_x(Fill).boxed(), 40.0) } else { (content.boxed(), width) };
-        tab_area(look, tab, active, content, Length::Fixed(width), Length::Shrink)
+        tab_area(look, tab, active, content, Length::Fixed(width), Length::Shrink, 10.0)
     }
 
     /// What a tab shows before its title: private, recording, or its engine's colour.
@@ -738,7 +766,7 @@ impl Browser {
     fn new_tab_page(&self, look: Look) -> Element<'_, Message> {
         let s = &self.settings;
         let private = self.tab().private;
-        let (width, height) = (self.size.width - if s.side_tabs { s.side_width } else { 0.0 }, self.size.height);
+        let (width, height) = (self.size.width - if s.side_tabs { if s.side_slim { settings::NARROW } else { s.side_width } } else { 0.0 }, self.size.height);
         let search = text_input(s.search.placeholder(), self.editing.as_deref().unwrap_or(""))
             .id(NEW_TAB_SEARCH)
             .on_input(Message::AddressEdited)
@@ -1318,6 +1346,8 @@ impl Browser {
                         pick_list(Some(s.theme), ThemeChoice::ALL, ThemeChoice::to_string).on_select(|t| Message::Set(SettingChange::Theme(t))).text_size(13).boxed()),
                     setting(look, "Tabs on the side", "A column on the left. Drag its edge to make it wider, or narrow down to icons.",
                         motion::switch(look, s.side_tabs).on_toggle(|on| Message::Set(SettingChange::SideTabs(on))).boxed()),
+                    setting(look, "Slim side tabs", "With tabs on the side: only their icons, until the pointer is on them.",
+                        motion::switch(look, s.side_slim).on_toggle(|on| Message::Set(SettingChange::SideSlim(on))).boxed()),
                     setting(look, "True glass", "The browser's frame turns to glass over your desktop, blurred where the desktop can do it.",
                         motion::switch(look, s.glass).on_toggle(|on| Message::Set(SettingChange::Glass(on))).boxed()),
                     setting(look, "Compact", "A lower tab strip.",
@@ -1431,11 +1461,11 @@ fn days_ago(when: u64) -> String {
 }
 
 /// A tab: selects on a press (and may be dragged from there), closes on a middle click, has a menu.
-fn tab_area<'a>(look: Look, tab: &Tab, active: bool, content: Element<'a, Message>, width: Length, height: Length) -> Element<'a, Message> {
+fn tab_area<'a>(look: Look, tab: &Tab, active: bool, content: Element<'a, Message>, width: Length, height: Length, left: f32) -> Element<'a, Message> {
     // The active one's background is drawn by the strip: it glides from tab to tab.
     let color = if active { look.text } else { look.muted };
     let body = container(content)
-        .padding(Padding { top: 6.0, right: 6.0, bottom: 6.0, left: 10.0 })
+        .padding(Padding { top: 6.0, right: 6.0, bottom: 6.0, left })
         .width(width)
         .height(height)
         .style(move |_| container::Style { text_color: Some(color), ..Default::default() });

@@ -3,9 +3,13 @@
 #   find RAW WORDS [X Y W H]  the middle of these words in the box (the left-most if more), "X Y"; nothing if not there
 #   title RAW X Y W H       the one line of words in the box
 #   shape RAW X Y W H       the middle of what is drawn in the box (differs from its most common colour)
+#   size RAW X Y W H        how wide and high that is, "W H"
 #   toggle RAW Y            the middle of the right-most switch (blue when on, grey when off) in the line at Y
 #   tabs RAW                the tabs' titles, "a|b"
 #   drawn RAW X Y W H       how many pixels in the box differ from its most common colour
+#   rows RAW X Y W H        the words in the box, line by line from the top: "a|b"
+#   colour RAW X Y          the colour there, rrggbb
+#   begins RAW Y RRGGBB     where this colour begins in line Y, from the left: the first of 20 such pixels in a row
 import subprocess, sys, tempfile
 from PIL import Image
 what, raw, *a = sys.argv[1:]
@@ -36,10 +40,11 @@ elif what == 'find':
     if hits: print(*min(hits))
 elif what == 'title':
     print(' '.join(ocr(box(a), '7').split()))
-elif what == 'shape':
+elif what in ('shape', 'size'):
     b = box(a); part = im.crop(b); common = max(part.getcolors(1 << 24))[1]
     pts = [(x, y) for y in range(part.height) for x in range(part.width) if max(abs(part.getpixel((x, y))[i] - common[i]) for i in range(3)) > 24]
-    if pts: print(b[0] + (min(p[0] for p in pts) + max(p[0] for p in pts)) // 2, b[1] + (min(p[1] for p in pts) + max(p[1] for p in pts)) // 2)
+    if pts and what == 'size': print(max(p[0] for p in pts) - min(p[0] for p in pts) + 1, max(p[1] for p in pts) - min(p[1] for p in pts) + 1)
+    elif pts: print(b[0] + (min(p[0] for p in pts) + max(p[0] for p in pts)) // 2, b[1] + (min(p[1] for p in pts) + max(p[1] for p in pts)) // 2)
 elif what == 'toggle' and a and a[0]:
     y = int(a[0]); switch = lambda p: (p[2] > 150 and p[2] - p[0] > 80) or (abs(p[0] - p[1]) < 10 and abs(p[1] - p[2]) < 10 and 195 < p[0] < 215)
     found = [(x, yy) for yy in range(y - 6, y + 30) for x in range(800, 2540) if switch(im.getpixel((x, yy)))]
@@ -61,3 +66,18 @@ elif what == 'tabs':
 elif what == 'drawn':
     part = im.crop(box(a)); colours = part.getcolors(1 << 24); common = max(colours)[1]
     print(sum(n for n, c in colours if max(abs(c[i] - common[i]) for i in range(3)) > 24))
+elif what == 'rows':
+    lines = []
+    for t, x, y, w, h in sorted(words(box(a)), key=lambda f: f[2] + f[4] / 2):
+        if len(t) < 2: continue
+        middle = y + h / 2
+        if lines and abs(middle - lines[-1][0]) < 12: lines[-1][1].append((x, t))
+        else: lines.append((middle, [(x, t)]))
+    print('|'.join(' '.join(t for _, t in sorted(l)) for _, l in lines))
+elif what == 'colour':
+    print('%02x%02x%02x' % im.getpixel((int(a[0]), int(a[1]))))
+elif what == 'begins':
+    want = bytes.fromhex(a[1]); same = 0
+    for x in range(2560):
+        same = same + 1 if all(abs(p - q) <= 8 for p, q in zip(im.getpixel((x, int(a[0]))), want)) else 0
+        if same == 20: print(x - 19); break

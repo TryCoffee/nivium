@@ -33,6 +33,9 @@ static PAGE: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 pub static RESIZING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// A tab is being dragged to another place.
 pub static DRAGGING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The left mouse button is down. After a very short click its release comes before the UI knows of the drag
+/// that the press began: that drag is none.
+pub static LEFT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Ctrl is held: the wheel zooms.
 pub static CTRL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 

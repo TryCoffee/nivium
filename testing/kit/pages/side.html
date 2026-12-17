@@ -1,0 +1,8 @@
+<!doctype html><meta charset=utf-8><title>side</title><style>body{margin:0;height:100vh;overflow:hidden}textarea{position:absolute;left:500px;top:200px;width:600px;height:200px;font:28px sans-serif}</style>
+<body><textarea id=t></textarea><script>
+// One colour for each name, all over the page: pictures show which page is there and where it begins (side.sh has the same table).
+const n=new URLSearchParams(location.search).get('n')||'Alpha',rep=s=>navigator.sendBeacon('/log','side '+n+' '+s);
+document.title=n;document.body.style.background={Alpha:'#f4b6b6',Bravo:'#b6e6b6',Charlie:'#b6c6f4',Delta:'#f4e6a0',Echo:'#d8b6f0'}[n];
+for(const e of['mousedown','mouseup','click','contextmenu','mousemove'])addEventListener(e,v=>rep(e+' '+v.clientX+' '+v.clientY),true);
+addEventListener('resize',()=>rep('width '+innerWidth));t.oninput=()=>rep('typed '+t.value);addEventListener('load',()=>{rep('width '+innerWidth);rep('loaded')})
+</script>

@@ -44,6 +44,9 @@ per site. Chromium (CEF) and Servo show real pages; Ladybird is not connected ye
   files are read from copies in `$XDG_RUNTIME_DIR`, deleted at once; their key comes from the keyring after the
   user pressed the button. What is here stays; `places.json` remembers up to when a profile's history was
   taken, so importing again adds only newer visits. Needs the system's SQLite. Test: `testing/kit/import.sh`.
+- Slim side tabs (`Settings::side_slim`, `Browser::slim_tabs` in `view.rs`): a strip of marks that opens over
+  the page under the pointer; the page keeps its size, and lies beneath our window meanwhile (`side_over`).
+  Test: `testing/kit/side.sh`.
 - `ui/src/motion.rs`: animations, 0.13 to 0.45 s. They change only how things are drawn: layout and clicks
   are at the end of a movement from its first frame. Off by the setting, or when the desktop asks for less
   motion (its portal). Moving text is kept to whole pixels and never scaled (letters would be drawn anew for
@@ -229,9 +232,9 @@ picture where every pixel differs takes 10 ms per million pixels, not 4.
 
 `testing/kit`: run with `bash`, `WORK` is a scratch folder, `B` the browser to test.
 
-- `all.sh [quick]`: everything that worked must still work: `regress.sh`, `leave.sh`, `import.sh` and `settings.sh`
-  side by side (each check in its own folder, desktop and web server port), the typing test alone afterwards.
-  7 minutes. At most 2 desktops: 4 and another program once hung the graphics driver of the real desktop; the
+- `all.sh [quick]`: everything that worked must still work: `regress.sh`, `leave.sh`, `import.sh`, `settings.sh` and
+  `side.sh` side by side (each check in its own folder, desktop and web server port), the typing test alone afterwards.
+  8 minutes. At most 2 desktops: 4 and another program once hung the graphics driver of the real desktop; the
   kit stops everything at the first driver error. It waits while a game runs (`FORCE=1` does not), at nice 10.
   Each script also runs alone. `film.sh`: eight shots of a movement.
 - `upgrade.sh OLD NEW`: a profile made by one version works in a newer one.

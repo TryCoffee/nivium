@@ -269,6 +269,16 @@ impl Look {
         container::Style { background: Some(self.surface.into()), border: Border::default().rounded(8), ..Default::default() }
     }
 
+    /// Side tabs opening (0 to 1) over the page.
+    pub fn over_page(self, open: f32) -> impl Fn(&Theme) -> container::Style {
+        move |_| container::Style {
+            // Glass has no tint of its own there; over a page, words need one.
+            background: self.glass.then(|| self.surface.scale_alpha(open).into()),
+            shadow: Shadow { color: Color::BLACK.scale_alpha(if self.dark { 0.45 } else { 0.16 } * open), offset: Vector::new(3.0, 0.0), blur_radius: 18.0 },
+            ..Default::default()
+        }
+    }
+
     pub fn popup_radius(self) -> f32 {
         if self.glass { 16.0 } else { 12.0 }
     }
