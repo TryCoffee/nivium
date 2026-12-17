@@ -682,7 +682,8 @@ impl State {
         let Some(window) = self.screen_of(view) else { return };
         let at = (popup != 0).then(|| self.windows[&view].popups.iter().find(|p| p.id == popup).map(|p| p.place.loc)).flatten();
         let area: Size<i32, Logical> = self.sizes.get(&view).copied().unwrap_or((i32::MAX, i32::MAX)).into();
-        let (Some(desktop), Some(win)) = (&mut self.desktop, self.windows.get_mut(&view)) else { return };
+        // Not before the window is attached: the frame would wait for an answer that never comes.
+        let (Some(desktop), Some(win)) = (self.desktop.as_mut().filter(|d| d.has(window)), self.windows.get_mut(&view)) else { return };
         let layer = match popup {
             0 => &mut win.layer,
             id => match win.popups.iter_mut().find(|p| p.id == id) {

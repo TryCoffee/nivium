@@ -886,6 +886,12 @@ impl App {
                 Task::none()
             }
             Message::Quit => self.quit(id),
+            // Let go over another window, perhaps: the drag is the window's where it began.
+            Message::TabDragEnd => {
+                let id = self.windows.iter().find(|(_, w)| w.dragging.is_some()).map_or(id, |(id, _)| *id);
+                let Some(w) = self.windows.get_mut(&id) else { return Task::none() };
+                w.handle(&mut self.shared, message).map(of(id))
+            }
             message => {
                 if let Message::WindowFocus(true) = message {
                     self.used = Some(id);
@@ -1994,7 +2000,7 @@ impl Browser {
             }
 
             Message::NewTab { private } => return self.new_tab(app, private, None),
-            Message::TabMenu(id) => self.tab_menu = Some(TabMenu { id, at: direct::pointer_place() }),
+            Message::TabMenu(id) => self.tab_menu = Some(TabMenu { id, at: direct::pointer_place(self.id) }),
             Message::TabPress(id) => {
                 self.tab_menu = None;
                 if let Some(i) = self.tabs.iter().position(|t| t.id == id) {
@@ -2071,7 +2077,7 @@ impl Browser {
             Message::TabDragEnd => {
                 direct::DRAGGING.store(false, std::sync::atomic::Ordering::Relaxed);
                 // Let go well outside the window: the tab goes on in a window of its own.
-                let (at, out) = (direct::pointer_place(), 40.0);
+                let (at, out) = (direct::pointer_place(self.id), 40.0);
                 let away = at.x < -out || at.y < -out || at.x > self.size.width + out || at.y > self.size.height + out;
                 if let Some(id) = self.dragging.take().filter(|_| away && self.tabs.len() > 1) {
                     return Task::done(Message::TabAction(id, TabAction::NewWindow));

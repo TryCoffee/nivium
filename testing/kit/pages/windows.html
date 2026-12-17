@@ -1,9 +1,10 @@
-<!doctype html><meta charset=utf-8><title>windows</title><style>body{margin:0;height:100vh;overflow:hidden;font:40px sans-serif}#f{position:absolute;left:40px;top:40px}textarea{position:absolute;left:40px;top:200px;width:500px;height:150px;font:28px sans-serif}</style>
-<body><div id=f></div><textarea id=t></textarea><script>
+<!doctype html><meta charset=utf-8><title>windows</title><style>body{margin:0;height:100vh;overflow:hidden;font:40px sans-serif}#f{position:absolute;left:40px;top:40px}textarea{position:absolute;left:40px;top:200px;width:500px;height:150px;font:28px sans-serif}a,button{position:absolute;left:40px;font:32px sans-serif}</style>
+<body><div id=f></div><textarea id=t></textarea><a href="?n=Charlie" style="top:400px">Charlie</a><button style="top:480px" onclick="open('?n=Delta','_blank','width=600,height=400')">Delta</button><script>
 // A page that draws all the time, in a colour of its own: the page of every window must get frames, also while
-// another window has the keyboard. Reports how many it has drawn, once a second.
+// another window has the keyboard. Reports how many it has drawn, once a second. The link (Shift+click) and the
+// button (window.open with window features) open windows of their own.
 const n=new URLSearchParams(location.search).get('n')||'Alpha',rep=s=>navigator.sendBeacon('/log','windows '+n+' '+s);
-document.title=n;document.body.style.background={Alpha:'#f4b6b6',Bravo:'#b6e6b6',Charlie:'#b6c6f4'}[n]||'#ddd';
+document.title=n;document.body.style.background={Alpha:'#f4b6b6',Bravo:'#b6e6b6',Charlie:'#b6c6f4',Delta:'#f4e6a0'}[n]||'#ddd';
 let frames=0;const step=()=>{f.textContent=n+' '+ ++frames;requestAnimationFrame(step)};requestAnimationFrame(step);
 setInterval(()=>rep('frames '+frames),1000);t.oninput=()=>rep('typed '+t.value);addEventListener('load',()=>rep('loaded'))
 </script>

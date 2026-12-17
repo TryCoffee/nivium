@@ -292,6 +292,11 @@ impl Desktop {
         self.windows.is_empty()
     }
 
+    /// Whether this window of the UI's is attached: frames can be shown in it.
+    pub fn has(&self, id: WindowId) -> bool {
+        self.windows.contains_key(&id)
+    }
+
     /// Where the page area begins in the window. Takes effect with the UI's next frame.
     pub fn place(&self, id: WindowId, x: i32, y: i32) {
         if let Some(w) = self.windows.get(&id) {
@@ -334,7 +339,7 @@ impl Desktop {
 
     pub fn show(&mut self, window: WindowId, frame: Showing<'_>) -> Result<(), String> {
         let qh = &self.qh;
-        let Some(win) = self.windows.get_mut(&window) else { return Ok(()) };
+        let Some(win) = self.windows.get_mut(&window) else { return Err("the window is not attached".into()) };
         let size = frame.dmabuf.size();
         let known = match self.known.entry(frame.key) {
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),

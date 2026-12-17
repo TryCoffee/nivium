@@ -17,14 +17,13 @@ struct Aim {
     pointer: Option<ViewId>,
     /// The page that may get keys and clicks: it has the keyboard, and nothing of the UI's is open.
     focus: Option<ViewId>,
-    /// Where the page area begins.
+    /// Where the page area begins, and the pointer's last place in the window.
     corner: (f32, f32),
+    place: (f32, f32),
 }
 
 struct State {
     aims: Vec<Aim>,
-    /// The pointer's last place, and in which window.
-    pointer: Option<(WindowId, f32, f32)>,
     held: Vec<(u32, ViewId)>,
     /// Keys on their way through the UI, and since when the last one is. Others must not overtake them: a
     /// release before its press leaves the key down for the page, which then repeats it.
@@ -32,7 +31,7 @@ struct State {
     queued_at: Option<Instant>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { aims: vec![], pointer: None, held: vec![], queued: 0, queued_at: None });
+static STATE: Mutex<State> = Mutex::new(State { aims: vec![], held: vec![], queued: 0, queued_at: None });
 
 /// The side tab bar is being dragged wider or narrower: pointer movement goes to the UI.
 pub static RESIZING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -49,7 +48,7 @@ impl State {
         let at = match self.aims.iter().position(|a| a.window == window) {
             Some(at) => at,
             None => {
-                self.aims.push(Aim { window, pointer: None, focus: None, corner: (0.0, 0.0) });
+                self.aims.push(Aim { window, pointer: None, focus: None, corner: (0.0, 0.0), place: (0.0, 0.0) });
                 self.aims.len() - 1
             }
         };
@@ -74,19 +73,20 @@ pub fn page_corner(window: WindowId, x: f32, y: f32) {
 }
 
 pub fn pointer_at(window: WindowId, x: f32, y: f32) {
-    STATE.lock().unwrap().pointer = Some((window, x, y));
+    STATE.lock().unwrap().aim(window).place = (x, y);
 }
 
-/// The pointer's last place in the window it was in.
-pub fn pointer_place() -> iced::Point {
-    STATE.lock().unwrap().pointer.map_or(iced::Point::ORIGIN, |(_, x, y)| iced::Point::new(x, y))
+/// The pointer's last place in this window; while a button is held, also outside it.
+pub fn pointer_place(window: WindowId) -> iced::Point {
+    let (x, y) = STATE.lock().unwrap().aim(window).place;
+    iced::Point::new(x, y)
 }
 
-/// Whether the pointer is over the browser's own controls in this window.
+/// Whether the pointer is over the browser's own controls, when it is pressed in this window.
 pub fn over_controls(window: WindowId) -> bool {
     let mut s = STATE.lock().unwrap();
-    let Some((_, x, y)) = s.pointer.filter(|p| p.0 == window) else { return false };
-    let (left, top) = s.aim(window).corner;
+    let aim = s.aim(window);
+    let ((x, y), (left, top)) = (aim.place, aim.corner);
     y < top || x < left
 }
 
@@ -189,8 +189,9 @@ mod tests {
         page_corner(a, 0.0, 80.0);
         pointer_at(a, 300.0, 40.0);
         assert!(over_controls(a));
-        // The pointer is not in the other window.
-        assert!(!over_controls(b));
+        // Each has a place of its own.
+        pointer_at(b, 20.0, 500.0);
+        assert_eq!((pointer_place(a), pointer_place(b)), (iced::Point::new(300.0, 40.0), iced::Point::new(20.0, 500.0)));
         pointer_at(a, 300.0, 400.0);
         assert!(!over_controls(a));
         let s = STATE.lock().unwrap();
