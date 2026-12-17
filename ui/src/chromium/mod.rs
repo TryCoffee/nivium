@@ -911,7 +911,7 @@ wrap_request_handler! {
             1
         }
 
-        // A link clicked with the middle button, Ctrl, Shift or Alt.
+        // A link clicked with the middle button, Ctrl, Shift or Alt; window.open with window features.
         fn on_open_urlfrom_tab(
             &self,
             browser: Option<&mut Browser>,
@@ -924,9 +924,8 @@ wrap_request_handler! {
             let Some(url) = target_url else { return 0 };
             match target_disposition {
                 W::NEW_BACKGROUND_TAB => self.shared.send(self.view, Event::NewTab { url: url.to_string(), behind: true }),
-                W::NEW_FOREGROUND_TAB | W::NEW_WINDOW | W::NEW_POPUP => {
-                    self.shared.send(self.view, Event::NewTab { url: url.to_string(), behind: false });
-                }
+                W::NEW_FOREGROUND_TAB => self.shared.send(self.view, Event::NewTab { url: url.to_string(), behind: false }),
+                W::NEW_WINDOW | W::NEW_POPUP => self.shared.send(self.view, Event::NewWindow(url.to_string())),
                 W::SAVE_TO_DISK => {
                     if let Some(host) = browser.and_then(|b| b.host()) {
                         host.start_download(Some(url));
@@ -990,7 +989,8 @@ wrap_life_span_handler! {
             }
         }
 
-        // New windows (target=_blank, window.open) become tabs of ours instead.
+        // New windows (target=_blank, window.open) become tabs of ours instead, or windows of ours where the page
+        // asks for one with window features.
         fn on_before_popup(
             &self,
             _browser: Option<&mut Browser>,
@@ -1007,9 +1007,12 @@ wrap_life_span_handler! {
             _extra_info: Option<&mut Option<DictionaryValue>>,
             _no_javascript_access: Option<&mut ::std::os::raw::c_int>,
         ) -> ::std::os::raw::c_int {
-            if let Some(url) = target_url {
-                let behind = target_disposition == WindowOpenDisposition::NEW_BACKGROUND_TAB;
-                self.shared.send(self.view, Event::NewTab { url: url.to_string(), behind });
+            use WindowOpenDisposition as W;
+            if let Some(url) = target_url.map(|u| u.to_string()) {
+                self.shared.send(self.view, match target_disposition {
+                    W::NEW_WINDOW | W::NEW_POPUP => Event::NewWindow(url),
+                    _ => Event::NewTab { url, behind: target_disposition == W::NEW_BACKGROUND_TAB },
+                });
             }
             1
         }
@@ -1019,12 +1022,13 @@ wrap_life_span_handler! {
 /// Chromium's numbers for entries of the page's menu (`chrome/app/chrome_command_ids.h`).
 mod menu_ids {
     pub const VIEW_SOURCE: i32 = 35002;
+    pub const OPEN_WINDOW: i32 = 50101;
     pub const OPEN_PRIVATE: i32 = 50102;
     pub const SEARCH: i32 = 50191;
     pub const INSPECT: i32 = 50162;
-    /// What we have no place for (new windows, a split view), and what hands the page or a picture on it
-    /// to Google (image search, Lens, Gemini, translation).
-    pub const NOT_OURS: [i32; 13] = [50101, 50111, 50124, 50127, 50128, 50134, 50135, 50161, 50174, 50193, 50234, 50235, 54034];
+    /// What we have no place for (a split view), and what hands the page or a picture on it to Google
+    /// (image search, Lens, Gemini, translation).
+    pub const NOT_OURS: [i32; 12] = [50111, 50124, 50127, 50128, 50134, 50135, 50161, 50174, 50193, 50234, 50235, 54034];
 }
 
 wrap_context_menu_handler! {
@@ -1064,6 +1068,7 @@ wrap_context_menu_handler! {
                     return 1;
                 }
                 menu_ids::VIEW_SOURCE => Event::Source,
+                menu_ids::OPEN_WINDOW => Event::NewWindow(CefString::from(&params.link_url()).to_string()),
                 menu_ids::OPEN_PRIVATE => Event::OpenPrivate(CefString::from(&params.link_url()).to_string()),
                 menu_ids::SEARCH => Event::Search(CefString::from(&params.selection_text()).to_string()),
                 _ => return 0,
@@ -1216,18 +1221,23 @@ const BUTTONS: [(MouseButton, u32); 5] = [
 ];
 
 impl Chromium {
-    /// The UI's window exists: pages can be shown in it.
-    pub fn attach(&self, window: &dyn iced::window::Window) {
+    /// A window of the UI's exists: pages can be shown in it.
+    pub fn attach(&self, id: iced::window::Id, window: &dyn iced::window::Window) {
         use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
         let handles = (window.display_handle().map(|h| h.as_raw()), window.window_handle().map(|h| h.as_raw()));
         if let (Ok(RawDisplayHandle::Wayland(d)), Ok(RawWindowHandle::Wayland(w))) = handles {
-            self.compositor.send(ToCompositor::Attach(d.display.as_ptr() as usize, w.surface.as_ptr() as usize));
+            self.compositor.send(ToCompositor::Attach(id, d.display.as_ptr() as usize, w.surface.as_ptr() as usize));
         }
     }
 
     /// Where the page area begins in the window, in pixels.
-    pub fn place(&self, x: i32, y: i32) {
-        self.compositor.send(ToCompositor::Place(x, y));
+    pub fn place(&self, id: iced::window::Id, x: i32, y: i32) {
+        self.compositor.send(ToCompositor::Place(id, x, y));
+    }
+
+    /// The desktop gave this window the keyboard: its page gets it.
+    pub fn focused(&self, id: iced::window::Id) {
+        self.compositor.send(ToCompositor::Focus(id));
     }
 
     /// Closing has been decided: a browser started from here on waits for this one to end, instead of
@@ -1238,23 +1248,23 @@ impl Chromium {
         }
     }
 
-    /// Where the desktop blurs behind our window (logical pixels), for "True glass".
-    pub fn blur(&self, rects: Vec<[i32; 4]>) {
-        self.compositor.send(ToCompositor::Blur(rects));
+    /// Where the desktop blurs behind the window (logical pixels), for "True glass".
+    pub fn blur(&self, id: iced::window::Id, rects: Vec<[i32; 4]>) {
+        self.compositor.send(ToCompositor::Blur(id, rects));
     }
 
-    /// Whether the UI shows something of its own over the page area. Takes effect together with the
-    /// UI's next frame.
-    pub fn beneath(&self, beneath: bool) {
+    /// Whether the window shows something of its own over the page area. Takes effect together with
+    /// its next frame.
+    pub fn beneath(&self, id: iced::window::Id, beneath: bool) {
         let (tx, rx) = std::sync::mpsc::channel();
-        self.compositor.send(ToCompositor::Beneath(beneath, tx));
+        self.compositor.send(ToCompositor::Beneath(id, beneath, tx));
         let _ = rx.recv_timeout(Duration::from_millis(100));
     }
 
-    /// Must come before the UI's window closes; returns once nothing uses it any more.
-    pub fn detach(&self) {
+    /// Must come before a window of the UI's closes; returns once nothing uses it any more.
+    pub fn detach(&self, id: iced::window::Id) {
         let (tx, rx) = std::sync::mpsc::channel();
-        self.compositor.send(ToCompositor::Detach(tx));
+        self.compositor.send(ToCompositor::Detach(id, tx));
         let _ = rx.recv_timeout(Duration::from_secs(2));
     }
 
@@ -1284,8 +1294,8 @@ impl Chromium {
         let comp = |m| self.compositor.send(m);
         match command {
             Command::Resize { width, height } => comp(ToCompositor::Size(view, *width, *height)),
-            Command::Visible(true) => comp(ToCompositor::Active(view)),
-            Command::Visible(false) | Command::DismissPopups => comp(ToCompositor::Dismiss(view)),
+            Command::Visible(Some(window)) => comp(ToCompositor::Shown(*window, view)),
+            Command::Visible(None) | Command::DismissPopups => comp(ToCompositor::Dismiss(view)),
             Command::Clipboard(text) => comp(ToCompositor::Clipboard(text.clone())),
             Command::Input(input) => {
                 comp(match *input {

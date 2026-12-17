@@ -200,8 +200,8 @@ pub enum Command {
     Input(Input),
     Find { query: String, forward: bool },
     StopFind,
-    /// Hidden views may throttle or sleep.
-    Visible(bool),
+    /// Shown in this window of ours, or hidden: hidden views may throttle or sleep.
+    Visible(Option<iced::window::Id>),
     /// The user clicked outside the page: its dropdowns and menus close.
     DismissPopups,
     /// Stay with the page there is.
@@ -272,6 +272,9 @@ pub enum Event {
     /// The page wants a new window (a link with target=_blank, window.open), or the user wants a link
     /// in one (middle click, Ctrl+click: behind the tab on screen): open it as a tab.
     NewTab { url: String, behind: bool },
+    /// The page wants a window of its own (window.open with window features), or the user wants a link in one
+    /// (Shift+click, the page's menu).
+    NewWindow(String),
     /// The engine shows the page itself, beneath our window, in this size (pixels) from the page
     /// area's top left corner: the UI leaves a hole there. Engines that do this send no frames.
     Painted(u32, u32),

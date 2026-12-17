@@ -6,16 +6,25 @@
 //! the keyboard has moved on (else Ctrl stays down after Ctrl+T).
 
 use crate::engine::{Command, Input, ViewId};
+use iced::window::Id as WindowId;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-struct State {
-    /// The page that may get pointer movement directly.
+/// What may reach one window's page directly.
+struct Aim {
+    window: WindowId,
+    /// The page that may get pointer movement.
     pointer: Option<ViewId>,
-    /// The page that may get keys and clicks directly: it has the keyboard, and nothing of the
-    /// UI's is open.
+    /// The page that may get keys and clicks: it has the keyboard, and nothing of the UI's is open.
     focus: Option<ViewId>,
+    /// Where the page area begins.
+    corner: (f32, f32),
+}
+
+struct State {
+    aims: Vec<Aim>,
+    /// The pointer's last place, and in which window.
+    pointer: Option<(WindowId, f32, f32)>,
     held: Vec<(u32, ViewId)>,
     /// Keys on their way through the UI, and since when the last one is. Others must not overtake them: a
     /// release before its press leaves the key down for the page, which then repeats it.
@@ -23,11 +32,7 @@ struct State {
     queued_at: Option<Instant>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { pointer: None, focus: None, held: vec![], queued: 0, queued_at: None });
-
-/// The pointer's last place in the window, and where the page area begins (`f32` bits).
-static POINTER: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
-static PAGE: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+static STATE: Mutex<State> = Mutex::new(State { aims: vec![], pointer: None, held: vec![], queued: 0, queued_at: None });
 
 /// The side tab bar is being dragged wider or narrower: pointer movement goes to the UI.
 pub static RESIZING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -39,32 +44,50 @@ pub static LEFT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 /// Ctrl is held: the wheel zooms.
 pub static CTRL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// From the UI, after everything that happens: which page may be reached directly.
-pub fn aim(pointer: Option<ViewId>, focus: Option<ViewId>) {
+impl State {
+    fn aim(&mut self, window: WindowId) -> &mut Aim {
+        let at = match self.aims.iter().position(|a| a.window == window) {
+            Some(at) => at,
+            None => {
+                self.aims.push(Aim { window, pointer: None, focus: None, corner: (0.0, 0.0) });
+                self.aims.len() - 1
+            }
+        };
+        &mut self.aims[at]
+    }
+}
+
+/// From the UI, after everything that happens: which page of a window may be reached directly.
+pub fn aim(window: WindowId, pointer: Option<ViewId>, focus: Option<ViewId>) {
     let mut s = STATE.lock().unwrap();
-    (s.pointer, s.focus) = (pointer, focus);
+    let aim = s.aim(window);
+    (aim.pointer, aim.focus) = (pointer, focus);
 }
 
-pub fn page_corner(x: f32, y: f32) {
-    PAGE[0].store(x.to_bits(), Ordering::Relaxed);
-    PAGE[1].store(y.to_bits(), Ordering::Relaxed);
+/// The window has closed.
+pub fn forget(window: WindowId) {
+    STATE.lock().unwrap().aims.retain(|a| a.window != window);
 }
 
-pub fn pointer_at(x: f32, y: f32) {
-    POINTER[0].store(x.to_bits(), Ordering::Relaxed);
-    POINTER[1].store(y.to_bits(), Ordering::Relaxed);
+pub fn page_corner(window: WindowId, x: f32, y: f32) {
+    STATE.lock().unwrap().aim(window).corner = (x, y);
 }
 
-/// The pointer's last place in the window.
+pub fn pointer_at(window: WindowId, x: f32, y: f32) {
+    STATE.lock().unwrap().pointer = Some((window, x, y));
+}
+
+/// The pointer's last place in the window it was in.
 pub fn pointer_place() -> iced::Point {
-    let get = |a: &AtomicU32| f32::from_bits(a.load(Ordering::Relaxed));
-    iced::Point::new(get(&POINTER[0]), get(&POINTER[1]))
+    STATE.lock().unwrap().pointer.map_or(iced::Point::ORIGIN, |(_, x, y)| iced::Point::new(x, y))
 }
 
-/// Whether the pointer is over the browser's own controls.
-pub fn over_controls() -> bool {
-    let get = |a: &AtomicU32| f32::from_bits(a.load(Ordering::Relaxed));
-    get(&POINTER[1]) < get(&PAGE[1]) || get(&POINTER[0]) < get(&PAGE[0])
+/// Whether the pointer is over the browser's own controls in this window.
+pub fn over_controls(window: WindowId) -> bool {
+    let mut s = STATE.lock().unwrap();
+    let Some((_, x, y)) = s.pointer.filter(|p| p.0 == window) else { return false };
+    let (left, top) = s.aim(window).corner;
+    y < top || x < left
 }
 
 /// Which page a piece of input is for, coming from `view`; `None` if it is not to be sent: a key
@@ -88,13 +111,13 @@ pub fn take_held() -> Vec<(u32, ViewId)> {
     std::mem::take(&mut STATE.lock().unwrap().held)
 }
 
-/// Sends a key directly, if the page has the keyboard. `false`: the UI must decide.
-pub fn key(code: u32, pressed: bool) -> bool {
+/// Sends a key of this window directly, if its page has the keyboard. `false`: the UI must decide.
+pub fn key(window: WindowId, code: u32, pressed: bool) -> bool {
     let view = {
         let s = STATE.lock().unwrap();
         // One that got lost on its way must not close this way for good.
         let waits = s.queued > 0 && s.queued_at.is_some_and(|at| at.elapsed() < Duration::from_secs(1));
-        s.focus.filter(|_| !waits)
+        s.aims.iter().find(|a| a.window == window).and_then(|a| a.focus).filter(|_| !waits)
     };
     let Some(view) = view else { return false };
     send(Input::Key { code, pressed }, view)
@@ -118,12 +141,12 @@ pub fn pointer(input: &Input, view: ViewId) -> bool {
         let s = STATE.lock().unwrap();
         match input {
             // A right click waits for the desktop's clipboard (see `input_after_clipboard`).
-            Input::MouseButton { button: crate::engine::MouseButton::Right, .. } => None,
-            Input::MouseButton { .. } => s.focus,
-            _ => s.pointer,
+            Input::MouseButton { button: crate::engine::MouseButton::Right, .. } => false,
+            Input::MouseButton { .. } => s.aims.iter().any(|a| a.focus == Some(view)),
+            _ => s.aims.iter().any(|a| a.pointer == Some(view)),
         }
     };
-    allowed == Some(view) && send(input.clone(), view)
+    allowed && send(input.clone(), view)
 }
 
 fn send(input: Input, view: ViewId) -> bool {
@@ -137,7 +160,9 @@ fn send(input: Input, view: ViewId) -> bool {
 /// Until the UI aims again, everything goes through it, in order: a shortcut is on its way that
 /// may move the keyboard elsewhere.
 pub fn pause() {
-    aim(None, None);
+    for aim in &mut STATE.lock().unwrap().aims {
+        (aim.pointer, aim.focus) = (None, None);
+    }
 }
 
 #[cfg(test)]
@@ -146,12 +171,32 @@ mod tests {
 
     #[test]
     fn keys_do_not_overtake() {
-        aim(None, Some(ViewId(1)));
+        let window = WindowId::unique();
+        aim(window, None, Some(ViewId(1)));
         queued();
         // Its press waits in the UI: the release must go the same way.
-        assert!(!key(34, false));
+        assert!(!key(window, 34, false));
         arrived();
         let s = STATE.lock().unwrap();
-        assert_eq!((s.queued, s.focus), (0, Some(ViewId(1))));
+        assert_eq!((s.queued, s.aims.iter().find(|a| a.window == window).and_then(|a| a.focus)), (0, Some(ViewId(1))));
+    }
+
+    #[test]
+    fn each_window_its_own_page() {
+        let (a, b) = (WindowId::unique(), WindowId::unique());
+        aim(a, Some(ViewId(10)), None);
+        aim(b, Some(ViewId(20)), Some(ViewId(20)));
+        page_corner(a, 0.0, 80.0);
+        pointer_at(a, 300.0, 40.0);
+        assert!(over_controls(a));
+        // The pointer is not in the other window.
+        assert!(!over_controls(b));
+        pointer_at(a, 300.0, 400.0);
+        assert!(!over_controls(a));
+        let s = STATE.lock().unwrap();
+        assert!(s.aims.iter().any(|x| x.pointer == Some(ViewId(10))) && s.aims.iter().any(|x| x.pointer == Some(ViewId(20))));
+        drop(s);
+        forget(a);
+        assert!(STATE.lock().unwrap().aims.iter().all(|x| x.window != a));
     }
 }
