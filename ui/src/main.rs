@@ -703,17 +703,19 @@ impl App {
         if shared.settings.clear_on_exit {
             places::forget_history();
         }
-        let url = std::env::args().nth(1).map(|a| address::resolve(&a, shared.settings.search));
-        let kept = if shared.settings.restore_tabs && !shared.settings.clear_on_exit { session::take() } else { session::forget(); vec![] };
-        let mut app = Self { windows: Default::default(), shared, used: None, quitting: None };
-        let mut kept = kept.into_iter();
-        // An address given opens in the first window, after the tabs kept there.
-        let first = kept.next().unwrap_or_default();
-        let mut tasks = vec![app.open_window(FIRST_SIZE, move |w, shared| w.fill(shared, first, url))];
-        for tabs in kept {
-            tasks.push(app.open_window(FIRST_SIZE, move |w, shared| w.fill(shared, tabs, None)));
+        let mut url = std::env::args().nth(1).map(|a| address::resolve(&a, shared.settings.search));
+        let mut windows = if shared.settings.restore_tabs && !shared.settings.clear_on_exit { session::take() } else { session::forget(); vec![] };
+        if windows.is_empty() {
+            windows.push(vec![]);
         }
-        tasks.push(iced::system::theme().map(|mode| Message::SystemDark(mode == iced::theme::Mode::Dark)));
+        let mut app = Self { windows: Default::default(), shared, used: None, quitting: None };
+        let last = windows.len() - 1;
+        let mut tasks = vec![iced::system::theme().map(|mode| Message::SystemDark(mode == iced::theme::Mode::Dark))];
+        for (i, tabs) in windows.into_iter().enumerate() {
+            // An address given opens in the window opened last, which the desktop shows in front.
+            let url = url.take_if(|_| i == last);
+            tasks.push(app.open_window(FIRST_SIZE, move |w, shared| w.fill(shared, tabs, url)));
+        }
         (app, Task::batch(tasks))
     }
 
@@ -836,8 +838,14 @@ impl App {
             }
             // To the window of the page.
             Message::Engine(view, event) => {
+                let asks = matches!(event, EngineEvent::Dialog { .. });
                 if let Some((&id, w)) = self.windows.iter_mut().find(|(_, w)| w.owns(view)) {
-                    return w.handle(&mut self.shared, Message::Engine(view, event)).map(of(id));
+                    let task = w.handle(&mut self.shared, Message::Engine(view, event)).map(of(id));
+                    // Over a page in another window than the one in use: the desktop may point to it.
+                    if asks && self.used != Some(id) {
+                        return Task::batch([task, window::request_user_attention(id, Some(window::UserAttention::Informational))]);
+                    }
+                    return task;
                 }
             }
             Message::LessMotion(less) => motion::set_still(less),
@@ -2161,7 +2169,7 @@ impl Browser {
                 app.settings.start_picture = settings::StartPicture::Own;
                 app.save();
             }
-            Message::OwnPicture(None) | Message::Minute => {}
+            Message::OwnPicture(None) => {}
             Message::NextPicture => {
                 app.settings.start_next += 1;
                 app.save();
@@ -2589,7 +2597,7 @@ impl Browser {
                 app.save();
             }
             // The App's.
-            Message::In(..) | Message::NewWindow | Message::CloseWindow | Message::PagesGone | Message::Stayed | Message::Quit | Message::LessMotion(_) | Message::SystemDark(_) | Message::Scene(..) | Message::SceneShown => {}
+            Message::In(..) | Message::NewWindow | Message::CloseWindow | Message::PagesGone | Message::Stayed | Message::Quit | Message::LessMotion(_) | Message::SystemDark(_) | Message::Minute | Message::Scene(..) | Message::SceneShown => {}
             Message::Drag => return window::drag(self.id),
             Message::DragResize(direction) => return window::drag_resize(self.id, direction),
             Message::Minimize => return window::minimize(self.id, true),

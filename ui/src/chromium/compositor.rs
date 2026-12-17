@@ -1,7 +1,7 @@
 //! Our own small Wayland compositor, on its own thread. Chromium (in this process, Ozone Wayland)
 //! connects to it instead of the desktop: each tab is one Chromium window (an xdg_toplevel whose
-//! app id is "browser-view-N"). Committed DMA-BUFs go on to the desktop (`desktop.rs`); input from the
-//! UI goes back through our own seat.
+//! app id is "browser-view-N"). Committed DMA-BUFs go on to the desktop (`desktop.rs`), each window of the
+//! UI's showing one page; input from the UI goes back through our own seat.
 
 use super::desktop::{Desktop, Info, Showing};
 use crate::engine::{Event, ViewId};

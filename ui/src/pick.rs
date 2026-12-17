@@ -27,7 +27,7 @@ pub struct Wanted {
     pub label: String,
 }
 
-/// The UI's window, as other programs may refer to it ("wayland:..."), so that the dialog belongs to it.
+/// The window in use, as other programs may refer to it ("wayland:..."), so that the dialog belongs to it.
 static WINDOW: Mutex<Option<String>> = Mutex::new(None);
 /// Where the user last picked something.
 static FOLDER: Mutex<Option<PathBuf>> = Mutex::new(None);
