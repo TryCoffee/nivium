@@ -1732,14 +1732,23 @@ impl Browser {
 
     /// Holds page input back until the engine has the desktop's current clipboard.
     fn input_after_clipboard(&mut self, app: &mut Shared, input: engine::Input) -> Task<Message> {
-        if self.waiting.is_none() {
+        if self.waiting.is_none() && self.reads_clipboard() {
             self.waiting = Some((Instant::now(), vec![]));
         }
         self.page_input(app, input);
-        Self::read_clipboard()
+        self.read_clipboard()
     }
 
-    fn read_clipboard() -> Task<Message> {
+    /// Servo's pages get the desktop's clipboard text through us. Chromium's have the clipboard from our
+    /// compositor, which follows the desktop's in all its types.
+    fn reads_clipboard(&self) -> bool {
+        self.tab().engine != EngineKind::Chromium
+    }
+
+    fn read_clipboard(&self) -> Task<Message> {
+        if !self.reads_clipboard() {
+            return Task::none();
+        }
         iced::clipboard::read_text().map(|text| Message::Clipboard(text.ok()))
     }
 
@@ -2221,7 +2230,7 @@ impl Browser {
                     if self.tab().page == Page::Web {
                         // The page has the keyboard now: focusing no field takes it from ours.
                         self.page_focused = true;
-                        return Task::batch([task, self.focus("no-field"), Self::read_clipboard()]);
+                        return Task::batch([task, self.focus("no-field"), self.read_clipboard()]);
                     }
                     return task;
                 }
@@ -2261,7 +2270,7 @@ impl Browser {
                         return self.input_after_clipboard(app, input);
                     }
                     self.page_input(app, input);
-                    return if entered { Self::read_clipboard() } else { Task::none() };
+                    return if entered { self.read_clipboard() } else { Task::none() };
                 }
                 self.page_input(app, input);
             }
@@ -2276,7 +2285,7 @@ impl Browser {
                 }
                 self.flush_input(app);
             }
-            Message::WindowFocus(true) if self.page_focused => return Self::read_clipboard(),
+            Message::WindowFocus(true) if self.page_focused => return self.read_clipboard(),
             Message::WindowFocus(true) => {}
             Message::WindowFocus(false) => self.release_keys(app),
             // Closes the page's menus; a press on the page is the engine's to judge.

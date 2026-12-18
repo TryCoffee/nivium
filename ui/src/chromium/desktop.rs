@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 use std::time::Duration;
 use wayland_client::backend::{Backend, ObjectId};
-use wayland_client::globals::{GlobalListContents, registry_queue_init};
+use wayland_client::globals::{GlobalList, GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{
     wl_buffer, wl_callback, wl_compositor, wl_output, wl_region, wl_registry, wl_shm, wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface,
 };
@@ -188,6 +188,8 @@ pub struct Desktop {
     exporter: Option<exporter::ZxdgExporterV2>,
     windows: HashMap<WindowId, UiWindow>,
     known: HashMap<(u64, u64), Known>,
+    /// For what is bound later: the clipboard and dragging (`compositor/transfer.rs`).
+    globals: GlobalList,
 }
 
 /// One of the UI's windows, and the page on it.
@@ -256,7 +258,52 @@ impl Desktop {
             conn, qh, source, handle, compositor, subcompositor, dmabuf, viewporter, presentation, sync,
             windows: HashMap::new(),
             known: HashMap::new(),
+            globals,
         })
+    }
+
+    pub fn globals(&self) -> &GlobalList {
+        &self.globals
+    }
+
+    pub fn queue(&self) -> &QueueHandle<State> {
+        &self.qh
+    }
+
+    pub fn connection(&self) -> &Connection {
+        &self.conn
+    }
+
+    /// Which window of the UI's this surface is.
+    pub fn window_at(&self, surface: &wl_surface::WlSurface) -> Option<WindowId> {
+        self.windows.iter().find(|(_, w)| w.surface == *surface).map(|(id, _)| *id)
+    }
+
+    pub fn surface(&self, id: WindowId) -> Option<&wl_surface::WlSurface> {
+        self.windows.get(&id).map(|w| &w.surface)
+    }
+
+    /// A surface with no role yet: the picture that follows a drag.
+    pub fn new_surface(&self) -> wl_surface::WlSurface {
+        self.compositor.create_surface(&self.qh, ())
+    }
+
+    /// Shows a picture on a surface of its own, `moved` from where it was before (4 bytes a pixel).
+    pub fn picture(&self, surface: &wl_surface::WlSurface, size: (i32, i32), stride: i32, format: wl_shm::Format, pixels: &[u8], moved: (i32, i32)) {
+        let (Some(shm), Ok(file)) = (&self.shm, memory(pixels)) else { return };
+        let pool = shm.create_pool(file.as_fd(), pixels.len() as i32, &self.qh, ());
+        let buffer = pool.create_buffer(0, size.0, size.1, stride, format, &self.qh, ());
+        pool.destroy();
+        // Since version 5 a move is said on its own.
+        if surface.version() >= 5 {
+            surface.attach(Some(&buffer), 0, 0);
+            surface.offset(moved.0, moved.1);
+        } else {
+            surface.attach(Some(&buffer), moved.0, moved.1);
+        }
+        surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+        surface.commit();
+        let _ = self.conn.flush();
     }
 
     /// Puts pages below one of the UI's windows.

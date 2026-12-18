@@ -22,7 +22,16 @@ per site. Chromium (CEF) and Servo show real pages; Ladybird is not connected ye
   order they are asked for. Frames wait for Chromium's GPU work (explicit sync, linux-drm-syncobj):
   without it pages came out black about half the time on NVIDIA.
   Dropdowns and menus are Wayland popups: placed inside the page area, shown above it as their own
-  desktop layers. Clipboard text goes both ways; a paste or right click waits until the engine has it.
+  desktop layers.
+- `ui/src/chromium/compositor/transfer.rs`: the clipboard, the primary selection (middle-click paste) and
+  dragging between pages and other programs, in all their types (pictures, HTML, files). Our compositor stands
+  in for the pages on the desktop and for the desktop towards the pages, with a seat, keyboard and pointer of
+  its own there for the serials the desktop wants. Data never passes through us: the reader's pipe goes on to
+  the writer. A drag from the desktop becomes a drag over the page under the pointer; a page's drag goes out on
+  the desktop with its picture (when Chromium draws it into shared memory), and comes back in the same way over
+  our own windows. Dragged links and pictures also get `text/uri-list`, made from Chromium's `text/x-moz-url`,
+  for file managers. Servo's pages: clipboard text only, through the UI (a paste or right click waits until
+  the engine has it); no dragging. Test client: `testing/kit/wayclient.py`; page: `testing/kit/pages/transfer.html`.
 - `testing/widgets.html`: dropdowns, text fields, cursors and an event log for testing those.
 - `ui/src/direct.rs`: sends page input straight to the engine when the UI has nothing to decide; a
   message to the UI would redraw all windows just when the page needs the GPU.
@@ -285,8 +294,7 @@ In a real page, after that fix, runs interleaved:
 - Protected media does nothing on real pages (the UI says so).
 - Trackers: WebSockets (CEF does not show them to us), trackers behind a site's own subdomain (CNAME).
   Ad boxes with scrambled class names stay (wp.pl). The tab's own address is never blocked.
-- Location, clicks on a page's notifications (they show as "Chromium"), resuming downloads after a restart. Servo's pages are not asked about unsaved changes. Copying anything but text to other apps; middle-click paste; dragging files in, or anything out of the
-  page, and the picture of what is dragged; clearing data without closing; folders for
+- Location, clicks on a page's notifications (they show as "Chromium"), resuming downloads after a restart. Servo's pages are not asked about unsaved changes, nor do they drag to or from other programs. Clearing data without closing; folders for
   bookmarks (imported ones lose theirs); cursors that are a page's own picture (the arrow stands in).
 - Display scaling other than 1.
 - Linux/Wayland only. Data: `$XDG_DATA_HOME/browser/chromium`.

@@ -34,10 +34,8 @@ use smithay::wayland::drm_syncobj::{
 };
 use smithay::wayland::output::OutputHandler;
 use smithay::wayland::presentation::{PresentationFeedbackCachedState, PresentationFeedbackCallback, PresentationState, Refresh};
-use smithay::wayland::selection::data_device::{
-    DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler, request_data_device_client_selection, set_data_device_focus,
-    set_data_device_selection,
-};
+use smithay::wayland::selection::data_device::{DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler, set_data_device_focus};
+use smithay::wayland::selection::primary_selection::{PrimarySelectionHandler, PrimarySelectionState, set_primary_focus};
 use smithay::wayland::selection::{SelectionHandler, SelectionSource, SelectionTarget};
 use smithay::wayland::shell::xdg::{
     PopupSurface, PositionerState, SurfaceCachedState, ToplevelSurface, XdgShellHandler, XdgShellState, XdgToplevelSurfaceData,
@@ -48,6 +46,8 @@ use std::collections::HashMap;
 use std::os::fd::AsRawFd;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+mod transfer;
 
 /// What the rest of the engine asks of the compositor.
 pub enum ToCompositor {
@@ -85,8 +85,6 @@ pub enum ToCompositor {
     Blur(WindowId, Vec<[i32; 4]>),
     /// Close the page's dropdowns and menus.
     Dismiss(ViewId),
-    /// Text the page can paste.
-    Clipboard(String),
     Forget(ViewId),
     Quit,
 }
@@ -254,6 +252,9 @@ pub struct State {
     next_popup: u64,
     dragged: Option<Dragged>,
     data_device: DataDeviceState,
+    primary: PrimarySelectionState,
+    /// Our side of the clipboard and of dragging on the desktop, while a window of the UI's is there.
+    desk: Option<transfer::Desk>,
     _cursor_shape: CursorShapeManagerState,
     /// Explicit sync (linux-drm-syncobj): the GPU tells us when the client's drawing is done.
     /// Without it a frame can be copied before it is drawn (seen on NVIDIA: a black page).
@@ -440,7 +441,10 @@ impl State {
                 if self.desktop.is_none() {
                     // SAFETY: the UI sends its live display, and detaches its last window before that goes.
                     match unsafe { Desktop::new(display as _, self.device.clone(), self.handle.clone()) } {
-                        Ok(d) => self.desktop = Some(d),
+                        Ok(d) => {
+                            self.desk = transfer::Desk::new(d.globals(), d.queue(), d.connection());
+                            self.desktop = Some(d);
+                        }
                         Err(e) => return eprintln!("pages cannot be shown: {e}"),
                     }
                 }
@@ -497,6 +501,7 @@ impl State {
                     d.detach(window);
                 }
                 if let Some(d) = self.desktop.take_if(|d| d.is_empty()) {
+                    self.desk = None;
                     d.close();
                 }
                 let _ = answer.send(());
@@ -516,10 +521,6 @@ impl State {
                     d.blur(window, &rects);
                 }
                 self.screen(window).blurred = rects;
-            }
-            ToCompositor::Clipboard(text) => {
-                let types = TEXT_TYPES.iter().map(|t| t.to_string()).collect();
-                set_data_device_selection(&self.dh, &self.seat, types, Arc::new(text));
             }
             ToCompositor::Forget(view) => {
                 if let (Some(window), Some(d)) = (self.screen_of(view), self.desktop.as_mut()) {
@@ -762,12 +763,6 @@ impl State {
     }
 }
 
-/// The text types clients ask for or offer, best first.
-const TEXT_TYPES: [&str; 5] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "TEXT", "STRING"];
-
-/// The largest text taken over from a page's copy.
-const MAX_COPY: u64 = 64 << 20;
-
 fn window_geometry(surface: &WlSurface) -> Point<i32, Logical> {
     with_states(surface, |s| s.cached_state.get::<SurfaceCachedState>().current().geometry.map(|g| g.loc)).unwrap_or_default()
 }
@@ -855,6 +850,9 @@ impl CompositorHandler for State {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
+        if self.desk.as_ref().is_some_and(|d| d.is_icon(surface)) {
+            return self.drag_icon(surface);
+        }
         if let Some(parent) = get_parent(surface)
             && self.layer_of(surface).is_none()
         {
@@ -1154,48 +1152,31 @@ impl SeatHandler for State {
     }
 
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
-        // The clipboard follows the keyboard.
-        set_data_device_focus(&self.dh, seat, focused.and_then(|s| s.client()));
+        // The selections follow the keyboard.
+        let client = focused.and_then(|s| s.client());
+        set_data_device_focus(&self.dh, seat, client.clone());
+        set_primary_focus(&self.dh, seat, client);
     }
 }
 
+/// The clipboard and the primary selection, which go both ways between pages and the desktop
+/// (`transfer.rs`).
 impl SelectionHandler for State {
-    /// The desktop's clipboard text.
-    type SelectionUserData = Arc<String>;
+    /// The desktop's selection that pages are offered.
+    type SelectionUserData = transfer::Offered;
 
-    /// The page copied something: fetch its text for the desktop's clipboard.
     fn new_selection(&mut self, ty: SelectionTarget, source: Option<SelectionSource>, _seat: Seat<Self>) {
-        let (SelectionTarget::Clipboard, Some(source)) = (ty, source) else { return };
-        let offered = source.mime_types();
-        let Some(mime) = TEXT_TYPES.iter().find(|t| offered.iter().any(|o| o == *t)) else { return };
-        let Ok((mut reader, writer)) = std::io::pipe() else { return };
-        let (Some(view), events) = (self.active, self.events.clone()) else { return };
-        // The selection is in place only after this call returns.
-        self.handle.insert_idle(move |state| {
-            if request_data_device_client_selection(&state.seat, mime.to_string(), writer.into()).is_err() {
-                return;
-            }
-            // The client writes when it likes: never wait for it here.
-            let _ = std::thread::Builder::new().name("page-copy".into()).spawn(move || {
-                use std::io::Read;
-                let mut text = String::new();
-                if (&mut reader).take(MAX_COPY).read_to_string(&mut text).is_ok()
-                    && !text.is_empty()
-                    && let Some(tx) = events.lock().unwrap().as_ref()
-                {
-                    let _ = tx.unbounded_send((view, Event::Copied(text)));
-                }
-            });
-        });
+        if let Some(source) = source {
+            self.page_selection(ty, source.mime_types());
+        }
     }
 
-    /// The page pastes the desktop's text.
-    fn send_selection(&mut self, _ty: SelectionTarget, _mime: String, fd: std::os::fd::OwnedFd, _seat: Seat<Self>, text: &Arc<String>) {
-        let text = text.clone();
-        let _ = std::thread::Builder::new().name("page-paste".into()).spawn(move || {
-            use std::io::Write;
-            let _ = std::fs::File::from(fd).write_all(text.as_bytes());
-        });
+    /// A page pastes what another program has: it writes straight into the page's pipe.
+    fn send_selection(&mut self, _ty: SelectionTarget, mime: String, fd: std::os::fd::OwnedFd, _seat: Seat<Self>, offered: &transfer::Offered) {
+        offered.receive(mime, fd);
+        if let Some(desk) = &self.desk {
+            desk.flush();
+        }
     }
 }
 
@@ -1205,12 +1186,19 @@ impl DataDeviceHandler for State {
     }
 }
 
+impl PrimarySelectionHandler for State {
+    fn primary_selection_state(&mut self) -> &mut PrimarySelectionState {
+        &mut self.primary
+    }
+}
+
 impl DndGrabHandler for State {}
 
-/// Dragging within a page. What is dragged is not shown under the pointer (Chromium draws that picture
-/// without the GPU, which we do not take). Between pages and other programs: not yet.
+/// A page drags: out on the desktop, with its picture, so that it may go to other programs and windows.
+/// Without the desktop's help it stays within our compositor (and goes nowhere but the page).
 impl WaylandDndGrabHandler for State {
-    fn dnd_requested<S: Source>(&mut self, source: S, _icon: Option<WlSurface>, seat: Seat<Self>, serial: Serial, type_: GrabType) {
+    fn dnd_requested<S: Source>(&mut self, source: S, icon: Option<WlSurface>, seat: Seat<Self>, serial: Serial, type_: GrabType) {
+        let Err(source) = self.drag_out(source, icon) else { return };
         let start = seat.get_pointer().and_then(|p| Some((p.grab_start_data()?, p)));
         match (start, type_) {
             (Some((start, pointer)), GrabType::Pointer) => {
@@ -1336,6 +1324,8 @@ pub fn start(
                     next_popup: 1,
                     dragged: None,
                     data_device: DataDeviceState::new::<State>(&dh),
+                    primary: PrimarySelectionState::new::<State>(&dh),
+                    desk: None,
                     _cursor_shape: CursorShapeManagerState::new::<State>(&dh),
                     events,
                     start: Instant::now(),

@@ -214,7 +214,8 @@ pub enum Command {
     Pick(u64, Option<usize>),
     /// The end of an [`Event::Dialog`]: OK, with the text typed, or cancelled.
     Reply(u64, Option<String>),
-    /// The desktop's clipboard text, for the page to paste.
+    /// The desktop's clipboard text, for the page to paste. For engines in helpers: Chromium's pages have the
+    /// clipboard from our compositor.
     Clipboard(String),
     Close,
     /// Close unless the page has unsaved changes: [`Event::Closed`], or a question to the user first.
@@ -328,7 +329,8 @@ pub enum Event {
     Crashed(String),
     /// The page closed itself.
     Closed,
-    /// The page copied this text: it belongs on the desktop's clipboard.
+    /// The page copied this text: it belongs on the desktop's clipboard. From engines in helpers: Chromium's
+    /// pages give our compositor all they copy, which offers it on the desktop.
     Copied(String),
 }
 

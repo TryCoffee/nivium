@@ -1296,7 +1296,6 @@ impl Chromium {
             Command::Resize { width, height } => comp(ToCompositor::Size(view, *width, *height)),
             Command::Visible(Some(window)) => comp(ToCompositor::Shown(*window, view)),
             Command::Visible(None) | Command::DismissPopups => comp(ToCompositor::Dismiss(view)),
-            Command::Clipboard(text) => comp(ToCompositor::Clipboard(text.clone())),
             Command::Input(input) => {
                 comp(match *input {
                     Input::MouseMove { x, y } => ToCompositor::Motion(view, x as f64, y as f64),
