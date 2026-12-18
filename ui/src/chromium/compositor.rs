@@ -1,12 +1,13 @@
 //! Our own small Wayland compositor, on its own thread. Chromium (in this process, Ozone Wayland)
 //! connects to it instead of the desktop: each tab is one Chromium window (an xdg_toplevel whose
-//! app id is "browser-view-N"). Committed DMA-BUFs go on to the desktop (`desktop.rs`); input from the
-//! UI goes back through our own seat.
+//! app id is "browser-view-N"). Committed DMA-BUFs go on to the desktop (`desktop.rs`), each window of the
+//! UI's showing one page; input from the UI goes back through our own seat.
 
 use super::desktop::{Desktop, Info, Showing};
 use crate::engine::{Event, ViewId};
 use iced::futures::channel::mpsc;
 use iced::mouse::Interaction;
+use iced::window::Id as WindowId;
 use smithay::backend::allocator::{Buffer, Format, Fourcc, Modifier, dmabuf::Dmabuf};
 use smithay::backend::drm::DrmDeviceFd;
 use smithay::input::keyboard::{FilterResult, Keycode};
@@ -33,10 +34,8 @@ use smithay::wayland::drm_syncobj::{
 };
 use smithay::wayland::output::OutputHandler;
 use smithay::wayland::presentation::{PresentationFeedbackCachedState, PresentationFeedbackCallback, PresentationState, Refresh};
-use smithay::wayland::selection::data_device::{
-    DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler, request_data_device_client_selection, set_data_device_focus,
-    set_data_device_selection,
-};
+use smithay::wayland::selection::data_device::{DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler, set_data_device_focus};
+use smithay::wayland::selection::primary_selection::{PrimarySelectionHandler, PrimarySelectionState, set_primary_focus};
 use smithay::wayland::selection::{SelectionHandler, SelectionSource, SelectionTarget};
 use smithay::wayland::shell::xdg::{
     PopupSurface, PositionerState, SurfaceCachedState, ToplevelSurface, XdgShellHandler, XdgShellState, XdgToplevelSurfaceData,
@@ -48,6 +47,8 @@ use std::os::fd::AsRawFd;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod transfer;
+
 /// What the rest of the engine asks of the compositor.
 pub enum ToCompositor {
     /// Page size of a view, in pixels.
@@ -58,32 +59,34 @@ pub enum ToCompositor {
     Wheel(f64, f64),
     Leave,
     Key(ViewId, u32, bool),
-    /// The view on screen now: it gets keyboard focus.
-    Active(ViewId),
+    /// The view on screen in this window of the UI's now. It gets the keyboard if the window has it.
+    Shown(WindowId, ViewId),
+    /// The desktop gave this window of the UI's the keyboard.
+    Focus(WindowId),
+    /// This window has something to ask: to the front with it, if the desktop allows.
+    Activate(WindowId),
     /// A page window for `view` is about to be made. Chromium creates them one at a time, in the
     /// order asked, and does not pass our app id on, so windows are matched in that order.
     Expect(ViewId),
-    /// The UI's window exists: its `wl_display` and `wl_surface`.
-    Attach(usize, usize),
+    /// A window of the UI's exists: its `wl_display` and `wl_surface`.
+    Attach(WindowId, usize, usize),
     /// Where the page area begins in the window.
-    Place(i32, i32),
+    Place(WindowId, i32, i32),
     /// The next bubble of this page is an extension's popup: it goes under the toolbar's buttons.
     Corner(ViewId),
     /// Chromium is about to open the developer tools of this page. Its windows do not say what they are.
     DevTools(ViewId),
     /// Where the link under the pointer leads; `None`: there is none.
     Label(ViewId, Option<super::label::Label>),
-    /// The UI's own window shows in the page area (or no longer does). Answered once the
+    /// The window's own picture shows in the page area (or no longer does). Answered once the
     /// request is on its way, so that it precedes the UI's next frame.
-    Beneath(bool, std::sync::mpsc::Sender<()>),
-    /// The UI's window is about to go: leave it alone, then answer.
-    Detach(std::sync::mpsc::Sender<()>),
-    /// Where the desktop blurs behind our window.
-    Blur(Vec<[i32; 4]>),
+    Beneath(WindowId, bool, std::sync::mpsc::Sender<()>),
+    /// The window is about to go: leave it alone, then answer.
+    Detach(WindowId, std::sync::mpsc::Sender<()>),
+    /// Where the desktop blurs behind the window.
+    Blur(WindowId, Vec<[i32; 4]>),
     /// Close the page's dropdowns and menus.
     Dismiss(ViewId),
-    /// Text the page can paste.
-    Clipboard(String),
     Forget(ViewId),
     Quit,
 }
@@ -96,6 +99,21 @@ pub struct FrameId {
     pub view: ViewId,
     pub popup: u64,
     pub frame: u64,
+}
+
+/// What a window of the UI's shows, and how: kept for when it is attached.
+struct Screen {
+    view: Option<ViewId>,
+    /// Where the page area begins.
+    place: (i32, i32),
+    beneath: bool,
+    blurred: Vec<[i32; 4]>,
+}
+
+impl Default for Screen {
+    fn default() -> Self {
+        Self { view: None, place: (0, 0), beneath: true, blurred: vec![] }
+    }
 }
 
 struct Window {
@@ -209,14 +227,16 @@ pub struct State {
     refresh: Duration,
     device: Option<DrmDeviceFd>,
     desktop: Option<Desktop>,
-    place: (i32, i32),
-    /// What is blurred behind our window, again after the window is attached anew.
-    blurred: Vec<[i32; 4]>,
+    /// The UI's windows.
+    screens: HashMap<WindowId, Screen>,
+    /// The one the desktop gave the keyboard, and how other programs may refer to each (for dialogs that
+    /// belong to it).
+    focused: Option<WindowId>,
+    handles: HashMap<WindowId, String>,
     /// See `ToCompositor::Corner`.
     corner: Option<(ViewId, Instant)>,
     /// See `ToCompositor::DevTools`.
     tools_coming: Option<(ViewId, Instant)>,
-    beneath: bool,
     /// Chromium's requests for display times, by the frame they ask about.
     awaiting: HashMap<FrameId, Vec<PresentationFeedbackCallback>>,
     /// Windows by view, once their app id has told us which view they are.
@@ -228,10 +248,15 @@ pub struct State {
     /// Views whose window is on its way, oldest first.
     expected: std::collections::VecDeque<ViewId>,
     sizes: HashMap<ViewId, (i32, i32)>,
+    /// The page with the keyboard, and the one the pointer was on last.
     active: Option<ViewId>,
+    pointed: Option<ViewId>,
     next_popup: u64,
     dragged: Option<Dragged>,
     data_device: DataDeviceState,
+    primary: PrimarySelectionState,
+    /// Our side of the clipboard and of dragging on the desktop, while a window of the UI's is there.
+    desk: Option<transfer::Desk>,
     _cursor_shape: CursorShapeManagerState,
     /// Explicit sync (linux-drm-syncobj): the GPU tells us when the client's drawing is done.
     /// Without it a frame can be copied before it is drawn (seen on NVIDIA: a black page).
@@ -325,11 +350,9 @@ impl State {
                     self.configure(&win.toplevel, view);
                     win.toplevel.send_pending_configure();
                     // Until Chromium has drawn the new size, the old frame must not stick out.
-                    if self.active == Some(view)
-                        && let (Some(desktop), Some(latest)) = (&self.desktop, win.layer.inflight.last())
-                    {
+                    if let (Some(window), Some(desktop), Some(latest)) = (self.screen_of(view), &self.desktop, win.layer.inflight.last()) {
                         let size = latest.dmabuf.size();
-                        desktop.refit((size.w, size.h).into(), (w as i32, h as i32).into());
+                        desktop.refit(window, (size.w, size.h).into(), (w as i32, h as i32).into());
                     }
                 }
             }
@@ -337,6 +360,7 @@ impl State {
                 if self.dragged.is_some() {
                     return self.drag((x, y).into());
                 }
+                self.pointed = Some(view);
                 let Some(pointer) = self.seat.get_pointer() else { return };
                 let focus = self.under(view, x, y);
                 pointer.motion(self, focus, &MotionEvent { location: (x, y).into(), serial, time });
@@ -384,45 +408,77 @@ impl State {
                 keyboard.input::<(), _>(self, Keycode::new(code + 8), state, serial, time, |_, _, _| FilterResult::Forward);
             }
             ToCompositor::Expect(view) => self.expected.push_back(view),
-            ToCompositor::Active(view) => {
+            ToCompositor::Shown(window, view) => {
+                let before = self.screen(window).view.filter(|v| *v != view);
                 // The questions and bubbles of the tab before wait for it, out of sight.
-                if let (Some(before), Some(d)) = (self.active.filter(|v| *v != view), &mut self.desktop)
-                    && let Some(win) = self.windows.get(&before)
-                {
-                    win.popups.iter().filter(|p| !matches!(p.surface, Shell::Popup(_))).for_each(|p| d.close_popup(p.id));
+                if let (Some(before), Some(d)) = (before, &mut self.desktop) {
+                    if let Some(win) = self.windows.get(&before) {
+                        win.popups.iter().filter(|p| !matches!(p.surface, Shell::Popup(_))).for_each(|p| d.close_popup(p.id));
+                    }
+                    d.label(window, None);
                 }
-                if let Some(d) = self.desktop.as_mut().filter(|_| self.active != Some(view)) {
-                    d.label(None);
+                // A page moved here from another window has left that one.
+                if let Some(other) = self.screen_of(view).filter(|w| *w != window) {
+                    self.screen(other).view = None;
+                    if let Some(d) = &mut self.desktop {
+                        d.clear(other);
+                    }
                 }
-                self.active = Some(view);
-                self.show_page();
-                self.focus();
+                self.screen(window).view = Some(view);
+                self.show_page(window);
+                if self.focused.is_none_or(|f| f == window) {
+                    self.active = Some(view);
+                    self.focus();
+                }
             }
-            ToCompositor::Attach(display, window) => {
-                // SAFETY: the UI sends its live window, and Detach before that window goes.
-                let desktop = unsafe { Desktop::new(display as _, window as _, self.device.clone(), self.handle.clone()) };
-                match desktop {
-                    Ok(d) => {
-                        d.place(self.place.0, self.place.1);
-                        d.blur(&self.blurred);
-                        if self.beneath {
-                            d.beneath(true);
+            ToCompositor::Focus(window) => {
+                self.focused = Some(window);
+                crate::pick::set_window(self.handles.get(&window).cloned());
+                if let Some(view) = self.screen(window).view {
+                    self.active = Some(view);
+                    self.focus();
+                }
+            }
+            ToCompositor::Activate(window) => {
+                let surfaces = self.desktop.as_ref().map(|d| (d.surface(window).cloned(), self.focused.and_then(|f| d.surface(f).cloned())));
+                if let (Some(desk), Some((Some(target), from))) = (&self.desk, surfaces) {
+                    desk.activate(target, from.as_ref());
+                }
+            }
+            ToCompositor::Attach(window, display, surface) => {
+                if self.desktop.is_none() {
+                    // SAFETY: the UI sends its live display, and detaches its last window before that goes.
+                    match unsafe { Desktop::new(display as _, self.device.clone(), self.handle.clone()) } {
+                        Ok(d) => {
+                            self.desk = transfer::Desk::new(d.globals(), d.queue(), d.connection());
+                            self.desktop = Some(d);
                         }
-                        self.desktop = Some(d);
-                        self.show_page();
+                        Err(e) => return eprintln!("pages cannot be shown: {e}"),
+                    }
+                }
+                let screen = self.screen(window);
+                let (place, beneath, blurred) = (screen.place, screen.beneath, screen.blurred.clone());
+                let d = self.desktop.as_mut().unwrap();
+                // SAFETY: the UI sends its live window, and Detach before that window goes.
+                match unsafe { d.attach(window, surface as _) } {
+                    Ok(()) => {
+                        d.place(window, place.0, place.1);
+                        d.blur(window, &blurred);
+                        if beneath {
+                            d.beneath(window, true);
+                        }
+                        self.show_page(window);
                     }
                     Err(e) => eprintln!("pages cannot be shown: {e}"),
                 }
             }
             ToCompositor::Corner(view) => self.corner = Some((view, Instant::now())),
             ToCompositor::Label(view, label) => {
-                if self.active != Some(view) {
-                    return;
-                }
+                let Some(window) = self.screen_of(view) else { return };
                 let at = self.seat.get_pointer().map(|p| p.current_location()).unwrap_or_default();
                 let (w, h) = self.sizes.get(&view).copied().unwrap_or((1280, 800));
                 if let Some(d) = &mut self.desktop {
-                    d.label(label.as_ref().map(|l| {
+                    d.label(window, label.as_ref().map(|l| {
                         // In the other corner if the pointer is in this one.
                         let near = at.y as i32 > h - l.height - 30 && (at.x as i32) < l.width + 30;
                         (l, if near { w - l.width } else { 0 }, h - l.height)
@@ -430,22 +486,31 @@ impl State {
                 }
             }
             ToCompositor::DevTools(view) => self.tools_coming = Some((view, Instant::now())),
-            ToCompositor::Place(x, y) => {
-                self.place = (x, y);
+            ToCompositor::Place(window, x, y) => {
+                self.screen(window).place = (x, y);
                 if let Some(d) = &self.desktop {
-                    d.place(x, y);
+                    d.place(window, x, y);
                 }
             }
-            ToCompositor::Beneath(beneath, answer) => {
-                self.beneath = beneath;
+            ToCompositor::Beneath(window, beneath, answer) => {
+                self.screen(window).beneath = beneath;
                 if let Some(d) = &self.desktop {
-                    d.beneath(beneath);
+                    d.beneath(window, beneath);
                 }
                 let _ = answer.send(());
             }
-            ToCompositor::Detach(answer) => {
-                if let Some(d) = self.desktop.take() {
-                    d.detach();
+            ToCompositor::Detach(window, answer) => {
+                self.screens.remove(&window);
+                self.handles.remove(&window);
+                if self.focused.take_if(|f| *f == window).is_some() {
+                    crate::pick::set_window(None);
+                }
+                if let Some(d) = &mut self.desktop {
+                    d.detach(window);
+                }
+                if let Some(d) = self.desktop.take_if(|d| d.is_empty()) {
+                    self.desk = None;
+                    d.close();
                 }
                 let _ = answer.send(());
             }
@@ -459,19 +524,15 @@ impl State {
                     });
                 }
             }
-            ToCompositor::Blur(rects) => {
+            ToCompositor::Blur(window, rects) => {
                 if let Some(d) = &self.desktop {
-                    d.blur(&rects);
+                    d.blur(window, &rects);
                 }
-                self.blurred = rects;
-            }
-            ToCompositor::Clipboard(text) => {
-                let types = TEXT_TYPES.iter().map(|t| t.to_string()).collect();
-                set_data_device_selection(&self.dh, &self.seat, types, Arc::new(text));
+                self.screen(window).blurred = rects;
             }
             ToCompositor::Forget(view) => {
-                if let Some(d) = self.desktop.as_mut().filter(|_| self.active == Some(view)) {
-                    d.label(None);
+                if let (Some(window), Some(d)) = (self.screen_of(view), self.desktop.as_mut()) {
+                    d.label(window, None);
                 }
                 if let (Some(win), Some(d)) = (self.windows.remove(&view), &mut self.desktop) {
                     win.popups.iter().for_each(|p| d.close_popup(p.id));
@@ -594,9 +655,26 @@ impl State {
         self.focus();
     }
 
-    /// Shows the page on screen again in full, after a tab switch.
-    fn show_page(&mut self) {
-        let Some(view) = self.active else { return };
+    /// The window showing a view, if one does.
+    fn screen_of(&self, view: ViewId) -> Option<WindowId> {
+        self.screens.iter().find(|(_, s)| s.view == Some(view)).map(|(w, _)| *w)
+    }
+
+    fn screen(&mut self, window: WindowId) -> &mut Screen {
+        self.screens.entry(window).or_default()
+    }
+
+    /// How other programs may refer to a window of the UI's.
+    pub fn exported(&mut self, window: WindowId, handle: String) {
+        if self.focused.is_none_or(|f| f == window) {
+            crate::pick::set_window(Some(handle.clone()));
+        }
+        self.handles.insert(window, handle);
+    }
+
+    /// Shows a window's page again in full, after a tab switch.
+    fn show_page(&mut self, window: WindowId) {
+        let Some(view) = self.screens.get(&window).and_then(|s| s.view) else { return };
         if let Some(win) = self.windows.get_mut(&view) {
             win.layer.damage.clear();
             let kept: Vec<u64> = win.popups.iter().filter(|p| !matches!(p.surface, Shell::Popup(_))).map(|p| p.id).collect();
@@ -607,15 +685,14 @@ impl State {
         }
     }
 
-    /// Hands the latest frame of a page or popup to the desktop, if its tab is the one on screen.
-    /// Other tabs get no answer to their frames, so Chromium stops drawing them.
+    /// Hands the latest frame of a page or popup to the desktop, if its tab is the one on screen in a
+    /// window. Other tabs get no answer to their frames, so Chromium stops drawing them.
     fn show(&mut self, view: ViewId, popup: u64, all: bool) {
-        if self.active != Some(view) {
-            return;
-        }
+        let Some(window) = self.screen_of(view) else { return };
         let at = (popup != 0).then(|| self.windows[&view].popups.iter().find(|p| p.id == popup).map(|p| p.place.loc)).flatten();
         let area: Size<i32, Logical> = self.sizes.get(&view).copied().unwrap_or((i32::MAX, i32::MAX)).into();
-        let (Some(desktop), Some(win)) = (&mut self.desktop, self.windows.get_mut(&view)) else { return };
+        // Not before the window is attached: the frame would wait for an answer that never comes.
+        let (Some(desktop), Some(win)) = (self.desktop.as_mut().filter(|d| d.has(window)), self.windows.get_mut(&view)) else { return };
         let layer = match popup {
             0 => &mut win.layer,
             id => match win.popups.iter_mut().find(|p| p.id == id) {
@@ -627,7 +704,7 @@ impl State {
         let id = FrameId { view, popup, frame: f.id };
         let damage = (!all).then_some(&layer.damage[..]);
         let fit = (popup == 0).then_some(area);
-        if let Err(e) = desktop.show(Showing { id, key: f.key, dmabuf: &f.dmabuf, damage, fit, at }) {
+        if let Err(e) = desktop.show(window, Showing { id, key: f.key, dmabuf: &f.dmabuf, damage, fit, at }) {
             eprintln!("page frame not shown: {e}");
             return;
         }
@@ -693,12 +770,6 @@ impl State {
         }
     }
 }
-
-/// The text types clients ask for or offer, best first.
-const TEXT_TYPES: [&str; 5] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "TEXT", "STRING"];
-
-/// The largest text taken over from a page's copy.
-const MAX_COPY: u64 = 64 << 20;
 
 fn window_geometry(surface: &WlSurface) -> Point<i32, Logical> {
     with_states(surface, |s| s.cached_state.get::<SurfaceCachedState>().current().geometry.map(|g| g.loc)).unwrap_or_default()
@@ -787,6 +858,9 @@ impl CompositorHandler for State {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
+        if self.desk.as_ref().is_some_and(|d| d.is_icon(surface)) {
+            return self.drag_icon(surface);
+        }
         if let Some(parent) = get_parent(surface)
             && self.layer_of(surface).is_none()
         {
@@ -1075,7 +1149,7 @@ impl SeatHandler for State {
     }
 
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
-        let Some(view) = self.active else { return };
+        let Some(view) = self.pointed.or(self.active) else { return };
         let cursor = match image {
             CursorImageStatus::Hidden => Interaction::Hidden,
             CursorImageStatus::Named(icon) => interaction(icon),
@@ -1086,48 +1160,31 @@ impl SeatHandler for State {
     }
 
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
-        // The clipboard follows the keyboard.
-        set_data_device_focus(&self.dh, seat, focused.and_then(|s| s.client()));
+        // The selections follow the keyboard.
+        let client = focused.and_then(|s| s.client());
+        set_data_device_focus(&self.dh, seat, client.clone());
+        set_primary_focus(&self.dh, seat, client);
     }
 }
 
+/// The clipboard and the primary selection, which go both ways between pages and the desktop
+/// (`transfer.rs`).
 impl SelectionHandler for State {
-    /// The desktop's clipboard text.
-    type SelectionUserData = Arc<String>;
+    /// The desktop's selection that pages are offered.
+    type SelectionUserData = transfer::Offered;
 
-    /// The page copied something: fetch its text for the desktop's clipboard.
     fn new_selection(&mut self, ty: SelectionTarget, source: Option<SelectionSource>, _seat: Seat<Self>) {
-        let (SelectionTarget::Clipboard, Some(source)) = (ty, source) else { return };
-        let offered = source.mime_types();
-        let Some(mime) = TEXT_TYPES.iter().find(|t| offered.iter().any(|o| o == *t)) else { return };
-        let Ok((mut reader, writer)) = std::io::pipe() else { return };
-        let (Some(view), events) = (self.active, self.events.clone()) else { return };
-        // The selection is in place only after this call returns.
-        self.handle.insert_idle(move |state| {
-            if request_data_device_client_selection(&state.seat, mime.to_string(), writer.into()).is_err() {
-                return;
-            }
-            // The client writes when it likes: never wait for it here.
-            let _ = std::thread::Builder::new().name("page-copy".into()).spawn(move || {
-                use std::io::Read;
-                let mut text = String::new();
-                if (&mut reader).take(MAX_COPY).read_to_string(&mut text).is_ok()
-                    && !text.is_empty()
-                    && let Some(tx) = events.lock().unwrap().as_ref()
-                {
-                    let _ = tx.unbounded_send((view, Event::Copied(text)));
-                }
-            });
-        });
+        if let Some(source) = source {
+            self.page_selection(ty, source.mime_types());
+        }
     }
 
-    /// The page pastes the desktop's text.
-    fn send_selection(&mut self, _ty: SelectionTarget, _mime: String, fd: std::os::fd::OwnedFd, _seat: Seat<Self>, text: &Arc<String>) {
-        let text = text.clone();
-        let _ = std::thread::Builder::new().name("page-paste".into()).spawn(move || {
-            use std::io::Write;
-            let _ = std::fs::File::from(fd).write_all(text.as_bytes());
-        });
+    /// A page pastes what another program has: it writes straight into the page's pipe.
+    fn send_selection(&mut self, _ty: SelectionTarget, mime: String, fd: std::os::fd::OwnedFd, _seat: Seat<Self>, offered: &transfer::Offered) {
+        offered.receive(mime, fd);
+        if let Some(desk) = &self.desk {
+            desk.flush();
+        }
     }
 }
 
@@ -1137,12 +1194,19 @@ impl DataDeviceHandler for State {
     }
 }
 
+impl PrimarySelectionHandler for State {
+    fn primary_selection_state(&mut self) -> &mut PrimarySelectionState {
+        &mut self.primary
+    }
+}
+
 impl DndGrabHandler for State {}
 
-/// Dragging within a page. What is dragged is not shown under the pointer (Chromium draws that picture
-/// without the GPU, which we do not take). Between pages and other programs: not yet.
+/// A page drags: out on the desktop, with its picture, so that it may go to other programs and windows.
+/// Without the desktop's help it stays within our compositor (and goes nowhere but the page).
 impl WaylandDndGrabHandler for State {
-    fn dnd_requested<S: Source>(&mut self, source: S, _icon: Option<WlSurface>, seat: Seat<Self>, serial: Serial, type_: GrabType) {
+    fn dnd_requested<S: Source>(&mut self, source: S, icon: Option<WlSurface>, seat: Seat<Self>, serial: Serial, type_: GrabType) {
+        let Err(source) = self.drag_out(source, icon) else { return };
         let start = seat.get_pointer().and_then(|p| Some((p.grab_start_data()?, p)));
         match (start, type_) {
             (Some((start, pointer)), GrabType::Pointer) => {
@@ -1252,21 +1316,24 @@ pub fn start(
                     refresh: Duration::from_secs_f64(1000.0 / desktop.refresh_mhz.max(1000) as f64),
                     device,
                     desktop: None,
-                    place: (0, 0),
+                    screens: HashMap::new(),
+                    focused: None,
+                    handles: HashMap::new(),
                     corner: None,
                     tools_coming: None,
-                    blurred: vec![],
                     ours: vec![],
-                    beneath: true,
                     awaiting: HashMap::new(),
                     windows: HashMap::new(),
                     unmapped: vec![],
                     expected: Default::default(),
                     sizes: HashMap::new(),
                     active: None,
+                    pointed: None,
                     next_popup: 1,
                     dragged: None,
                     data_device: DataDeviceState::new::<State>(&dh),
+                    primary: PrimarySelectionState::new::<State>(&dh),
+                    desk: None,
                     _cursor_shape: CursorShapeManagerState::new::<State>(&dh),
                     events,
                     start: Instant::now(),

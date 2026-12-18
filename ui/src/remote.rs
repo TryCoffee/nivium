@@ -297,7 +297,7 @@ impl Remotes {
             Command::Forward => ToHelper::Forward(v),
             Command::Reload => ToHelper::Reload(v),
             Command::Zoom(zoom) => ToHelper::Zoom(v, zoom),
-            Command::Visible(on) => ToHelper::Visible(v, on),
+            Command::Visible(on) => ToHelper::Visible(v, on.is_some()),
             Command::Clipboard(text) => ToHelper::Clipboard(text),
             Command::Pick(id, item) => ToHelper::Picked { view: v, id, item },
             Command::Reply(id, text) => ToHelper::Answered { view: v, id, text },

@@ -2,7 +2,7 @@
 //! files are only ever read, and the databases from a copy: the other browser may be running.
 
 use crate::passwords::{self, Login};
-use crate::places::{self, Bookmark, Visit};
+use crate::places::{self, Bookmark, Foreign, Visit};
 use crate::view::thousands;
 use aes::Aes128;
 use cbc::cipher::{BlockModeDecrypt, KeyIvInit, block_padding::Pkcs7};
@@ -125,7 +125,8 @@ pub fn run(profile: &Profile) -> String {
         (vec![], since)
     });
     let mut added = Counts { pages: visits.len(), ..Counts::default() };
-    added.bookmarks = places::import(&profile.id, bookmarks, visits, until);
+    let moved;
+    (added.bookmarks, moved) = places::import(&profile.id, bookmarks, visits, until);
 
     let mut known = 0;
     match told(LOGINS[0], logins(&profile.folder)) {
@@ -148,15 +149,25 @@ pub fn run(profile: &Profile) -> String {
         }
         None => problems += " Passwords could not be read: their file is damaged.",
     }
-    summary(added, known) + &problems
+    summary(added, moved, known) + &problems
 }
 
-fn summary(added: Counts, known: usize) -> String {
-    let mut text = if added == Counts::default() { "Nothing new to import.".to_owned() } else { format!("Imported {added}.") };
-    if let Some(known) = counted(known, "password was", "passwords were") {
-        text += &format!(" {known} already here.");
+fn summary(added: Counts, moved: usize, known: usize) -> String {
+    let mut parts = vec![];
+    if added != Counts::default() {
+        parts.push(format!("Imported {added}."));
+    } else if moved == 0 {
+        parts.push("Nothing new to import.".to_owned());
     }
-    text
+    match moved {
+        0 => {}
+        1 => parts.push("1 bookmark was moved into its folder.".to_owned()),
+        n => parts.push(format!("{} bookmarks were moved into their folders.", thousands(n))),
+    }
+    if let Some(known) = counted(known, "password was", "passwords were") {
+        parts.push(format!("{known} already here."));
+    }
+    parts.join(" ")
 }
 
 /// Seconds since 1970 from Chromium's microseconds since 1601.
@@ -168,30 +179,36 @@ fn web(url: &str) -> bool {
     url.starts_with("http") && places::worth(url)
 }
 
-/// Every address once, as everywhere here; the folders are left behind, ours have none.
-fn bookmarks(folder: &Path) -> Result<Vec<Bookmark>, Box<dyn Error>> {
+/// Where the other browser keeps bookmarks, and the folder here for each; its bar becomes ours.
+const ROOTS: [(&str, Option<&str>); 3] = [("bookmark_bar", None), ("other", Some("Other bookmarks")), ("synced", Some("Mobile bookmarks"))];
+
+/// Every address once, as everywhere here, with the names of the folders it is in.
+fn bookmarks(folder: &Path) -> Result<Vec<Foreign>, Box<dyn Error>> {
     let file = folder.join(BOOKMARKS);
     if !file.exists() {
         return Ok(vec![]);
     }
     let all: serde_json::Value = serde_json::from_slice(&std::fs::read(file)?)?;
     let mut found = vec![];
-    // Vivaldi keeps deleted ones, too.
-    for (_, root) in all["roots"].as_object().into_iter().flatten().filter(|(name, _)| *name != "trash") {
-        collect(root, &mut found);
+    for (root, name) in ROOTS {
+        let path: Vec<String> = name.into_iter().map(str::to_owned).collect();
+        collect(&all["roots"][root], &path, &mut found);
     }
     let mut seen = HashSet::new();
-    found.retain(|b| seen.insert(b.url.clone()));
+    found.retain(|(_, b)| seen.insert(b.url.clone()));
     Ok(found)
 }
 
-fn collect(node: &serde_json::Value, found: &mut Vec<Bookmark>) {
-    if let Some(url) = node["url"].as_str().filter(|url| node["type"] == "url" && web(url)) {
-        let added = node["date_added"].as_str().and_then(|t| t.parse().ok()).map_or(0, seconds);
-        found.push(Bookmark { url: url.to_owned(), title: node["name"].as_str().unwrap_or_default().to_owned(), added });
-    }
-    for child in node["children"].as_array().into_iter().flatten() {
-        collect(child, found);
+/// What is in a folder; `path`: its name and those of the folders it is in.
+fn collect(folder: &serde_json::Value, path: &[String], found: &mut Vec<Foreign>) {
+    for node in folder["children"].as_array().into_iter().flatten() {
+        let name = node["name"].as_str().unwrap_or_default();
+        if let Some(url) = node["url"].as_str().filter(|url| node["type"] == "url" && web(url)) {
+            let added = node["date_added"].as_str().and_then(|t| t.parse().ok()).map_or(0, seconds);
+            found.push((path.to_vec(), Bookmark::new(url.to_owned(), name.to_owned(), added)));
+        }
+        let name = if name.is_empty() { "Folder" } else { name };
+        collect(node, &[path, &[name.to_owned()]].concat(), found);
     }
 }
 
@@ -620,8 +637,9 @@ mod tests {
         } });
         std::fs::write(folder.0.join(BOOKMARKS), all.to_string()).unwrap();
         let found = bookmarks(&folder.0).unwrap();
-        assert_eq!(found.iter().map(|b| b.url.as_str()).collect::<Vec<_>>(), ["https://a.com/", "https://b.org/", "http://c.net/"]);
-        assert_eq!((found[0].title.as_str(), found[0].added), ("A page", 1_767_225_600));
+        let found_in: Vec<_> = found.iter().map(|(path, b)| (path.join("/"), b.url.as_str())).collect();
+        assert_eq!(found_in, [(String::new(), "https://a.com/"), ("Inner".into(), "https://b.org/"), ("Other bookmarks".into(), "http://c.net/")]);
+        assert_eq!((found[0].1.title.as_str(), found[0].1.added), ("A page", 1_767_225_600));
         std::fs::write(folder.0.join(BOOKMARKS), "{").unwrap();
         assert!(bookmarks(&folder.0).is_err());
     }
@@ -653,8 +671,31 @@ mod tests {
         db.execute_batch(&format!("UPDATE urls SET visit_count = 7, last_visit_time = {T} + 2000000 WHERE id = 1; INSERT INTO visits VALUES (3, 1, {T} + 1000000), (4, 1, {T} + 2000000);")).unwrap();
         assert_eq!(import(&mut here)["history"][0], page("https://a.com/", "Ours", 10, seconds(T) + 2));
 
-        let bookmark = || vec![Bookmark { url: "https://a.com/".into(), title: String::new(), added: 1 }];
-        assert_eq!((here.add_bookmarks(bookmark()), here.add_bookmarks(bookmark())), (1, 0));
+    }
+
+    #[test]
+    fn bookmarks_get_their_folders() {
+        use places::{BAR, Item};
+        fn shown(p: &places::Places, folder: u64) -> String {
+            let one = |i: &Item| match i {
+                Item::Page(b) => b.url.clone(),
+                Item::Folder(f) => format!("{}({})", f.name, shown(p, f.id)),
+            };
+            p.items(folder).iter().map(one).collect::<Vec<_>>().join(" ")
+        }
+        let theirs = || ["News a", "News b", " c", "Work/Deep d", "News e"].map(|l| l.split_once(' ').unwrap()).map(|(path, url)| (path.split('/').filter(|n| !n.is_empty()).map(str::to_owned).collect(), Bookmark::new(url.into(), String::new(), 1))).to_vec();
+        let mut new = places::Places::default();
+        assert_eq!(new.add_bookmarks(theirs()), (5, 0));
+        assert_eq!(shown(&new, BAR), "News(a b e) c Work(Deep(d))");
+        assert_eq!(new.add_bookmarks(theirs()), (0, 0));
+        // Imported once before there were folders; b is in a folder of the user's own, f only here.
+        let mut here = places::Places::default();
+        here.add_bookmarks(["a", "b", "c", "d", "f"].map(|url| (vec![], Bookmark::new(url.into(), String::new(), 1))).to_vec());
+        let mine = here.add_folder("Mine", BAR);
+        here.put(&places::Which::Page("b".into()), mine, 0);
+        assert_eq!(here.add_bookmarks(theirs()), (1, 2));
+        assert_eq!(shown(&here, BAR), "News(a e) c Work(Deep(d)) f Mine(b)");
+        assert_eq!(here.add_bookmarks(theirs()), (0, 0));
     }
 
     /// What the other browser has written only to its log (-wal) so far counts, and its files stay as they are.
@@ -699,8 +740,9 @@ mod tests {
     #[test]
     fn says_what_came() {
         let counts = Counts { bookmarks: 12, pages: 13_668, passwords: 1 };
-        assert_eq!(summary(counts, 3), "Imported 12 bookmarks, 13,668 pages of history, 1 password. 3 passwords were already here.");
-        assert_eq!(summary(Counts { pages: 1, ..Counts::default() }, 0), "Imported 1 page of history.");
-        assert_eq!(summary(Counts::default(), 1), "Nothing new to import. 1 password was already here.");
+        assert_eq!(summary(counts, 0, 3), "Imported 12 bookmarks, 13,668 pages of history, 1 password. 3 passwords were already here.");
+        assert_eq!(summary(Counts { pages: 1, ..Counts::default() }, 1, 0), "Imported 1 page of history. 1 bookmark was moved into its folder.");
+        assert_eq!(summary(Counts::default(), 0, 1), "Nothing new to import. 1 password was already here.");
+        assert_eq!(summary(Counts::default(), 3, 0), "3 bookmarks were moved into their folders.");
     }
 }

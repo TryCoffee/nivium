@@ -1,4 +1,4 @@
-//! Everything on screen. One window: tab strip (also the title bar), toolbar, page.
+//! Everything on screen. Each window: tab strip (also the title bar), toolbar, page.
 
 use crate::content::{Hole, Page as PageProgram};
 use crate::downloads::State;
@@ -7,7 +7,7 @@ use crate::icons::Icon;
 use crate::settings::{self, Drm, SearchEngine, StartPicture, ThemeChoice};
 use crate::style::Look;
 use crate::{ImportState, LoginMenu, Offer, SaveLogin, TabAction, TabMenu, passwords, places};
-use crate::{ADDRESS, Browser, Category, DIALOG, FIND, Message, NEW_TAB_SEARCH, Page, PageDialog, PageMenu, Popup, SETTINGS, SettingChange, Tab, address, blocker, certificate, clock, lists, motion, scene};
+use crate::{ADDRESS, Browser, Shared, Category, DIALOG, FIND, Message, NEW_TAB_SEARCH, Page, PageDialog, PageMenu, Popup, SETTINGS, SettingChange, Tab, address, blocker, certificate, clock, lists, motion, scene};
 use iced::widget::{
     button, center, checkbox, column, container, hover, image, mouse_area, opaque, pick_list, popover, row, rule, scrollable, shader, space,
     stack, svg, text, text_input, transition,
@@ -26,23 +26,23 @@ const TAB_WIDTH: f32 = 220.0;
 const MIN_TAB_WIDTH: f32 = 64.0;
 
 impl Browser {
-    pub fn view(&self) -> Element<'_, Message> {
-        let look = self.look();
+    pub fn view<'a>(&'a self, app: &'a Shared) -> Element<'a, Message> {
+        let look = app.look();
         // True glass: the page floats inside the frame.
-        let inset = if look.glass && !self.fullscreen { Padding { top: 2.0, right: 8.0, bottom: 8.0, left: if self.settings.side_tabs { 2.0 } else { 8.0 } } } else { Padding::ZERO };
-        let page = container(self.page(look)).width(Fill).height(Fill).padding(inset).style(look.page());
+        let inset = if look.glass && !self.fullscreen { Padding { top: 2.0, right: 8.0, bottom: 8.0, left: if app.settings.side_tabs { 2.0 } else { 8.0 } } } else { Padding::ZERO };
+        let page = container(self.page(app, look)).width(Fill).height(Fill).padding(inset).style(look.page());
         let body: Element<'_, Message> = if self.fullscreen {
             page.boxed()
-        } else if self.settings.side_tabs {
-            let top = container(column![self.toolbar(look), self.progress(look)]).style(look.chrome());
-            if self.settings.side_slim {
+        } else if app.settings.side_tabs {
+            let top = container(column![self.toolbar(app, look), self.bookmarks_bar(app, look), self.progress(look)]).style(look.chrome());
+            if app.settings.side_slim {
                 let resting = space().width(settings::NARROW + EDGE).height(Fill);
-                column![top, stack![row![resting, page], self.slim_tabs(look)]].boxed()
+                column![top, stack![row![resting, page], self.slim_tabs(app, look)]].boxed()
             } else {
-                column![top, row![self.side_tabs(look, self.settings.side_width, 1.0), page]].boxed()
+                column![top, row![self.side_tabs(app, look, app.settings.side_width, 1.0), page]].boxed()
             }
         } else {
-            let chrome = container(column![self.tab_strip(look), self.toolbar(look), self.progress(look)]).style(look.chrome());
+            let chrome = container(column![self.tab_strip(app, look), self.toolbar(app, look), self.bookmarks_bar(app, look), self.progress(look)]).style(look.chrome());
             column![chrome, page].boxed()
         };
         let body = container(body).width(Fill).height(Fill).style(look.frame()).boxed();
@@ -50,14 +50,11 @@ impl Browser {
             Some(menu) => stack![body, self.tab_menu(look, menu)].boxed(),
             None => body,
         };
-        if self.maximized || self.fullscreen {
-            body
-        } else {
-            stack![body, resize_edges()].boxed()
-        }
+        let body = if self.maximized || self.fullscreen { body } else { stack![body, resize_edges()].boxed() };
+        container(body).id(self.root.clone()).boxed()
     }
 
-    fn tab_strip(&self, look: Look) -> Element<'_, Message> {
+    fn tab_strip<'a>(&'a self, app: &'a Shared, look: Look) -> Element<'a, Message> {
         // Tabs share the strip, minus room for the new-tab button, the window buttons and a
         // place to grab the window.
         let room = (self.size.width - 8.0 - 36.0 - 3.0 * 42.0 - 80.0).max(MIN_TAB_WIDTH);
@@ -74,7 +71,7 @@ impl Browser {
             .on_double_click(Message::ToggleMaximize);
         container(row![tabs, grip, self.window_controls(look)].spacing(4).align_y(Alignment::Center))
             .padding(Padding { top: 6.0, right: 6.0, bottom: 0.0, left: 8.0 })
-            .height(if self.settings.compact { 36 } else { 42 })
+            .height(if app.settings.compact { 36 } else { 42 })
             .boxed()
     }
 
@@ -82,7 +79,7 @@ impl Browser {
         row![
             window_button(look, Icon::Minimize, Message::Minimize, false),
             window_button(look, if self.maximized { Icon::Restore } else { Icon::Maximize }, Message::ToggleMaximize, false),
-            window_button(look, Icon::Close, Message::Quit, true),
+            window_button(look, Icon::Close, Message::CloseWindow, true),
         ]
         .spacing(2)
         .boxed()
@@ -97,6 +94,8 @@ impl Browser {
         let list = column![
             item("Reload", TabAction::Reload),
             item("Duplicate", TabAction::Duplicate),
+            // Never a window's last tab.
+            (self.tabs.len() > 1).then(|| item("Move to new window", TabAction::NewWindow)),
             item(if tab.pinned { "Unpin" } else { "Pin" }, TabAction::Pin),
             item(if tab.muted { "Unmute site" } else { "Mute site" }, TabAction::Mute),
             rule::horizontal(1),
@@ -113,12 +112,12 @@ impl Browser {
 
     /// The tabs in a column on the left, with an edge that changes its width.
     /// `open`: how far slim ones have opened (0 to 1).
-    fn side_tabs(&self, look: Look, width: f32, open: f32) -> Element<'_, Message> {
-        let slim = self.settings.side_slim;
+    fn side_tabs<'a>(&'a self, app: &'a Shared, look: Look, width: f32, open: f32) -> Element<'a, Message> {
+        let slim = app.settings.side_slim;
         let narrow = !slim && width <= settings::NARROW;
         let mut list = motion::Strip::down(2.0);
         for (i, tab) in self.tabs.iter().enumerate() {
-            list = list.push(tab.key(), self.side_tab(look, tab, i == self.active, narrow, open));
+            list = list.push(tab.key(), self.side_tab(app, look, tab, i == self.active, narrow, open));
         }
         let new_tab = button(row![icon(Icon::Plus, look.muted, 14.0), if narrow { space().boxed() } else { container(text("New tab").size(13).color(look.muted.scale_alpha(open)).wrapping(text::Wrapping::None)).width(Fill).clip(true).boxed() }].spacing(10).align_y(Alignment::Center))
             .padding(Padding { top: 7.0, right: if slim { 0.0 } else { 8.0 }, bottom: 7.0, left: if slim { 14.0 } else if narrow { 12.0 } else { 10.0 } })
@@ -133,10 +132,10 @@ impl Browser {
     }
 
     /// The side tabs where they rest as a strip of marks: they open over the page, which stays as it is.
-    fn slim_tabs(&self, look: Look) -> Element<'_, Message> {
+    fn slim_tabs<'a>(&'a self, app: &'a Shared, look: Look) -> Element<'a, Message> {
         let bar = move |open: f32| {
-            let width = settings::NARROW + (settings::open_width(self.settings.side_width) - settings::NARROW) * open;
-            container(self.side_tabs(look, width.round(), open)).height(Fill).style(look.over_page(open)).boxed()
+            let width = settings::NARROW + (settings::open_width(app.settings.side_width) - settings::NARROW) * open;
+            container(self.side_tabs(app, look, width.round(), open)).height(Fill).style(look.over_page(open)).boxed()
         };
         let bar: Element<'_, Message> = if motion::on() {
             let start = move || Animation::new(self.side_open).duration(Duration::from_millis(150)).easing(Easing::EaseOutCubic);
@@ -147,8 +146,8 @@ impl Browser {
         mouse_area(opaque(bar)).on_enter(Message::SideHover(true)).on_exit(Message::SideHover(false)).boxed()
     }
 
-    fn side_tab<'a>(&'a self, look: Look, tab: &'a Tab, active: bool, narrow: bool, open: f32) -> Element<'a, Message> {
-        let slim = self.settings.side_slim;
+    fn side_tab<'a>(&'a self, app: &'a Shared, look: Look, tab: &'a Tab, active: bool, narrow: bool, open: f32) -> Element<'a, Message> {
+        let slim = app.settings.side_slim;
         let marker = self.tab_marker(look, tab);
         let content: Element<'a, Message> = if narrow {
             container(marker).center_x(Fill).boxed()
@@ -212,7 +211,7 @@ impl Browser {
         }
     }
 
-    fn toolbar(&self, look: Look) -> Element<'_, Message> {
+    fn toolbar<'a>(&'a self, app: &'a Shared, look: Look) -> Element<'a, Message> {
         let tab = self.tab();
         let web = tab.page == Page::Web;
         let reload = if tab.progress.is_some() {
@@ -233,11 +232,11 @@ impl Browser {
         .position(popover::Position::Bottom)
         .gap(6)
         .on_close(Message::ClosePopup);
-        let running: Vec<_> = self.downloads.iter().filter(|d| d.state == State::Running).collect();
-        let downloads: Element<'_, Message> = if self.downloads.is_empty() && self.popup != Some(Popup::Downloads) {
+        let running: Vec<_> = app.downloads.iter().filter(|d| d.state == State::Running).collect();
+        let downloads: Element<'_, Message> = if app.downloads.is_empty() && self.popup != Some(Popup::Downloads) {
             space().boxed()
         } else {
-            let color = if running.is_empty() && !self.downloads_news { look.text } else { look.accent };
+            let color = if running.is_empty() && !app.downloads_news { look.text } else { look.accent };
             let total: Option<u64> = running.iter().map(|d| d.total).sum();
             let done: Element<'_, Message> = match total.filter(|t| *t > 0) {
                 Some(total) => {
@@ -246,18 +245,18 @@ impl Browser {
                 }
                 None => space().boxed(),
             };
-            let button = button(row![motion::pulse(icon(Icon::Download, color, 18.0), self.downloads.len() as u64), done].spacing(4).align_y(Alignment::Center))
+            let button = button(row![motion::pulse(icon(Icon::Download, color, 18.0), app.downloads.len() as u64), done].spacing(4).align_y(Alignment::Center))
                 .padding(6)
                 .style(look.plain())
                 .on_press(Message::Toggle(Popup::Downloads));
-            popover(button, (self.popup == Some(Popup::Downloads)).then(|| self.downloads_popup(look)))
+            popover(button, (self.popup == Some(Popup::Downloads)).then(|| self.downloads_popup(app, look)))
                 .position(popover::Position::Bottom)
                 .gap(6)
                 .on_close(Message::ClosePopup)
                 .boxed()
         };
-        let mut bar = row![nav, self.address_field(look), self.extension_buttons(look), downloads, menu].spacing(8).align_y(Alignment::Center);
-        if self.settings.side_tabs {
+        let mut bar = row![nav, self.address_field(app, look), self.extension_buttons(app, look), downloads, menu].spacing(8).align_y(Alignment::Center);
+        if app.settings.side_tabs {
             // No tab strip: the toolbar is the title bar.
             let grip = mouse_area(space().width(24).height(30)).on_press(Message::Drag).on_double_click(Message::ToggleMaximize);
             bar = bar.push(grip.boxed()).push(self.window_controls(look));
@@ -268,13 +267,13 @@ impl Browser {
             .boxed()
     }
 
-    fn extension_buttons(&self, look: Look) -> Element<'_, Message> {
+    fn extension_buttons<'a>(&'a self, app: &'a Shared, look: Look) -> Element<'a, Message> {
         let here = self.tab().page == Page::Web && self.tab().engine == EngineKind::Chromium;
-        if self.extensions.is_empty() {
+        if app.extensions.is_empty() {
             return space().boxed();
         }
         let mut buttons = row![].spacing(2).align_y(Alignment::Center);
-        for e in self.extensions.iter().filter(|e| e.on && e.button && !self.settings.unpinned.contains(&e.id)) {
+        for e in app.extensions.iter().filter(|e| e.on && e.button && !app.settings.unpinned.contains(&e.id)) {
             buttons = buttons.push(
                 button(container(extension_icon(look, e, 18.0, here)).center(30.0))
                     .padding(0)
@@ -285,7 +284,7 @@ impl Browser {
         }
         let all = popover(
             icon_button(look, Icon::Puzzle, 18.0).on_press(Message::Toggle(Popup::Extensions)),
-            (self.popup == Some(Popup::Extensions)).then(|| self.extensions_popup(look)),
+            (self.popup == Some(Popup::Extensions)).then(|| self.extensions_popup(app, look)),
         )
         .position(popover::Position::Bottom)
         .gap(6)
@@ -293,11 +292,11 @@ impl Browser {
         buttons.push(all.boxed()).boxed()
     }
 
-    fn extensions_popup(&self, look: Look) -> Element<'_, Message> {
+    fn extensions_popup<'a>(&'a self, app: &'a Shared, look: Look) -> Element<'a, Message> {
         let here = self.tab().page == Page::Web && self.tab().engine == EngineKind::Chromium;
         let mut list = column![].spacing(2);
-        for e in self.extensions.iter().filter(|e| e.on) {
-            let pinned = !self.settings.unpinned.contains(&e.id);
+        for e in app.extensions.iter().filter(|e| e.on) {
+            let pinned = !app.settings.unpinned.contains(&e.id);
             let name = text(&e.name).size(13).wrapping(text::Wrapping::None).ellipsis(text::Ellipsis::End);
             let press = button(row![extension_icon(look, e, 16.0, here), container(name).width(Fill)].spacing(10).align_y(Alignment::Center))
                 .padding(Padding { top: 7.0, right: 8.0, bottom: 7.0, left: 8.0 })
@@ -327,7 +326,7 @@ impl Browser {
         popup_box(look, column![list, note, rule::horizontal(1), link("Manage extensions", EXTENSIONS), link("Get more from the Chrome Web Store", STORE)].spacing(6), 300.0)
     }
 
-    fn address_field(&self, look: Look) -> Element<'_, Message> {
+    fn address_field<'a>(&'a self, app: &'a Shared, look: Look) -> Element<'a, Message> {
         let tab = self.tab();
         let web = tab.page == Page::Web;
         let editing = self.editing.is_some();
@@ -337,7 +336,7 @@ impl Browser {
             (None, Page::Settings(category)) => category.address(),
             (None, Page::NewTab) => "",
         };
-        let input = text_input(self.settings.search.placeholder(), value)
+        let input = text_input(app.settings.search.placeholder(), value)
             .id(ADDRESS)
             .on_input(Message::AddressEdited)
             .on_submit(Message::AddressSubmitted)
@@ -350,7 +349,7 @@ impl Browser {
                 .padding(Padding { top: 3.0, right: 6.0, bottom: 3.0, left: 8.0 })
                 .style(look.pill(tab.engine))
                 .on_press(Message::Toggle(Popup::Engine));
-            let pill = popover(pill, (self.popup == Some(Popup::Engine)).then(|| self.engine_popup(look)))
+            let pill = popover(pill, (self.popup == Some(Popup::Engine)).then(|| self.engine_popup(app, look)))
                 .position(popover::Position::Bottom)
                 .gap(8)
                 .on_close(Message::ClosePopup);
@@ -370,8 +369,8 @@ impl Browser {
         };
 
         let shield: Element<'_, Message> = if web {
-            let allowed = tab.site().is_some_and(|s| self.settings.trackers_allowed.contains(&s));
-            let on = self.settings.block_trackers && !allowed && tab.engine.blocks_trackers() && blocker::ready();
+            let allowed = tab.site().is_some_and(|s| app.settings.trackers_allowed.contains(&s));
+            let on = app.settings.block_trackers && !allowed && tab.engine.blocks_trackers() && blocker::ready();
             let badge: Element<'_, Message> = if on && tab.blocked > 0 {
                 text(tab.blocked.to_string()).size(11).color(look.muted).boxed()
             } else {
@@ -381,7 +380,7 @@ impl Browser {
                 .padding(4)
                 .style(look.plain())
                 .on_press(Message::Toggle(Popup::Shield));
-            popover(button, (self.popup == Some(Popup::Shield)).then(|| self.shield_popup(look)))
+            popover(button, (self.popup == Some(Popup::Shield)).then(|| self.shield_popup(app, look)))
                 .position(popover::Position::Bottom)
                 .gap(8)
                 .on_close(Message::ClosePopup)
@@ -392,7 +391,8 @@ impl Browser {
 
         let star: Element<'_, Message> = if web && !editing {
             let on = places::is_bookmarked(&tab.url);
-            button(motion::pulse(icon(Icon::Star, if on { look.accent } else { look.muted }, 15.0), on as u64)).padding(4).style(look.plain()).on_press(Message::ToggleBookmark).boxed()
+            let star = button(motion::pulse(icon(Icon::Star, if on { look.accent } else { look.muted }, 15.0), on as u64)).padding(4).style(look.plain()).on_press(Message::Bookmarks(crate::bookmarks::Act::Star));
+            popover(star, (self.popup == Some(Popup::Bookmark)).then(|| self.in_reach(self.edit_box(look)))).position(popover::Position::Bottom).gap(8).on_close(Message::ClosePopup).boxed()
         } else {
             space().boxed()
         };
@@ -401,18 +401,18 @@ impl Browser {
             .padding(Padding { top: 2.0, right: 6.0, bottom: 2.0, left: 8.0 })
             .width(Fill)
             .style(look.field(focused));
-        let offers = (editing && !self.offers.is_empty() && tab.page != Page::NewTab).then(|| self.offers_list(look, (self.size.width - 360.0).clamp(420.0, 960.0)));
+        let offers = (editing && !self.offers.is_empty() && tab.page != Page::NewTab).then(|| self.offers_list(app, look, (self.size.width - 360.0).clamp(420.0, 960.0)));
         popover(field, offers).position(popover::Position::Bottom).gap(4).on_close(Message::ClosePopup).boxed()
     }
 
     /// What the address bar offers for the text being typed.
-    fn offers_list(&self, look: Look, width: f32) -> Element<'_, Message> {
+    fn offers_list<'a>(&'a self, app: &'a Shared, look: Look, width: f32) -> Element<'a, Message> {
         let mut list = column![].spacing(1);
         for (i, offer) in self.offers.iter().enumerate() {
             let (mark, title, detail) = match offer {
                 Offer::Tab(_, title, url) => (Icon::Tabs, title.clone(), format!("Switch to tab · {}", address::display(url))),
                 Offer::Place(p) => (if p.bookmark { Icon::Star } else { Icon::Clock }, if p.title.is_empty() { address::display(&p.url) } else { p.title.clone() }, address::display(&p.url)),
-                Offer::Search(q) => (Icon::Search, q.clone(), format!("Search with {}", self.settings.search)),
+                Offer::Search(q) => (Icon::Search, q.clone(), format!("Search with {}", app.settings.search)),
             };
             let line = row![
                 icon(mark, look.muted, 14.0),
@@ -426,7 +426,7 @@ impl Browser {
         motion::drop_in(look, container(list).padding(4).width(width).style(look.popup()).boxed(), look.popup_radius()).boxed()
     }
 
-    fn history_page(&self, look: Look) -> Element<'_, Message> {
+    fn history_page<'a>(&'a self, app: &'a Shared, look: Look) -> Element<'a, Message> {
         let found = places::history(&self.places_query);
         let mut list = column![].spacing(2);
         let mut day = String::new();
@@ -442,34 +442,22 @@ impl Browser {
             list = list.push(text(if self.places_query.is_empty() { "Nothing yet. Private tabs are never kept here." } else { "Nothing found." }).size(13).color(look.muted).boxed());
         }
         let clear = button(text("Clear all history").size(12)).padding(Padding::from([5, 10])).style(look.row(false)).on_press(Message::ForgetHistory);
-        let note = if self.settings.clear_on_exit { "Cleared when the browser closes (Settings)." } else { "Kept on this computer only." };
+        let note = if app.settings.clear_on_exit { "Cleared when the browser closes (Settings)." } else { "Kept on this computer only." };
         library(look, Category::History.name(), "Search history", note, &self.places_query, list, Some(clear.boxed()))
     }
 
-    fn bookmarks_page(&self, look: Look) -> Element<'_, Message> {
-        let found = places::bookmarks(&self.places_query);
+    fn filters_page<'a>(&'a self, app: &'a Shared, look: Look) -> Element<'a, Message> {
         let mut list = column![].spacing(2);
-        for b in &found {
-            list = list.push(place_line(look, &b.title, &b.url, (Message::Navigate(b.url.clone()), Message::ForgetBookmark(b.url.clone()))));
-        }
-        if found.is_empty() {
-            list = list.push(text(if self.places_query.is_empty() { "No bookmarks yet. The star in the address bar, or Ctrl+D, keeps a page here." } else { "Nothing found." }).size(13).color(look.muted).boxed());
-        }
-        library(look, Category::Bookmarks.name(), "Search bookmarks", "Kept on this computer only.", &self.places_query, list, None)
-    }
-
-    fn filters_page(&self, look: Look) -> Element<'_, Message> {
-        let mut list = column![].spacing(2);
-        for part in self.filter_parts(look, &self.places_query) {
+        for part in self.filter_parts(app, look, &self.places_query) {
             list = list.push(part.element());
         }
-        let note = if self.settings.block_trackers { "Each list makes pages a little slower to check: choose what you need. They are fetched from those who keep them, and renewed by themselves." } else { "Tracker blocking is off in Settings: no list is in use." };
+        let note = if app.settings.block_trackers { "Each list makes pages a little slower to check: choose what you need. They are fetched from those who keep them, and renewed by themselves." } else { "Tracker blocking is off in Settings: no list is in use." };
         library(look, Category::Filters.name(), "Search filter lists", note, &self.places_query, list, None)
     }
 
     /// The lists that fit the query (all for none), then the user's own.
-    fn filter_parts(&self, look: Look, query: &str) -> Vec<Part<'_>> {
-        let s = &self.settings;
+    fn filter_parts<'a>(&'a self, app: &'a Shared, look: Look, query: &str) -> Vec<Part<'a>> {
+        let s = &app.settings;
         let query = query.to_lowercase();
         let fits = |texts: [&str; 2]| query.is_empty() || texts.iter().any(|t| t.to_lowercase().contains(&query));
         // How many rules; "on their way" until the list is there.
@@ -529,11 +517,11 @@ impl Browser {
         motion::rise(look, page, self.tab().key(), self.tab().is_fresh()).boxed()
     }
 
-    fn page(&self, look: Look) -> Element<'_, Message> {
+    fn page<'a>(&'a self, app: &'a Shared, look: Look) -> Element<'a, Message> {
         let tab = self.tab();
         match tab.page {
-            Page::NewTab => self.new_tab_page(look),
-            Page::Settings(category) => self.arrives(look, self.settings_page(look, category)),
+            Page::NewTab => self.new_tab_page(app, look),
+            Page::Settings(category) => self.arrives(look, self.settings_page(app, look, category)),
             Page::Web => {
                 let Some(view) = tab.view else { return space().boxed() };
                 if let Some(why) = &tab.crashed {
@@ -763,8 +751,8 @@ impl Browser {
         center(body).style(look.page()).boxed()
     }
 
-    fn new_tab_page(&self, look: Look) -> Element<'_, Message> {
-        let s = &self.settings;
+    fn new_tab_page<'a>(&'a self, app: &'a Shared, look: Look) -> Element<'a, Message> {
+        let s = &app.settings;
         let private = self.tab().private;
         let (width, height) = (self.size.width - if s.side_tabs { if s.side_slim { settings::NARROW } else { s.side_width } } else { 0.0 }, self.size.height);
         let search = text_input(s.search.placeholder(), self.editing.as_deref().unwrap_or(""))
@@ -774,7 +762,7 @@ impl Browser {
             .size(17)
             .padding(Padding::from([16, 20]))
             .style(look.input_over());
-        let offers = (self.editing.is_some() && !self.offers.is_empty()).then(|| self.offers_list(look, 640.0));
+        let offers = (self.editing.is_some() && !self.offers.is_empty()).then(|| self.offers_list(app, look, 640.0));
 
         if private {
             let note = column![
@@ -828,7 +816,7 @@ impl Browser {
         let radius = if look.glass { 10.0 } else { 0.0 };
         let show = move |picture: &image::Allocation| image(picture.handle().clone()).width(Fill).height(Fill).content_fit(iced::ContentFit::Cover).border_radius(radius);
         let colors = move || {
-            let (number, dark) = self.mountains();
+            let (number, dark) = app.mountains();
             let [sky, middle, far, near] = scene::colors(number, dark);
             let fill = iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI)).add_stop(0.0, sky).add_stop(0.33, middle).add_stop(0.6, far).add_stop(1.0, near);
             container(space())
@@ -837,10 +825,10 @@ impl Browser {
                 .style(move |_| container::Style { background: Some(fill.into()), border: iced::Border::default().rounded(radius), ..Default::default() })
                 .boxed()
         };
-        let behind: Element<'_, Message> = match &self.scene {
+        let behind: Element<'_, Message> = match &app.scene {
             Some(ready) => {
                 // Another one melts into the one before; in a new tab it settles, from a little closer.
-                let melts = motion::on() && self.scene_since.elapsed() < Duration::from_millis(600);
+                let melts = motion::on() && app.scene_since.elapsed() < Duration::from_millis(600);
                 let whole = Duration::from_millis(if melts { 450 } else { 380 });
                 let start = move || Animation::new(!(melts || fresh)).duration(whole).easing(Easing::EaseOutCubic);
                 transition(true, start, move |a, now| {
@@ -849,7 +837,7 @@ impl Browser {
                     if !melts || t >= 1.0 {
                         return picture.boxed();
                     }
-                    let before = self.scene_before.as_ref().map_or_else(colors, |b| show(b).boxed());
+                    let before = app.scene_before.as_ref().map_or_else(colors, |b| show(b).boxed());
                     stack![before, picture].boxed()
                 })
                 .key((ready.handle().id(), self.tab().key()))
@@ -901,10 +889,10 @@ impl Browser {
         if picture { panel.style(look.over(0.55, 18.0)).boxed() } else { panel.boxed() }
     }
 
-    fn engine_popup(&self, look: Look) -> Element<'_, Message> {
+    fn engine_popup<'a>(&'a self, app: &'a Shared, look: Look) -> Element<'a, Message> {
         let tab = self.tab();
         let site = tab.site().unwrap_or_default();
-        let remembered = self.settings.site_engines.get(&site).copied();
+        let remembered = app.settings.site_engines.get(&site).copied();
         let mut list = column![text("Engine for this tab").size(12).color(look.muted)].spacing(4);
         for engine in EngineKind::ALL {
             let selected = engine == tab.engine;
@@ -931,7 +919,7 @@ impl Browser {
             );
         }
         let remember = labelled(look, remembered.is_some(), format!("Always use {} for {site}", tab.engine.name()), true, Message::RememberEngine);
-        let default = text(format!("Other sites: {} (Settings)", self.settings.default_engine.name())).size(11).color(look.muted);
+        let default = text(format!("Other sites: {} (Settings)", app.settings.default_engine.name())).size(11).color(look.muted);
         popup_box(look, column![list, rule::horizontal(1), remember, default].spacing(10), 300.0)
     }
 
@@ -1035,14 +1023,14 @@ impl Browser {
         facts.push(more.boxed()).boxed()
     }
 
-    fn shield_popup(&self, look: Look) -> Element<'_, Message> {
+    fn shield_popup<'a>(&'a self, app: &'a Shared, look: Look) -> Element<'a, Message> {
         let tab = self.tab();
         let site = tab.site().unwrap_or_default();
-        let allowed = self.settings.trackers_allowed.contains(&site);
+        let allowed = app.settings.trackers_allowed.contains(&site);
         if !tab.engine.blocks_trackers() {
             return popup_box(look, text(format!("No tracker blocking in {} yet", tab.engine.name())).size(14), 320.0);
         }
-        let header = if !self.settings.block_trackers {
+        let header = if !app.settings.block_trackers {
             text("Tracker blocking is off in Settings").size(14)
         } else if allowed {
             text(format!("Trackers allowed on {site}")).size(14)
@@ -1056,11 +1044,11 @@ impl Browser {
             })
             .size(14)
         };
-        let blocks = self.settings.block_trackers;
+        let blocks = app.settings.block_trackers;
         let trackers = labelled(look, blocks && !allowed, "Block trackers and foreign cookies on this site".into(), blocks, |on| Message::AllowTrackers(!on));
         let mut switches = column![trackers].spacing(10);
         if tab.engine.resists_fingerprinting() {
-            let s = &self.settings;
+            let s = &app.settings;
             switches = switches.push(
                 labelled(look, s.resist_fingerprinting && !s.fingerprinting_allowed.contains(&site), "Protect from fingerprinting on this site".into(), s.resist_fingerprinting, |on| Message::AllowFingerprinting(!on)),
             );
@@ -1068,9 +1056,9 @@ impl Browser {
         popup_box(look, column![header, rule::horizontal(1), switches].spacing(10), 320.0)
     }
 
-    fn downloads_popup(&self, look: Look) -> Element<'_, Message> {
-        let running = self.downloads.iter().filter(|d| d.state == State::Running).count();
-        let title = if self.quit_asked && running > 0 {
+    fn downloads_popup<'a>(&'a self, app: &'a Shared, look: Look) -> Element<'a, Message> {
+        let running = app.downloads.iter().filter(|d| d.state == State::Running).count();
+        let title = if app.quit_asked && running > 0 {
             text(match running {
                 1 => "A download is still running. Close again to stop it.".to_owned(),
                 n => format!("{n} downloads are still running. Close again to stop them."),
@@ -1078,15 +1066,15 @@ impl Browser {
             .size(14)
             .color(look.danger)
         } else {
-            text(if self.downloads.is_empty() { "No downloads yet" } else { "Downloads" }).size(14)
+            text(if app.downloads.is_empty() { "No downloads yet" } else { "Downloads" }).size(14)
         };
-        let clear: Element<'_, Message> = if self.downloads.len() > running {
+        let clear: Element<'_, Message> = if app.downloads.len() > running {
             button(text("Clear list").size(12).color(look.muted)).padding(4).style(look.plain()).on_press(Message::ClearDownloads).boxed()
         } else {
             space().boxed()
         };
         let mut list = column![].spacing(2);
-        for d in &self.downloads {
+        for d in &app.downloads {
             let name = text(d.name()).size(13).wrapping(text::Wrapping::None).ellipsis(text::Ellipsis::Middle);
             let status = text(d.status()).size(11).color(if matches!(d.state, State::Failed(_)) { look.danger } else { look.muted });
             let mut about = column![name, status].spacing(2);
@@ -1137,6 +1125,7 @@ impl Browser {
             look,
             column![
                 item("New tab", "Ctrl+T", Message::NewTab { private: false }),
+                item("New window", "Ctrl+N", Message::NewWindow),
                 item("New private tab", "Ctrl+Shift+P", Message::NewTab { private: true }),
                 item("Reopen closed tab", "Ctrl+Shift+T", Message::ReopenTab),
                 rule::horizontal(1),
@@ -1190,7 +1179,7 @@ impl Browser {
     }
 
     /// The settings: a column of categories, and the chosen one's content, or what the search found.
-    fn settings_page(&self, look: Look, category: Category) -> Element<'_, Message> {
+    fn settings_page<'a>(&'a self, app: &'a Shared, look: Look, category: Category) -> Element<'a, Message> {
         let narrow = self.size.width < NARROW_SETTINGS;
         // Narrow, there is no room for the search field.
         let query = if narrow { "" } else { self.settings_query.trim() };
@@ -1206,22 +1195,22 @@ impl Browser {
             side = side.push(button(entry).padding(Padding::from([8, 12])).width(Fill).style(look.row(chosen)).on_press(Message::OpenSettings(c)).boxed());
         }
         let side = container(side).width(if narrow { 56 } else { 220 }).padding(Padding { top: 32.0, right: 8.0, bottom: 8.0, left: 8.0 });
-        let (content, key) = if query.is_empty() { (self.category(look, category), category as u64 + 1) } else { (self.found(look, query), 0) };
+        let (content, key) = if query.is_empty() { (self.category(app, look, category), category as u64 + 1) } else { (self.found(app, look, query), 0) };
         let content = scrollable(container(content).center_x(Fill).padding(32)).id(SETTINGS).width(Fill).height(Fill).boxed();
         let fresh = self.settings_switched.is_some_and(|t| t.elapsed() < Duration::from_millis(350));
         row![side, rule::vertical(1), motion::rise(look, content, key, fresh)].boxed()
     }
 
     /// A category's content, under its name.
-    fn category(&self, look: Look, category: Category) -> Element<'_, Message> {
+    fn category<'a>(&'a self, app: &'a Shared, look: Look, category: Category) -> Element<'a, Message> {
         match category {
-            Category::Filters => self.filters_page(look),
+            Category::Filters => self.filters_page(app, look),
             Category::Passwords => self.passwords_page(look),
             Category::Bookmarks => self.bookmarks_page(look),
-            Category::History => self.history_page(look),
+            Category::History => self.history_page(app, look),
             _ => {
                 let mut content = column![text(category.name()).size(24)].spacing(24).width(Fill.max(720));
-                for (title, parts) in self.groups(look, category) {
+                for (title, parts) in self.groups(app, look, category) {
                     content = content.push(section(look, title.map(|t| text(t).size(15).boxed()), column(parts.into_iter().map(Part::element)).spacing(14), 16));
                 }
                 content.boxed()
@@ -1230,7 +1219,7 @@ impl Browser {
     }
 
     /// The lines of every category that have all the query's words, under their category's name, which opens it.
-    fn found(&self, look: Look, query: &str) -> Element<'_, Message> {
+    fn found<'a>(&'a self, app: &'a Shared, look: Look, query: &str) -> Element<'a, Message> {
         let query = query.to_lowercase();
         let has = |words: &str| {
             let words = words.to_lowercase();
@@ -1240,8 +1229,8 @@ impl Browser {
         let mut any = false;
         for c in Category::ALL {
             let (parts, padding, spacing) = match c {
-                Category::Filters => (self.filter_parts(look, ""), 8, 2),
-                _ => (self.groups(look, c).into_iter().flat_map(|(_, parts)| parts).collect(), 16, 14),
+                Category::Filters => (self.filter_parts(app, look, ""), 8, 2),
+                _ => (self.groups(app, look, c).into_iter().flat_map(|(_, parts)| parts).collect(), 16, 14),
             };
             let lines: Vec<_> = parts.into_iter().filter_map(|p| if let Part::Line(words, line) = p { has(&words).then_some(line) } else { None }).collect();
             if lines.is_empty() && !has(c.name()) {
@@ -1258,8 +1247,8 @@ impl Browser {
     }
 
     /// The settings of a category made of them, in groups (with a title or not). Others have none.
-    fn groups(&self, look: Look, category: Category) -> Vec<(Option<&'static str>, Vec<Part<'_>>)> {
-        let s = &self.settings;
+    fn groups<'a>(&'a self, app: &'a Shared, look: Look, category: Category) -> Vec<(Option<&'static str>, Vec<Part<'a>>)> {
+        let s = &app.settings;
         match category {
             Category::General => {
                 let note = self.default_note.clone().unwrap_or_else(|| "Opens web links from other programs.".into());
@@ -1269,8 +1258,8 @@ impl Browser {
                         motion::switch(look, s.restore_tabs).on_toggle(|on| Message::Set(SettingChange::RestoreTabs(on))).boxed()),
                 ];
                 let mut groups = vec![(None, start)];
-                if !self.imports.is_empty() {
-                    let lines = self.imports.iter().map(|i| {
+                if !app.imports.is_empty() {
+                    let lines = app.imports.iter().map(|i| {
                         let control = match i.state {
                             ImportState::Running => text("Importing...").size(13).color(look.muted).boxed(),
                             _ => button(text("Import").size(13)).padding(Padding::from([6, 12])).style(look.row(false)).on_press(Message::Import(i.profile.id.clone())).boxed(),
@@ -1350,6 +1339,8 @@ impl Browser {
                         motion::switch(look, s.side_slim).on_toggle(|on| Message::Set(SettingChange::SideSlim(on))).boxed()),
                     setting(look, "True glass", "The browser's frame turns to glass over your desktop, blurred where the desktop can do it.",
                         motion::switch(look, s.glass).on_toggle(|on| Message::Set(SettingChange::Glass(on))).boxed()),
+                    setting(look, "Bookmarks bar", "Under the toolbar. Ctrl+Shift+B shows or hides it.",
+                        pick_list(Some(s.bookmarks_bar), settings::BookmarksBar::ALL, settings::BookmarksBar::to_string).on_select(|b| Message::Set(SettingChange::BookmarksBar(b))).text_size(13).boxed()),
                     setting(look, "Compact", "A lower tab strip.",
                         motion::switch(look, s.compact).on_toggle(|on| Message::Set(SettingChange::Compact(on))).boxed()),
                     setting(look, "Animations", "Small movements in tabs, menus and pages. Nothing waits for them. Also off when your desktop asks for less motion.",
@@ -1408,7 +1399,7 @@ fn fade_in<'a>(tab: &Tab, after: u64, build: impl Fn(f32) -> Element<'a, Message
     transition(true, start, move |a, now| build(a.interpolate(0.0, 1.0, now))).key(tab.key()).boxed()
 }
 
-fn icon<'a>(icon: Icon, color: iced::Color, size: f32) -> Element<'a, Message> {
+pub fn icon<'a>(icon: Icon, color: iced::Color, size: f32) -> Element<'a, Message> {
     svg(icon.handle()).width(size).height(size).style(Look::icon(color)).boxed()
 }
 
@@ -1422,7 +1413,7 @@ fn extension_icon<'a>(look: Look, e: &Extension, size: f32, lit: bool) -> Elemen
 }
 
 /// A category that is a list with a search of its own.
-fn library<'a>(look: Look, title: &'static str, placeholder: &'static str, note: &'static str, query: &'a str, list: iced::widget::Column<Element<'a, Message>>, extra: Option<Element<'a, Message>>) -> Element<'a, Message> {
+pub fn library<'a>(look: Look, title: &'static str, placeholder: &'static str, note: &'static str, query: &'a str, list: iced::widget::Column<Element<'a, Message>>, extra: Option<Element<'a, Message>>) -> Element<'a, Message> {
     let search = text_input(placeholder, query).on_input(Message::PlacesQuery).size(14).padding(10).style(look.input());
     let head = row![column![text(title).size(24), text(note).size(12).color(look.muted)].spacing(4).width(Fill)].push(extra.unwrap_or_else(|| space().boxed())).align_y(Alignment::Center);
     column![head, search, container(list).padding(8).width(Fill).style(look.card())].spacing(16).width(Fill.max(820)).boxed()

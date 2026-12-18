@@ -1,6 +1,6 @@
 //! The way out: Chromium's finished buffers, handed to the desktop's own compositor as they are.
 //!
-//! The page is a subsurface on top of the UI's window surface. While the UI shows something of its
+//! The page is a subsurface on top of the UI's window surface, in each of its windows. While the UI shows something of its
 //! own over the page (a menu, the find bar) the page goes beneath the window instead, under a
 //! transparent hole the UI leaves; on top is cheaper, as the desktop need not blend the window over
 //! every page frame. Page popups (dropdowns, menus) are subsurfaces of the page. A new page frame
@@ -10,6 +10,7 @@
 //! get subsurfaces from the connection that made it), with an event queue of its own.
 
 use super::compositor::{FrameId, State};
+use iced::window::Id as WindowId;
 use smithay::backend::allocator::{Buffer, dmabuf::Dmabuf};
 use smithay::backend::drm::DrmDeviceFd;
 use smithay::reexports::calloop::{Interest, LoopHandle, Mode, PostAction, RegistrationToken, generic::Generic};
@@ -19,7 +20,7 @@ use std::collections::HashMap;
 use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 use std::time::Duration;
 use wayland_client::backend::{Backend, ObjectId};
-use wayland_client::globals::{GlobalListContents, registry_queue_init};
+use wayland_client::globals::{GlobalList, GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{
     wl_buffer, wl_callback, wl_compositor, wl_output, wl_region, wl_registry, wl_shm, wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface,
 };
@@ -182,18 +183,38 @@ pub struct Desktop {
     viewporter: Option<wp_viewporter::WpViewporter>,
     presentation: Option<wp_presentation::WpPresentation>,
     sync: Option<(sync_manager::WpLinuxDrmSyncobjManagerV1, DrmDeviceFd)>,
+    shm: Option<wl_shm::WlShm>,
+    blur: Option<blur_manager::ExtBackgroundEffectManagerV1>,
+    exporter: Option<exporter::ZxdgExporterV2>,
+    windows: HashMap<WindowId, UiWindow>,
+    known: HashMap<(u64, u64), Known>,
+    /// For what is bound later: the clipboard and dragging (`compositor/transfer.rs`).
+    globals: GlobalList,
+}
+
+/// One of the UI's windows, and the page on it.
+struct UiWindow {
+    surface: wl_surface::WlSurface,
     /// Dropped before `page`: they are its children.
     popups: HashMap<u64, Layer>,
-    shm: Option<wl_shm::WlShm>,
     /// Where the link under the pointer leads (`label.rs`).
     label: Option<Layer>,
     page: Layer,
-    window: wl_surface::WlSurface,
-    known: HashMap<(u64, u64), Known>,
-    /// Makes our window known to other programs, for dialogs that belong to it.
+    /// Makes the window known to other programs, for dialogs that belong to it.
     exported: Option<exported::ZxdgExportedV2>,
-    /// The desktop blurs what lies behind our window, where asked ("True glass").
+    /// The desktop blurs what lies behind the window, where asked ("True glass").
     blur: Option<blur_surface::ExtBackgroundEffectSurfaceV1>,
+}
+
+impl Drop for UiWindow {
+    fn drop(&mut self) {
+        if let Some(b) = self.blur.take() {
+            b.destroy();
+        }
+        if let Some(e) = self.exported.take() {
+            e.destroy();
+        }
+    }
 }
 
 /// A frame on its way to the desktop.
@@ -210,24 +231,15 @@ pub struct Showing<'a> {
 }
 
 impl Desktop {
-    /// Puts the page below the UI's window.
+    /// Talks to the desktop over the UI's own connection.
     ///
     /// # Safety
-    /// `display` and `window` must be the UI's live `wl_display` and `wl_surface`, and stay so
-    /// until this is dropped.
-    pub unsafe fn new(
-        display: *mut std::ffi::c_void,
-        window: *mut std::ffi::c_void,
-        device: Option<DrmDeviceFd>,
-        handle: LoopHandle<'static, State>,
-    ) -> Result<Self, String> {
+    /// `display` must be the UI's live `wl_display`, and stay so until this is closed.
+    pub unsafe fn new(display: *mut std::ffi::c_void, device: Option<DrmDeviceFd>, handle: LoopHandle<'static, State>) -> Result<Self, String> {
         // SAFETY: the caller's promise; a foreign display is never closed by us.
         let conn = Connection::from_backend(unsafe { Backend::from_foreign_display(display.cast()) });
         let (globals, queue) = registry_queue_init::<State>(&conn).map_err(|e| e.to_string())?;
         let qh = queue.handle();
-        // SAFETY: the caller's promise.
-        let window = unsafe { ObjectId::from_ptr(wl_surface::WlSurface::interface(), window.cast()) }.map_err(|e| e.to_string())?;
-        let window = wl_surface::WlSurface::from_id(&conn, window).map_err(|e| e.to_string())?;
         let need = |what: &str| format!("the desktop lacks {what}");
         let compositor: wl_compositor::WlCompositor = globals.bind(&qh, 4..=6, ()).map_err(|_| need("wl_compositor 4"))?;
         let subcompositor: wl_subcompositor::WlSubcompositor =
@@ -239,47 +251,110 @@ impl Desktop {
         let source = calloop_wayland_source::WaylandSource::new(conn.clone(), queue)
             .insert(handle.clone())
             .map_err(|e| e.to_string())?;
-
-        let page = layer(&qh, &compositor, &subcompositor, viewporter.as_ref(), sync.as_ref(), &window);
-        // Pages are opaque: the desktop can skip what lies beneath.
-        let all = compositor.create_region(&qh, ());
-        all.add(0, 0, i32::MAX, i32::MAX);
-        page.surface.set_opaque_region(Some(&all));
-        all.destroy();
-        let blur = globals.bind::<blur_manager::ExtBackgroundEffectManagerV1, _, _>(&qh, 1..=1, ()).ok().map(|m| {
-            let blur = m.get_background_effect(&window, &qh, ());
-            m.destroy();
-            blur
-        });
-        let exported = globals.bind::<exporter::ZxdgExporterV2, _, _>(&qh, 1..=1, ()).ok().map(|e| {
-            let exported = e.export_toplevel(&window, &qh, ());
-            e.destroy();
-            exported
-        });
-        let _ = conn.flush();
-        let qh_shm = qh.clone();
         Ok(Self {
-            exported,
-            blur,
+            shm: globals.bind(&qh, 1..=1, ()).ok(),
+            blur: globals.bind(&qh, 1..=1, ()).ok(),
+            exporter: globals.bind(&qh, 1..=1, ()).ok(),
             conn, qh, source, handle, compositor, subcompositor, dmabuf, viewporter, presentation, sync,
-            popups: HashMap::new(),
-            shm: globals.bind(&qh_shm, 1..=1, ()).ok(),
-            label: None,
-            page,
-            window,
+            windows: HashMap::new(),
             known: HashMap::new(),
+            globals,
         })
     }
 
-    /// Where the page area begins in the window. Takes effect with the UI's next frame.
-    pub fn place(&self, x: i32, y: i32) {
-        self.page.subsurface.set_position(x, y);
+    pub fn globals(&self) -> &GlobalList {
+        &self.globals
     }
 
-    /// Where the desktop blurs what is behind our window (logical pixels; none: nowhere). Takes effect
+    pub fn queue(&self) -> &QueueHandle<State> {
+        &self.qh
+    }
+
+    pub fn connection(&self) -> &Connection {
+        &self.conn
+    }
+
+    /// Which window of the UI's this surface is.
+    pub fn window_at(&self, surface: &wl_surface::WlSurface) -> Option<WindowId> {
+        self.windows.iter().find(|(_, w)| w.surface == *surface).map(|(id, _)| *id)
+    }
+
+    pub fn surface(&self, id: WindowId) -> Option<&wl_surface::WlSurface> {
+        self.windows.get(&id).map(|w| &w.surface)
+    }
+
+    /// A surface with no role yet: the picture that follows a drag.
+    pub fn new_surface(&self) -> wl_surface::WlSurface {
+        self.compositor.create_surface(&self.qh, ())
+    }
+
+    /// Shows a picture on a surface of its own, `moved` from where it was before (4 bytes a pixel).
+    pub fn picture(&self, surface: &wl_surface::WlSurface, size: (i32, i32), stride: i32, format: wl_shm::Format, pixels: &[u8], moved: (i32, i32)) {
+        let (Some(shm), Ok(file)) = (&self.shm, memory(pixels)) else { return };
+        let pool = shm.create_pool(file.as_fd(), pixels.len() as i32, &self.qh, ());
+        let buffer = pool.create_buffer(0, size.0, size.1, stride, format, &self.qh, ());
+        pool.destroy();
+        // Since version 5 a move is said on its own.
+        if surface.version() >= 5 {
+            surface.attach(Some(&buffer), 0, 0);
+            surface.offset(moved.0, moved.1);
+        } else {
+            surface.attach(Some(&buffer), moved.0, moved.1);
+        }
+        surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+        surface.commit();
+        let _ = self.conn.flush();
+    }
+
+    /// Puts pages below one of the UI's windows.
+    ///
+    /// # Safety
+    /// `window` must be that window's live `wl_surface`, on the display this was made with, and stay so
+    /// until it is detached.
+    pub unsafe fn attach(&mut self, id: WindowId, window: *mut std::ffi::c_void) -> Result<(), String> {
+        let qh = &self.qh;
+        // SAFETY: the caller's promise.
+        let surface = unsafe { ObjectId::from_ptr(wl_surface::WlSurface::interface(), window.cast()) }.map_err(|e| e.to_string())?;
+        let surface = wl_surface::WlSurface::from_id(&self.conn, surface).map_err(|e| e.to_string())?;
+        let page = layer(qh, &self.compositor, &self.subcompositor, self.viewporter.as_ref(), self.sync.as_ref(), &surface);
+        // Pages are opaque: the desktop can skip what lies beneath.
+        let all = self.compositor.create_region(qh, ());
+        all.add(0, 0, i32::MAX, i32::MAX);
+        page.surface.set_opaque_region(Some(&all));
+        all.destroy();
+        let blur = self.blur.as_ref().map(|m| m.get_background_effect(&surface, qh, ()));
+        let exported = self.exporter.as_ref().map(|e| e.export_toplevel(&surface, qh, id));
+        self.windows.insert(id, UiWindow { surface, popups: HashMap::new(), label: None, page, exported, blur });
+        let _ = self.conn.flush();
+        Ok(())
+    }
+
+    /// Takes everything off one window, which may close after this.
+    pub fn detach(&mut self, id: WindowId) {
+        self.windows.remove(&id);
+        let _ = self.conn.flush();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.windows.is_empty()
+    }
+
+    /// Whether this window of the UI's is attached: frames can be shown in it.
+    pub fn has(&self, id: WindowId) -> bool {
+        self.windows.contains_key(&id)
+    }
+
+    /// Where the page area begins in the window. Takes effect with the UI's next frame.
+    pub fn place(&self, id: WindowId, x: i32, y: i32) {
+        if let Some(w) = self.windows.get(&id) {
+            w.page.subsurface.set_position(x, y);
+        }
+    }
+
+    /// Where the desktop blurs what is behind the window (logical pixels; none: nowhere). Takes effect
     /// with the UI's next frame.
-    pub fn blur(&self, rects: &[[i32; 4]]) {
-        let Some(blur) = &self.blur else { return };
+    pub fn blur(&self, id: WindowId, rects: &[[i32; 4]]) {
+        let Some(blur) = self.windows.get(&id).and_then(|w| w.blur.as_ref()) else { return };
         if rects.is_empty() {
             blur.set_blur_region(None);
         } else {
@@ -294,11 +369,12 @@ impl Desktop {
     }
 
     /// Puts the page beneath the window, or back on top. Takes effect with the UI's next frame.
-    pub fn beneath(&self, beneath: bool) {
+    pub fn beneath(&self, id: WindowId, beneath: bool) {
+        let Some(w) = self.windows.get(&id) else { return };
         if beneath {
-            self.page.subsurface.place_below(&self.window);
+            w.page.subsurface.place_below(&w.surface);
         } else {
-            self.page.subsurface.place_above(&self.window);
+            w.page.subsurface.place_above(&w.surface);
         }
         let _ = self.conn.flush();
     }
@@ -308,8 +384,9 @@ impl Desktop {
         self.presentation.is_some()
     }
 
-    pub fn show(&mut self, frame: Showing<'_>) -> Result<(), String> {
+    pub fn show(&mut self, window: WindowId, frame: Showing<'_>) -> Result<(), String> {
         let qh = &self.qh;
+        let Some(win) = self.windows.get_mut(&window) else { return Err("the window is not attached".into()) };
         let size = frame.dmabuf.size();
         let known = match self.known.entry(frame.key) {
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
@@ -332,13 +409,13 @@ impl Desktop {
         };
 
         let popup = frame.id.popup;
-        if popup != 0 && !self.popups.contains_key(&popup) {
+        if popup != 0 && !win.popups.contains_key(&popup) {
             // Later popups lie above earlier ones, and all of them above the page.
             let made =
-                layer(qh, &self.compositor, &self.subcompositor, self.viewporter.as_ref(), self.sync.as_ref(), &self.page.surface);
-            self.popups.insert(popup, made);
+                layer(qh, &self.compositor, &self.subcompositor, self.viewporter.as_ref(), self.sync.as_ref(), &win.page.surface);
+            win.popups.insert(popup, made);
         }
-        let layer = if popup == 0 { &self.page } else { &self.popups[&popup] };
+        let layer = if popup == 0 { &win.page } else { &win.popups[&popup] };
         if let Some(at) = frame.at {
             layer.subsurface.set_position(at.x, at.y);
         }
@@ -381,56 +458,69 @@ impl Desktop {
         layer.surface.commit();
         if frame.at.is_some() {
             // A subsurface's place belongs to its parent's state.
-            self.page.surface.commit();
+            win.page.surface.commit();
         }
         let _ = self.conn.flush();
         Ok(())
     }
 
     /// The page area changed while the same frame stays: crop it, so it never sticks out.
-    pub fn refit(&self, buffer: Size<i32, Logical>, area: Size<i32, Logical>) {
-        if let Some(viewport) = &self.page.viewport {
+    pub fn refit(&self, window: WindowId, buffer: Size<i32, Logical>, area: Size<i32, Logical>) {
+        if let Some(viewport) = self.windows.get(&window).and_then(|w| w.page.viewport.as_ref()) {
             let (w, h) = (buffer.w.min(area.w).max(1), buffer.h.min(area.h).max(1));
             viewport.set_source(0.0, 0.0, w as f64, h as f64);
             viewport.set_destination(w, h);
-            self.page.surface.commit();
+            self.windows[&window].page.surface.commit();
             let _ = self.conn.flush();
         }
     }
 
-    /// Shows a label at this place on the page, or none any more.
-    pub fn label(&mut self, label: Option<(&super::label::Label, i32, i32)>) {
-        self.label = None;
+    /// Shows a label at this place on the window's page, or none any more.
+    pub fn label(&mut self, window: WindowId, label: Option<(&super::label::Label, i32, i32)>) {
+        let Some(win) = self.windows.get_mut(&window) else { return };
+        win.label = None;
         if let (Some((label, x, y)), Some(shm)) = (label, &self.shm) {
             let Ok(file) = memory(&label.pixels) else { return };
             let size = label.pixels.len() as i32;
             let pool = shm.create_pool(file.as_fd(), size, &self.qh, ());
             let buffer = pool.create_buffer(0, label.width, label.height, label.width * 4, wl_shm::Format::Xrgb8888, &self.qh, ());
             pool.destroy();
-            let layer = layer(&self.qh, &self.compositor, &self.subcompositor, None, None, &self.page.surface);
+            let layer = layer(&self.qh, &self.compositor, &self.subcompositor, None, None, &win.page.surface);
             layer.subsurface.set_position(x, y);
             layer.surface.attach(Some(&buffer), 0, 0);
             layer.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
             layer.surface.commit();
-            self.label = Some(layer);
+            win.label = Some(layer);
         }
         // A subsurface's place belongs to its parent's state.
-        self.page.surface.commit();
+        win.page.surface.commit();
+        let _ = self.conn.flush();
+    }
+
+    /// The page left this window for another: what was shown of it goes, and its buffers with it.
+    pub fn clear(&mut self, window: WindowId) {
+        let Some(win) = self.windows.get_mut(&window) else { return };
+        win.popups.clear();
+        win.label = None;
+        win.page.surface.attach(None, 0, 0);
+        win.page.surface.commit();
         let _ = self.conn.flush();
     }
 
     /// Puts a popup elsewhere, with the picture it has.
     pub fn move_popup(&self, popup: u64, x: i32, y: i32) {
-        if let Some(layer) = self.popups.get(&popup) {
-            layer.subsurface.set_position(x, y);
+        if let Some(win) = self.windows.values().find(|w| w.popups.contains_key(&popup)) {
+            win.popups[&popup].subsurface.set_position(x, y);
             // A subsurface's place belongs to its parent's state.
-            self.page.surface.commit();
+            win.page.surface.commit();
             let _ = self.conn.flush();
         }
     }
 
     pub fn close_popup(&mut self, popup: u64) {
-        self.popups.remove(&popup);
+        for win in self.windows.values_mut() {
+            win.popups.remove(&popup);
+        }
         let _ = self.conn.flush();
     }
 
@@ -453,23 +543,20 @@ impl Desktop {
         }
     }
 
-    /// Takes everything off the desktop; the UI's connection may close after this.
-    pub fn detach(mut self) {
-        if let Some(b) = self.blur.take() {
-            b.destroy();
-        }
-        crate::pick::set_window(None);
-        if let Some(e) = self.exported.take() {
-            e.destroy();
-        }
-        self.popups.clear();
+    /// Takes everything off the desktop, after the last window has gone; the UI's connection may close after this.
+    pub fn close(mut self) {
+        self.windows.clear();
         for (_, known) in self.known.drain() {
             known.buffer.destroy();
         }
+        if let Some(b) = self.blur.take() {
+            b.destroy();
+        }
+        if let Some(e) = self.exporter.take() {
+            e.destroy();
+        }
         self.handle.remove(self.source);
-        let Self { page, conn, .. } = self;
-        drop(page);
-        let _ = conn.flush();
+        let _ = self.conn.flush();
     }
 }
 
@@ -536,10 +623,10 @@ ignore!(State:
     exporter::ZxdgExporterV2 => (), blur_manager::ExtBackgroundEffectManagerV1 => (), blur_surface::ExtBackgroundEffectSurfaceV1 => (),
 );
 
-impl Dispatch<exported::ZxdgExportedV2, ()> for State {
-    fn event(_: &mut Self, _: &exported::ZxdgExportedV2, e: exported::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+impl Dispatch<exported::ZxdgExportedV2, WindowId> for State {
+    fn event(s: &mut Self, _: &exported::ZxdgExportedV2, e: exported::Event, id: &WindowId, _: &Connection, _: &QueueHandle<Self>) {
         if let exported::Event::Handle { handle } = e {
-            crate::pick::set_window(Some(format!("wayland:{handle}")));
+            s.exported(*id, format!("wayland:{handle}"));
         }
     }
 }

@@ -7,21 +7,34 @@ per site. Chromium (CEF) and Servo show real pages; Ladybird is not connected ye
 ## Layout
 
 - `ui/src/main.rs`: state and actions (tabs, navigation, engine choice per site, settings, shortcuts).
+  `App` is the whole browser: its windows and what they share (`Shared`: engines, settings, downloads,
+  closed tabs, the start page's picture). `Browser` is one window; its messages come as `Message::In` with
+  its id. An engine's events go to the window that has the page.
 - `ui/src/view.rs`: everything on screen. No system window frame: the tab strip is the title bar.
 - `ui/src/engine.rs`: **the engine contract.** One view per tab; the UI sends `Command`s, engines
   answer `Event`s on a channel from their own threads. `engine::mock` stands in for Servo, Ladybird.
 - `ui/src/chromium/`: CEF in this process, one Chromium window per tab, drawing into
   `compositor.rs`, our own small Wayland compositor (Smithay). `desktop.rs` hands its finished
   frames to the desktop as they are, as a layer (subsurface) on top of our window: no copy, no UI
-  redraw. While a menu of ours or the find bar is open, the page goes beneath the window and the UI
+  redraw. Each window of ours shows one page; a page whose tab moves to another window simply goes on
+  there. Keys go to the page of the window the desktop gave the keyboard. While a menu of ours or the find bar is open, the page goes beneath the window and the UI
   leaves a transparent hole for it. The desktop's display times go back to Chromium. Windows are matched to tabs in the
   order they are asked for. Frames wait for Chromium's GPU work (explicit sync, linux-drm-syncobj):
   without it pages came out black about half the time on NVIDIA.
   Dropdowns and menus are Wayland popups: placed inside the page area, shown above it as their own
-  desktop layers. Clipboard text goes both ways; a paste or right click waits until the engine has it.
+  desktop layers.
+- `ui/src/chromium/compositor/transfer.rs`: the clipboard, the primary selection (middle-click paste) and
+  dragging between pages and other programs, in all their types (pictures, HTML, files). Our compositor stands
+  in for the pages on the desktop and for the desktop towards the pages, with a seat, keyboard and pointer of
+  its own there for the serials the desktop wants. Data never passes through us: the reader's pipe goes on to
+  the writer. A drag from the desktop becomes a drag over the page under the pointer; a page's drag goes out on
+  the desktop with its picture (when Chromium draws it into shared memory), and comes back in the same way over
+  our own windows. Dragged links and pictures also get `text/uri-list`, made from Chromium's `text/x-moz-url`,
+  for file managers. Servo's pages: clipboard text only, through the UI (a paste or right click waits until
+  the engine has it); no dragging. Test client: `testing/kit/wayclient.py`; page: `testing/kit/pages/transfer.html`.
 - `testing/widgets.html`: dropdowns, text fields, cursors and an event log for testing those.
 - `ui/src/direct.rs`: sends page input straight to the engine when the UI has nothing to decide; a
-  message to the UI would redraw the whole window just when the page needs the GPU.
+  message to the UI would redraw all windows just when the page needs the GPU.
 - `ui/src/blocker.rs`: tracker blocking. Every http(s) request of a page is checked against EasyList and
   EasyPrivacy, uBlock Origin's lists and those the user chose, with Brave's `adblock` crate (MPL-2.0).
   `ui/src/lists.rs` is the catalogue for Settings > Filter lists (after Brave's); the one for the system's
@@ -55,8 +68,11 @@ per site. Chromium (CEF) and Servo show real pages; Ladybird is not connected ye
 - `ui/src/chromium/leave.rs`: closing pages. The page goes to `about:blank` first, its tab already off the
   screen, and is shut 3 s later (at quitting: 0.3 s). So Chromium asks it about unsaved changes, and its last
   requests get out; CEF aborts those of a page that is simply shut. If it objects, the tab comes back with
-  the question (`Browser::bring_back` in `main.rs`). Quitting asks only pages that may object
-  (`cef_page_may_ask`, a function of our CEF; with Arch's, quitting does not ask), one after the other.
+  the question (`Browser::bring_back` in `main.rs`). Closing a window asks only pages that may object
+  (`cef_page_may_ask`, a function of our CEF; with Arch's, it does not ask), one after the other. Ctrl+Q
+  closes the windows in turn, the one it was pressed in first; a window goes as soon as its pages have let go, and
+  the next one asks (brought to the front where the desktop allows); staying with a page stops all of it, and
+  windows closed by then come back with Ctrl+Shift+T. Closing the last window quits.
   Servo's pages are not asked. Test: `testing/kit/leave.sh`.
 - `ui/src/scene.rs`: the start page's mountains, another view each day (and for the dark and the light
   theme), drawn in about 0.2 s on threads of its own; `main.rs` keeps the picture on the GPU, so new tabs
@@ -144,9 +160,11 @@ per site. Chromium (CEF) and Servo show real pages; Ladybird is not connected ye
   history (not bookmarks) on quit and again at the next start. The address bar's list (`Offer`): open
   tabs, bookmarks, history, and the search engine's suggestions only if the user switches them on.
 - Everyday things: site icons in tabs, a tab menu (reload, duplicate, pin, mute, close others/right),
-  tabs move by dragging (`direct::DRAGGING`), fullscreen (F11 and pages'; while fullscreen the page lies
+  tabs move by dragging (`direct::DRAGGING`; let go well outside the window, or by the tab's menu, they
+  go on in a window of their own, page and all), windows (Ctrl+N, Shift+click on a link, window.open with
+  window features), fullscreen (F11 and pages'; while fullscreen the page lies
   beneath our window, else the desktop stops giving our window frames), zoom kept per site and Ctrl+wheel,
-  page source (Ctrl+U), tabs back after a restart (`session.rs`, off by default), making it the default
+  page source (Ctrl+U), windows and tabs back after a restart (`session.rs`, off by default), making it the default
   browser (`desktop_file.rs`, writes `~/.local/share/applications/browser.desktop`).
 - Quitting (`chromium::shutdown`): cookies are flushed first, every browser is closed and waited for
   (`ALIVE`), Chrome's spare page process is off. It takes 0.7 to 0.8 s. Chrome style ends its message loop
@@ -277,8 +295,7 @@ In a real page, after that fix, runs interleaved:
 - Protected media does nothing on real pages (the UI says so).
 - Trackers: WebSockets (CEF does not show them to us), trackers behind a site's own subdomain (CNAME).
   Ad boxes with scrambled class names stay (wp.pl). The tab's own address is never blocked.
-- Location, clicks on a page's notifications (they show as "Chromium"), resuming downloads after a restart. Servo's pages are not asked about unsaved changes. Copying anything but text to other apps; middle-click paste; dragging files in, or anything out of the
-  page, and the picture of what is dragged; more than one window; clearing data without closing; folders for
+- Location, clicks on a page's notifications (they show as "Chromium"), resuming downloads after a restart. Servo's pages are not asked about unsaved changes, nor do they drag to or from other programs. Clearing data without closing; folders for
   bookmarks (imported ones lose theirs); cursors that are a page's own picture (the arrow stands in).
 - Display scaling other than 1.
 - Linux/Wayland only. Data: `$XDG_DATA_HOME/browser/chromium`.
