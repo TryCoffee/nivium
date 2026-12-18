@@ -42,6 +42,25 @@ pub static DRAGGING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 pub static LEFT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Ctrl is held: the wheel zooms.
 pub static CTRL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The modifier keys held, as `MODIFIER_KEYS`' bits.
+static MODIFIERS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// Shift, Ctrl, Alt, Super (the left ones' evdev codes).
+const MODIFIER_KEYS: [u32; 4] = [42, 29, 56, 125];
+
+pub fn modifiers(m: iced::keyboard::Modifiers) {
+    let bits = [m.shift(), m.control(), m.alt(), m.logo()].iter().enumerate().fold(0, |b, (i, on)| b | (*on as u8) << i);
+    MODIFIERS.store(bits, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The modifier keys held now. A page that gets the keyboard with a click (Shift+click on a link, say) must
+/// know them first: it was not told when they went down.
+pub fn held_modifiers() -> Vec<u32> {
+    keys_of(MODIFIERS.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+fn keys_of(bits: u8) -> Vec<u32> {
+    MODIFIER_KEYS.iter().enumerate().filter(|(i, _)| bits & 1 << i != 0).map(|(_, k)| *k).collect()
+}
 
 impl State {
     fn aim(&mut self, window: WindowId) -> &mut Aim {
@@ -179,6 +198,16 @@ mod tests {
         arrived();
         let s = STATE.lock().unwrap();
         assert_eq!((s.queued, s.aims.iter().find(|a| a.window == window).and_then(|a| a.focus)), (0, Some(ViewId(1))));
+    }
+
+    #[test]
+    fn modifiers_held_for_a_click() {
+        let shift_alt = iced::keyboard::Modifiers::SHIFT | iced::keyboard::Modifiers::ALT;
+        assert_eq!(keys_of([true, false, true, false].iter().enumerate().fold(0, |b, (i, on)| b | (*on as u8) << i)), [42, 56]);
+        modifiers(shift_alt);
+        assert_eq!(held_modifiers(), [42, 56]);
+        modifiers(iced::keyboard::Modifiers::empty());
+        assert!(held_modifiers().is_empty());
     }
 
     #[test]

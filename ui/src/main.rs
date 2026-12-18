@@ -346,9 +346,10 @@ struct App {
 
 struct QuitAll {
     since: Instant,
-    /// The windows still to close, the one closing now first; those whose pages have all let go already.
+    /// The windows still to close, the one closing now first; the tabs of those closed already, for the
+    /// next start.
     left: Vec<window::Id>,
-    done: Vec<window::Id>,
+    closed: Vec<Vec<session::Saved>>,
 }
 
 /// What all windows share.
@@ -849,8 +850,12 @@ impl App {
                 let asks = matches!(event, EngineEvent::Dialog { .. });
                 if let Some((&id, w)) = self.windows.iter_mut().find(|(_, w)| w.owns(view)) {
                     let task = w.handle(&mut self.shared, Message::Engine(view, event)).map(of(id));
-                    // Over a page in another window than the one in use: the desktop may point to it.
+                    // Over a page in another window than the one in use: to the front with it, or at least the
+                    // desktop points to it.
                     if asks && self.used != Some(id) {
+                        if let Some(c) = chromium::get() {
+                            c.activate(id);
+                        }
                         return Task::batch([task, window::request_user_attention(id, Some(window::UserAttention::Informational))]);
                     }
                     return task;
@@ -893,12 +898,8 @@ impl App {
             Message::CloseWindow => self.close_window(id),
             Message::PagesGone => self.window_closed(id),
             Message::Stayed => {
-                // Ctrl+Q stops, and the windows it had emptied get their tabs back.
-                for done in self.quitting.take().map(|q| q.done).unwrap_or_default() {
-                    if let Some(w) = self.windows.get_mut(&done) {
-                        w.stay(&mut self.shared);
-                    }
-                }
+                // Ctrl+Q stops; the windows it closed already come back with Ctrl+Shift+T.
+                self.quitting = None;
                 Task::none()
             }
             Message::Quit => self.quit(id),
@@ -961,27 +962,33 @@ impl App {
 
     /// All pages of a closing window have let go of it.
     fn window_closed(&mut self, id: window::Id) -> Task<Message> {
-        if let Some(q) = &mut self.quitting
-            && let Some(at) = q.left.iter().position(|w| *w == id)
-        {
-            // It stays until all have: another page's user may want to stay.
-            q.done.push(q.left.remove(at));
-            return self.close_next();
-        }
         if self.windows.len() == 1 {
             return self.quit_now();
         }
         let Some(mut w) = self.windows.remove(&id) else { return Task::none() };
         let tabs = w.quitting.take().map_or_else(|| w.open_tabs(), |q| q.session);
-        if !tabs.is_empty() {
-            self.shared.closed.push(Closed::Window(tabs));
-        }
         w.close_pages(&mut self.shared);
         direct::forget(id);
         if let Some(c) = chromium::get() {
             c.detach(id);
         }
-        window::close(id)
+        let close = window::close(id);
+        // Ctrl+Q: it goes, and the next window asks its pages; its tabs are kept for the next start.
+        if let Some(q) = &mut self.quitting
+            && let Some(at) = q.left.iter().position(|w| *w == id)
+        {
+            q.left.remove(at);
+            if !tabs.is_empty() {
+                q.closed.push(tabs.clone());
+            }
+        }
+        if !tabs.is_empty() {
+            self.shared.closed.push(Closed::Window(tabs));
+        }
+        if self.quitting.is_some() {
+            return Task::batch([close, self.close_next()]);
+        }
+        close
     }
 
     /// Ctrl+Q and the menu's Quit: the windows close one after the other, this one first. Each asks
@@ -1007,7 +1014,7 @@ impl App {
             }
             return Task::none();
         }
-        self.quitting = Some(QuitAll { since: Instant::now(), left: quit_order(from, self.windows.keys().copied()), done: vec![] });
+        self.quitting = Some(QuitAll { since: Instant::now(), left: quit_order(from, self.windows.keys().copied()), closed: vec![] });
         self.close_next()
     }
 
@@ -1024,7 +1031,9 @@ impl App {
     }
 
     fn quit_now(&mut self) -> Task<Message> {
-        let windows: Vec<_> = self.windows.values_mut().map(|w| w.quitting.take().map_or_else(|| w.open_tabs(), |q| q.session)).filter(|tabs| !tabs.is_empty()).collect();
+        let closed = self.quitting.take().map(|q| q.closed).unwrap_or_default();
+        let open = self.windows.values_mut().map(|w| w.quitting.take().map_or_else(|| w.open_tabs(), |q| q.session));
+        let windows: Vec<_> = closed.into_iter().chain(open).filter(|tabs| !tabs.is_empty()).collect();
         if let Some(c) = chromium::get() {
             c.closing();
         }
@@ -2265,6 +2274,13 @@ impl Browser {
                     self.editing = None;
                     self.address_pending = None;
                     let entered = !std::mem::replace(&mut self.page_focused, true);
+                    // Shift, Ctrl and the like went down while the page did not have the keyboard: with this click
+                    // they count (a link opens in a window, a tab ...).
+                    if entered {
+                        for code in direct::held_modifiers() {
+                            self.page_input(app, engine::Input::Key { code, pressed: true });
+                        }
+                    }
                     // A context menu decides whether "Paste" works when it opens.
                     if matches!(button, engine::MouseButton::Right) {
                         return self.input_after_clipboard(app, input);
@@ -2787,6 +2803,7 @@ fn shortcuts(event: iced::Event, status: iced::event::Status, window: window::Id
         }
         iced::Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => {
             direct::CTRL.store(m.command(), std::sync::atomic::Ordering::Relaxed);
+            direct::modifiers(m);
         }
         iced::Event::Mouse(iced::mouse::Event::ButtonPressed(_)) if direct::over_controls(window) => {
             return Some(Message::ControlsPressed);

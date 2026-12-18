@@ -63,6 +63,8 @@ pub enum ToCompositor {
     Shown(WindowId, ViewId),
     /// The desktop gave this window of the UI's the keyboard.
     Focus(WindowId),
+    /// This window has something to ask: to the front with it, if the desktop allows.
+    Activate(WindowId),
     /// A page window for `view` is about to be made. Chromium creates them one at a time, in the
     /// order asked, and does not pass our app id on, so windows are matched in that order.
     Expect(ViewId),
@@ -435,6 +437,12 @@ impl State {
                 if let Some(view) = self.screen(window).view {
                     self.active = Some(view);
                     self.focus();
+                }
+            }
+            ToCompositor::Activate(window) => {
+                let surfaces = self.desktop.as_ref().map(|d| (d.surface(window).cloned(), self.focused.and_then(|f| d.surface(f).cloned())));
+                if let (Some(desk), Some((Some(target), from))) = (&self.desk, surfaces) {
+                    desk.activate(target, from.as_ref());
                 }
             }
             ToCompositor::Attach(window, display, surface) => {

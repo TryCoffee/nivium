@@ -28,6 +28,7 @@ use wayland_client::globals::GlobalList;
 use wayland_client::protocol::wl_data_device_manager::{DndAction as Actions, WlDataDeviceManager};
 use wayland_client::protocol::{wl_data_device, wl_data_offer, wl_data_source, wl_keyboard, wl_pointer, wl_seat, wl_shm, wl_surface};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, event_created_child};
+use wayland_protocols::xdg::activation::v1::client::{xdg_activation_token_v1 as activation_token, xdg_activation_v1 as activation};
 use wayland_protocols::wp::primary_selection::zv1::client::{
     zwp_primary_selection_device_manager_v1 as primary_manager, zwp_primary_selection_device_v1 as primary_device,
     zwp_primary_selection_offer_v1 as primary_offer, zwp_primary_selection_source_v1 as primary_source,
@@ -118,6 +119,8 @@ pub struct Desk {
     seat: wl_seat::WlSeat,
     device: wl_data_device::WlDataDevice,
     primary: Option<(primary_manager::ZwpPrimarySelectionDeviceManagerV1, primary_device::ZwpPrimarySelectionDeviceV1)>,
+    /// For bringing one of our windows to the front, where the desktop allows it.
+    activation: Option<activation::XdgActivationV1>,
     /// Ours too: the desktop accepts a selection or a drag only with the serial of input it sent us.
     keyboard: Option<wl_keyboard::WlKeyboard>,
     pointer: Option<wl_pointer::WlPointer>,
@@ -156,6 +159,7 @@ impl Desk {
         });
         let _ = conn.flush();
         Some(Self {
+            activation: globals.bind(qh, 1..=1, ()).ok(),
             conn: conn.clone(),
             qh: qh.clone(),
             manager,
@@ -199,6 +203,19 @@ impl Desk {
         let _ = self.conn.flush();
     }
 
+    /// Asks the desktop to bring this window to the front, on behalf of the one that has the keyboard
+    /// (`from`), if any.
+    pub fn activate(&self, target: wl_surface::WlSurface, from: Option<&wl_surface::WlSurface>) {
+        let (Some(activation), Some(serial)) = (&self.activation, self.serial) else { return };
+        let token = activation.get_activation_token(&self.qh, target);
+        token.set_serial(serial, &self.seat);
+        if let Some(from) = from {
+            token.set_surface(from);
+        }
+        token.commit();
+        let _ = self.conn.flush();
+    }
+
     pub fn flush(&self) {
         let _ = self.conn.flush();
     }
@@ -227,6 +244,9 @@ impl Drop for Desk {
         }
         if let Some(p) = self.pointer.take() {
             p.release();
+        }
+        if let Some(a) = self.activation.take() {
+            a.destroy();
         }
         self.seat.release();
         let _ = self.conn.flush();
@@ -612,6 +632,23 @@ impl Dispatch<primary_source::ZwpPrimarySelectionSourceV1, ()> for State {
             _ => {}
         }
     }
+}
+
+/// The token for bringing a window to the front: it is used at once.
+impl Dispatch<activation_token::XdgActivationTokenV1, wl_surface::WlSurface> for State {
+    fn event(s: &mut Self, token: &activation_token::XdgActivationTokenV1, e: activation_token::Event, target: &wl_surface::WlSurface, _: &Connection, _: &QueueHandle<Self>) {
+        if let (activation_token::Event::Done { token: done }, Some(desk)) = (e, &s.desk) {
+            if let Some(activation) = &desk.activation {
+                activation.activate(done, target);
+            }
+            token.destroy();
+            desk.flush();
+        }
+    }
+}
+
+impl Dispatch<activation::XdgActivationV1, ()> for State {
+    fn event(_: &mut Self, _: &activation::XdgActivationV1, _: activation::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
 }
 
 impl Dispatch<WlDataDeviceManager, ()> for State {

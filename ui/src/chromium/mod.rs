@@ -1235,6 +1235,11 @@ impl Chromium {
         self.compositor.send(ToCompositor::Place(id, x, y));
     }
 
+    /// This window has something to ask: to the front with it, if the desktop allows.
+    pub fn activate(&self, id: iced::window::Id) {
+        self.compositor.send(ToCompositor::Activate(id));
+    }
+
     /// The desktop gave this window the keyboard: its page gets it.
     pub fn focused(&self, id: iced::window::Id) {
         self.compositor.send(ToCompositor::Focus(id));

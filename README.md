@@ -70,8 +70,9 @@ per site. Chromium (CEF) and Servo show real pages; Ladybird is not connected ye
   requests get out; CEF aborts those of a page that is simply shut. If it objects, the tab comes back with
   the question (`Browser::bring_back` in `main.rs`). Closing a window asks only pages that may object
   (`cef_page_may_ask`, a function of our CEF; with Arch's, it does not ask), one after the other. Ctrl+Q
-  closes the windows in turn, the one it was pressed in first; staying with a page stops all of it, and
-  windows emptied by then get back the tabs that closed without a question. Closing the last window quits.
+  closes the windows in turn, the one it was pressed in first; a window goes as soon as its pages have let go, and
+  the next one asks (brought to the front where the desktop allows); staying with a page stops all of it, and
+  windows closed by then come back with Ctrl+Shift+T. Closing the last window quits.
   Servo's pages are not asked. Test: `testing/kit/leave.sh`.
 - `ui/src/scene.rs`: the start page's mountains, another view each day (and for the dark and the light
   theme), drawn in about 0.2 s on threads of its own; `main.rs` keeps the picture on the GPU, so new tabs
