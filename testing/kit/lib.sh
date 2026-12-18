@@ -20,11 +20,14 @@ nv_errors() { sudo -u claude sudo dmesg 2>/dev/null | grep -c 'GspRmAlloc failed
 export KIT_PID=${KIT_PID:-$$} KIT_ROOT=${KIT_ROOT:-$WORK} KIT_START=${KIT_START:-$(date +%s)}
 [ -n "$KIT_NV" ] || { export KIT_NV; KIT_NV=$(nv_errors); rm -f "$KIT_ROOT/stopped"; }
 # guard: before every group of jobs and every run. Stops everything at once, no retry, if the graphics driver reports
-# errors (dmesg) that were not there when the kit started, if an Xwayland or sway crashed since then, or if someone else
-# uses the graphics card (more than 5500 MiB in use). Waits while a game runs.
+# errors (dmesg) that were not there when the kit started, if an Xwayland or sway crashed since then, if someone else
+# uses the graphics card (more than 5500 MiB in use), or if the folder the kit writes in (KIT_SPACE: the one WORK is in)
+# holds more than 3 GB: it lies in a temporary folder with a quota that every program of the user shares. Waits while a game runs.
+export KIT_SPACE=${KIT_SPACE:-$(dirname "$KIT_ROOT")}
 guard() {
-  local why= used; no_game
-  [ "$(nv_errors)" -gt "$KIT_NV" ] && why="the graphics driver reports errors (dmesg: GspRmAlloc failed / NV_ERR)"
+  local why= used size; no_game
+  size=$(du -sm "$KIT_SPACE" 2>/dev/null | cut -f1); [ "${size:-0}" -gt 3072 ] && why="$KIT_SPACE holds ${size} MB, more than 3 GB"
+  [ -z "$why" ] && [ "$(nv_errors)" -gt "$KIT_NV" ] && why="the graphics driver reports errors (dmesg: GspRmAlloc failed / NV_ERR)"
   [ -z "$why" ] && coredumpctl list -q --no-pager --since "@$KIT_START" 2>/dev/null | awk '$NF ~ /(Xwayland|sway)$/' | grep -q . && why="Xwayland or sway crashed: $(coredumpctl list -q --no-pager --since "@$KIT_START" | awk '$NF ~ /(Xwayland|sway)$/ {print $2, $5, $NF}' | tr '\n' ' ')"
   used=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits 2>/dev/null | head -1)
   [ -z "$why" ] && [ "${used:-0}" -gt 5500 ] && why="$used MiB of the graphics card are in use: someone else uses it"
@@ -48,7 +51,8 @@ stop_all() {
 }
 # The processes under these.
 tree() { local all=() new=("$@"); while [ ${#new[@]} -gt 0 ]; do all+=("${new[@]}"); new=($(for p in "${new[@]}"; do cat /proc/$p/task/*/children; done 2>/dev/null)); done; echo "${all[@]}"; }
-# Whether the run's desktop failed, not the browser: its Xwayland or sway crashed, it hung, or a picture is all black.
+# Whether the run's desktop failed, not the browser: its Xwayland or sway crashed, it hung, or a picture is all black
+# (the first picture, taken once the page reported in).
 # Says why, in WORK/desktop; then everything stops (no retries).
 desktop_failed() {
   local d why= p since=$1 found; d=$(cat "$WORK/pid.desktop" 2>/dev/null)
@@ -61,8 +65,10 @@ desktop_failed() {
   python3 -c '
 import os,sys
 for l in open(sys.argv[1]):
+    # Only the picture taken when the page had reported in (first.raw, from steer.py): later ones may be black because the
+    # script closed the browser (Ctrl+Q, the X of a window, the last tab).
     f=l.split(" ",1)[1].strip() if l.startswith("shot") else ""
-    if f.endswith(".raw") and os.path.isfile(f) and max(open(f,"rb").read()) < 12: print(f); sys.exit(0)
+    if f.endswith("/first.raw") and os.path.isfile(f) and max(open(f,"rb").read()) < 12: print(f); sys.exit(0)
 sys.exit(1)' "$WORK/script" > "$WORK/black" && why+="a picture is all black ($(basename "$(cat "$WORK/black")"): the desktop or the browser drew nothing); "
   [ -n "$why" ] || return 1; echo "$why" >> "$WORK/desktop"
 }
@@ -73,17 +79,24 @@ configs
 # serve: the test pages, on a free port: $U is their address, $PORT the port.
 serve() {
   unserve; : > "$WORK/log"; rm -f "$WORK/port"; python3 "$K/server.py" "$K/pages" "$WORK/log" "$WORK/port" >/dev/null 2>&1 & echo $! > "$WORK/server.pid"
-  for _ in $(seq 100); do [ -s "$WORK/port" ] && break; sleep .05; done; PORT=$(cat "$WORK/port"); U=http://sub.news.localhost:$PORT
+  for _ in $(seq 600); do [ -s "$WORK/port" ] && break; sleep .05; done; PORT=$(cat "$WORK/port" 2>/dev/null); U=http://sub.news.localhost:$PORT
+  # Without it the pages' address has no port, and the browser asks port 80: on this computer a real web server answers there.
+  [ -n "$PORT" ] || { echo "FAIL  the test pages' server did not start in 30 s ($WORK)"; fails=$((fails + 1)); exit 1; }
 }
 unserve() { [ -f "$WORK/server.pid" ] && kill "$(cat "$WORK/server.pid")" 2>/dev/null; rm -f "$WORK/server.pid"; }
 # go DATA CONFIG "command; command" ARGS...: one run of the browser; pages' reports are in $WORK/log.
-# Commands are the probe's (move, click, key, type, wait, shot FILE ...) and steer.py's (until, served, exists, do, gone);
+# Commands are the probe's (move, click, key, type, wait, shot FILE ...) and steer.py's (until, served, exists, do, tap ..., gone);
 # @/ stands for WORK. The run's own logs: $WORK/run.* (with RUN=NAME in the bench's results instead).
 go() {
   [ -e "$KIT_ROOT/stopped" ] && exit 99   # nothing starts after a stop
   local d=$1 c=$2 me=$BASHPID steer; local run=${RUN:-$KIT-$me}; guard; for l in log log.served; do : > "$WORK/$l"; done; steer=$(python3 "$K/steer.py" "$WORK" "$d" $me "$3"); shift 3
+  # One start at a time on this computer, for every copy of this kit, and only while there are fewer than JOBS test desktops,
+  # whoever runs them. The lock is held until this one can be counted.
+  local lock; exec {lock}> "$RAW/../desktops.lock"; flock "$lock"
+  if [ "$(desktops)" -ge "$JOBS" ]; then while [ "$(desktops)" -ge "$JOBS" ]; do sleep 1; done; guard; fi
   local start; start=$(date +%s); rm -f "$WORK/pid" "$WORK/pid.desktop" "$WORK/hung" "$WORK/black" "$WORK/first.raw"
-  "$BENCH" "$run" "script:$WORK/script" env XDG_DATA_HOME="$WORK/data-$d" XDG_CONFIG_HOME="$WORK/cfg-$c" PIDFILE="$WORK/pid" "$K/privatebus.sh" "$B" "$@" > "$WORK/bench.out" 2>&1 & local bench=$!
+  "$BENCH" "$run" "script:$WORK/script" env XDG_DATA_HOME="$WORK/data-$d" XDG_CONFIG_HOME="$WORK/cfg-$c" PIDFILE="$WORK/pid" "$K/privatebus.sh" "$B" "$@" > "$WORK/bench.out" 2>&1 {lock}>&- & local bench=$!
+  for _ in $(seq 200); do { [ -f "$WORK/pid.desktop" ] || ! kill -0 $bench 2>/dev/null; } && break; sleep .1; done; exec {lock}>&-
   # The script must begin within 40 s: a desktop whose Xwayland died hangs before that.
   for _ in $(seq 400); do { [ -f "$RAW/$run.probe.log" ] || ! kill -0 $bench 2>/dev/null; } && break; sleep .1; done
   if [ ! -f "$RAW/$run.probe.log" ] && kill -0 $bench 2>/dev/null; then touch "$WORK/hung"; kill $(tree $bench) 2>/dev/null; sleep 2; kill -9 $(tree $bench) 2>/dev/null; fi
@@ -96,6 +109,9 @@ go() {
   # A run that did not go as its script expects says nothing, whatever its checks find.
   if [ -s "$WORK/late" ]; then echo "FAIL  a run of '$d', not in time: $(tr '\n' ';' < "$WORK/late")"; fails=$((fails + 1)); fi
 }
+# mark NAME: a command that puts the line "mark NAME" among the pages' reports; between A B: the reports between two marks.
+mark() { echo "sleep .3; echo 'mark $1' >> '$WORK/log'" > "$WORK/mark-$1"; echo "do @/mark-$1"; }
+between() { awk -v a="mark $1" -v b="mark $2" '$0 == b {on=0} on {print} $0 == a {on=1}' "$WORK/log"; }
 # window WIDTH HEIGHT: a script (for `do @/window-W-H`) that makes the browser's window that size, at the top left.
 window() { echo "swaymsg \"[pid=\$(cat '$WORK/pid')] floating enable, resize set $1 $2, move position 0 0\" > /dev/null" > "$WORK/window-$1-$2"; }
 # Processes still there that belong to a data folder. After a run: $WORK/left, those there when its script ended.
@@ -137,7 +153,22 @@ job() {
     trap - INT TERM; export SETTLE=.5
     if [[ " $new " != *" $1 "* ]]; then until [ -f "$WORK/seeded" ]; do sleep .1; done; cp -r --reflink=auto "$WORK/data-a" "$WORK/$1/"; fi
     WORK=$WORK/$1; fails=0; configs; serve; trap unserve EXIT; s=$SECONDS; "$1"; echo $fails > "$WORK/fails"; echo $((SECONDS - s)) > "$WORK/seconds"
+    [ "$fails" = 0 ] && tidy
   ) > "$WORK/$1.txt" 2>&1
+}
+# tidy: what a job that passed leaves: its pictures as small PNGs (for the contact sheets), its reports and checks' files;
+# no raw pictures, profiles, configurations or logs of the browser (a failed job keeps all of it, as evidence).
+tidy() {
+  python3 - "$WORK" <<'PY'
+import glob, os, sys
+from PIL import Image
+for f in glob.glob(sys.argv[1] + '/*.raw'):
+    name = os.path.basename(f)
+    if not (name.startswith('look-') or name == 'first.raw'):
+        Image.frombytes('RGB', (2560, 1440), open(f, 'rb').read()).resize((1280, 720), Image.LANCZOS).save(f[:-4] + '.png')
+    os.remove(f)
+PY
+  rm -rf "${WORK:?}"/data-* "$WORK"/cfg-* "$WORK"/run.* "$WORK"/gate-* "$WORK/downloads"
 }
 # Everything this shell started, and what that started.
 stop() { kill $(tree $(jobs -p)) 2>/dev/null; sleep 1; rm -f "$RAW/$KIT"-*; }
@@ -147,7 +178,9 @@ import sys
 from PIL import Image
 S,w,n=sys.argv[1],int(sys.argv[2]),sys.argv[3:]; h=w*9//16
 c=Image.new('RGB',(2*w+10 if len(n)>1 else w,-(-len(n)//2)*(h+10)-10),(255,0,255))
-for i,f in enumerate(n): c.paste(Image.frombytes('RGB',(2560,1440),open(f'{S}/{f}.raw','rb').read()).resize((w,h),Image.LANCZOS),((i%2)*(w+10),(i//2)*(h+10)))
+import os
+pic=lambda f: Image.frombytes('RGB',(2560,1440),open(f'{S}/{f}.raw','rb').read()) if os.path.exists(f'{S}/{f}.raw') else Image.open(f'{S}/{f}.png').convert('RGB')
+for i,f in enumerate(n): c.paste(pic(f).resize((w,h),Image.LANCZOS),((i%2)*(w+10),(i//2)*(h+10)))
 c.save(S+'/sheet.png')
 PY
 }

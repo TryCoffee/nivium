@@ -57,7 +57,7 @@ PY
   BEFORE=$key go a i "$SETTINGS; shot @/i1.raw; $IMPORT; shot @/i2.raw; do @/copied; ctrl 16; gone 8" $U/cookie.html
   check "what there is to import" "$(says i1)" "5 bookmarks, 1,203 pages of history, 5 passwords"
   check "the keyring was asked for the key" "$(asked)" 1
-  check "what came" "$(says i2)" "Imported 4 bookmarks, 1,203 pages of history, 3 passwords. 1 password was already here. 1 password could not be read."
+  check "what came" "$(says i2)" "Imported 4 bookmarks, 1,203 pages of history, 3 passwords. 1 bookmark was moved into its folder. 1 password was already here. 1 password could not be read."
   check "bookmarks from all folders, ours stays" "$(places '[(u[8:] if u[4]=="s" else u, x["title"]) for u,x in b.items()]')" "[('ours.example/', 'Ours'), ('one.example/', 'One'), ('two.example/', 'Two'), ('three.example/ż', 'Three żółć'), ('http://four.example/', 'Four')]"
   check "same page: visits added, the later date" "$(places '[(h[u]["visits"],h[u]["last"]-T) for u in ("https://old.example/","https://new.example/")]')" "[(8, 0), (6, 1000000)]"
   check "pages the other browser had not yet written to its file" "$(places 'h["https://late.example/"]["visits"]')" 3
@@ -93,13 +93,20 @@ import_wallet_refuses() {   # KWallet stays closed, the keyring has the key
   brave; keys key wallet refuse; BEFORE=$WORK/key go a i "$SETTINGS; $IMPORT; shot @/i9.raw; ctrl 16; gone 8" $U/cookie.html
   check "KWallet does not open, the key in the keyring" "$(says i9)" "$wallet_line"; check "KWallet was asked first" "$(grep -c '^open .*-> -1' "$WORK/wallet") $(asked)" "1 1"
 }
+import_ours() {   # a bookmark in a folder of ours stays there, even if the other browser has it in another folder
+  brave; keys key
+  python3 "$K/bookmarks.py" "$WORK/data-a/browser/places.json" make '{"folders":[[1,"Mine",0]],"bookmarks":[["Two of ours","https://two.example/",1]]}'
+  BEFORE=$WORK/key go a i "$SETTINGS; $IMPORT; wait 3000; shot @/ours.raw; ctrl 16; gone 8" $U/cookie.html
+  check "a bookmark in one of our folders stays where it is, with its name" "$(python3 "$K/bookmarks.py" "$WORK/data-a/browser/places.json" | grep -F two.example | cut -f1)" "Mine/Two of ours"
+  check "and is not counted as moved" "$(says ours | grep -c 'moved into')" 0
+}
 import_damaged() {   # files that make no sense
   brave; kill "$other"; trap unserve EXIT; echo '{' > "$F/Bookmarks"; sleep .3; rm "$F"/History-wal; head -c 50000 /dev/urandom > "$F/History"; local before; before=$(sums)
   BEFORE=$WORK/key go a i "$SETTINGS; $IMPORT; shot @/i7.raw; do @/copied; ctrl 16; gone 8" $U/cookie.html
   check "damaged files: the passwords come" "$(says i7)" "Imported 4 passwords. Bookmarks could not be read. History could not be read. 1 password could not be read."
   check "damaged files: untouched, no copies left" "$(sums | cmp - <(echo "$before") && echo same) $(wc -l < "$WORK/copies")" "same 0"
 }
-long="import_all $long"; import_jobs="import_all import_no_key import_wallet import_wallet_refuses import_damaged"
+long="import_all $long"; import_jobs="import_all import_ours import_no_key import_wallet import_wallet_refuses import_damaged"
 import_sheet() { sheet 1100 import_all/i1 import_all/i2 import_all/i3 import_all/i4 import_all/i5 import_no_key/i6 import_damaged/i7 import_wallet/i8 import_wallet_refuses/i9; mv "$WORK/sheet.png" "$WORK/import.png"; echo "Look at $WORK/import.png: what there is; what came; our login on shop.localhost; nothing new; one page; no key; damaged files; KWallet; KWallet closed."; }
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 together $import_jobs; import_sheet; echo "$fails failed."; exit "$fails"

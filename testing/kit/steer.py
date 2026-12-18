@@ -4,6 +4,10 @@
 #   served N [COUNTx] REGEX  the same, for the pages asked for
 #   exists N FILE            the same, once the file is there
 #   do FILE                  runs this script in the test desktop (its XDG_RUNTIME_DIR, SWAYSOCK), goes on when it has ended
+#   tap X Y W H WORDS        clicks in the middle of these words, which must be on the screen in this box; rtap with the right
+#                            button, mtap with the middle one, stap with Shift, ctap with Ctrl; flip: the switch in the line of
+#                            these words. WORDS|OTHER: those words in the line where the other words are. WORDS +N: N px right
+#                            of them (for words OCR cannot read: white on blue)
 #   gone N                   the same, once nothing of the browser is left
 # At the end it notes what is left of the browser (WORK/left) and stops it. WORK/late: what did not happen in time.
 # How: the probe writes a screenshot into a pipe, which blocks until somebody reads it.
@@ -19,18 +23,36 @@ def left():
     return found
 def lines(file, count, what):
     with open(work + file, errors='replace') as f: return sum(bool(re.search(what, l)) for l in f) >= count
-def run(file):
+def desktop():   # the test desktop's own variables; nothing if that is not certain: never the real one
     env = dict(v.split('=', 1) for v in open('/proc/' + open(work + '/pid').read().strip() + '/environ', errors='replace').read().split('\0') if '=' in v)
     test = {k: env[k] for k in ('XDG_RUNTIME_DIR', 'LATENCY_BENCH', 'SWAYSOCK', 'WAYLAND_DISPLAY') if k in env}
-    # The test desktop's own: never the real one.
-    if test.get('LATENCY_BENCH') != test['XDG_RUNTIME_DIR'] or not test.get('SWAYSOCK', test['XDG_RUNTIME_DIR']).startswith(test['XDG_RUNTIME_DIR'] + '/'): return False
-    return subprocess.run(['bash', file], env=os.environ | test).returncode == 0
+    safe = test.get('LATENCY_BENCH') == test['XDG_RUNTIME_DIR'] and test.get('SWAYSOCK', '').startswith(test['XDG_RUNTIME_DIR'] + '/')
+    return os.environ | test if safe else None
+def run(file):
+    env = desktop(); return env is not None and subprocess.run(['bash', file], env=env).returncode == 0
+TAPS = {'tap': ['left'], 'rtap': ['right'], 'mtap': ['middle'], 'stap': ['left', 'shift'], 'ctap': ['left', 'ctrl'], 'flip': ['left']}
+def tap(how, picture, box, words):
+    kit = os.path.dirname(os.path.realpath(__file__)); env = desktop()
+    ask = lambda *a: subprocess.run([sys.executable, kit + '/screen.py', *a], capture_output=True, text=True).stdout.split()
+    shift = 0
+    if re.fullmatch(r'.* [+-]\d+', words): words, shift = words.rsplit(' ', 1)[0], int(words.rsplit(' ', 1)[1])
+    words, _, line = words.partition('|')
+    if line:   # the line: its middle, then the words within 16 px of it
+        y = ask('find', picture, line, *box); box = [box[0], str(int(y[1]) - 16), box[2], '32'] if y else None
+    place = box and ask('find', picture, words, *box)
+    if place: place = [str(int(place[0]) + shift), place[1]]
+    if place and how == 'flip': place = ask('toggle', picture, place[1], box[0], box[2])
+    return bool(place) and env is not None and subprocess.run([sys.executable, kit + '/pointer.py', *place, *TAPS[how]], env=env).returncode == 0
 gates, script = [], []
 for c in (c.strip().replace('@/', work + '/') for c in (commands + '; end').split(';')):
     word, _, rest = c.partition(' ')
-    if word not in ('until', 'served', 'exists', 'do', 'gone', 'end'): script.append(c); continue
+    if word not in ('until', 'served', 'exists', 'do', 'gone', 'end', *TAPS): script.append(c); continue
     if word == 'end': seconds, met = 5, lambda: not left()
     elif word == 'do': seconds, met = 0, lambda w=rest: run(w)
+    elif word in TAPS:
+        *box, words = rest.split(' ', 4); picture = f'{work}/look-{len(gates)}.raw'; script.append('shot ' + picture)
+        assert all(b.isdigit() for b in box), c
+        seconds, met = 0, lambda h=word, p=picture, b=box, w=words: tap(h, p, b, w)
     else:
         n, _, what = rest.partition(' '); seconds = float(n)
         if word in ('until', 'served'):

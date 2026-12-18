@@ -15,9 +15,6 @@ side_go() {
   for n in $2; do s+="; ctrl 20; wait 500; type ${U#http://}/side.html?n=$n; key 28; until 10 $n loaded; wait 500"; done
   go a side "$s; $SIDE_AWAY; wait 500; $3" "$U/side.html?n=Alpha"
 }
-# side_mark NAME: a line "mark NAME" among the pages' reports; side_between A B: the reports between two marks.
-side_mark() { echo "sleep .3; echo 'mark $1' >> '$WORK/log'" > "$WORK/mark-$1"; echo "do @/mark-$1"; }
-side_between() { awk -v a="mark $1" -v b="mark $2" '$0 == b {on=0} on {print} $0 == a {on=1}' "$WORK/log"; }
 # What a picture shows: side_page: the page in front; side_names: the tabs' titles; side_bar: whether the bar is open.
 side_page() { local c is; is=$(S colour "$WORK/$1.raw" 1500 1100); for c in $SIDE_COLOURS; do [ "$(S begins "$WORK/$1.raw" 1100 "${c#*:}")" ] && { echo "${c%%:*}"; return; }; done; echo "none ($is)"; }
 side_names() { S rows "$WORK/$1.raw" 40 52 180 290 | sed -E 's/\|?New tab$//'; }
@@ -28,7 +25,7 @@ side_bar() {   # an open bar's shadow lies on the page: its own colour begins up
 slim='side_slim = true\n'
 MOUSE=' (mousedown|mouseup|click|contextmenu|mousemove) '
 side_hover() {   # opens over the page, shuts again; the page keeps its size and the keyboard
-  side_go "$slim" "Bravo Charlie" "move 800 300; click; wait 300; type ab; wait 400; $SIDE_AWAY; wait 500; shot @/rest.raw; $(side_mark hover); move 30 300; wait 600; shot @/open.raw; $SIDE_AWAY; wait 600; shot @/shut.raw; type cd; wait 700; $(side_mark end)"
+  side_go "$slim" "Bravo Charlie" "move 800 300; click; wait 300; type ab; wait 400; $SIDE_AWAY; wait 500; shot @/rest.raw; $(mark hover); move 30 300; wait 600; shot @/open.raw; $SIDE_AWAY; wait 600; shot @/shut.raw; type cd; wait 700; $(mark end)"
   local i marks=; for i in 0 1 2; do [ "$(S drawn "$WORK/rest.raw" 17 $((SIDE_Y[i] - 10)) 20 20)" -gt 10 ] && marks+=1; done
   check "side tabs at rest: marks, no titles, the page beside them" "$marks '$(side_names rest)' $(side_bar rest)" "111 '' shut"
   check "the page's width" "$(sed '/^mark hover$/,$d' "$WORK/log" | grep 'Charlie width' | tail -1 | cut -d' ' -f4)" $((2560 - SIDE_REST))
@@ -36,16 +33,16 @@ side_hover() {   # opens over the page, shuts again; the page keeps its size and
   check "the + at rest is as big as when open" "$a, $([ "${a% *}" -ge 8 ] && echo big enough)" "$b, big enough"
   check "the pointer on them: they open over the page, with titles" "$(side_bar open) $(side_names open)" "open Alpha|Bravo|Charlie"
   check "the pointer away: shut, the page is all there" "$(side_bar shut) '$(side_names shut)'" "shut ''"
-  check "the page's size never changed" "$(side_between hover end | grep -c ' width ')" 0
-  check "typing goes on in the page" "$(side_between hover end | grep 'typed' | tail -1)" "side Charlie typed abcd"
+  check "the page's size never changed" "$(between hover end | grep -c ' width ')" 0
+  check "typing goes on in the page" "$(between hover end | grep 'typed' | tail -1)" "side Charlie typed abcd"
 }
 side_click() {   # in the opened bar, beyond the strip: the page beneath must not get it
-  side_go "$slim" "Bravo Charlie" "$(side_mark bar); move 30 ${SIDE_Y[0]}; wait 500; move 150 ${SIDE_Y[0]}; wait 150; click; wait 900; shot @/tab.raw; move 150 1000; wait 200; click; wait 600; shot @/empty.raw; $(side_mark page); $SIDE_AWAY; wait 800; move 150 1100; wait 600; click; wait 500; $(side_mark end)"
+  side_go "$slim" "Bravo Charlie" "$(mark bar); move 30 ${SIDE_Y[0]}; wait 500; move 150 ${SIDE_Y[0]}; wait 150; click; wait 900; shot @/tab.raw; move 150 1000; wait 200; click; wait 600; shot @/empty.raw; $(mark page); $SIDE_AWAY; wait 800; move 150 1100; wait 600; click; wait 500; $(mark end)"
   check "a click on a tab in the opened bar selects it" "$(side_page tab) $(side_bar tab)" "Alpha open"
   check "a click on its empty part does nothing" "$(side_page empty) $(side_bar empty) $(side_names empty)" "Alpha open Alpha|Bravo|Charlie"
-  check "the page beneath gets neither" "$(side_between bar page | grep -cE "$MOUSE")" 0
+  check "the page beneath gets neither" "$(between bar page | grep -cE "$MOUSE")" 0
   # The same place once the bar is shut: the page does get that one, so the check above would have seen it.
-  check "with the bar shut, the same place is the page's" "$(side_between page end | grep -oE 'Alpha mousedown [0-9]+')" "Alpha mousedown $((150 - SIDE_REST))"
+  check "with the bar shut, the same place is the page's" "$(between page end | grep -oE 'Alpha mousedown [0-9]+')" "Alpha mousedown $((150 - SIDE_REST))"
 }
 side_close() {   # the close buttons; three quick clicks at one place close three tabs
   side_go "$slim" "Bravo Charlie Delta Echo" "move 30 ${SIDE_Y[1]}; wait 500; shot @/five.raw; move 230 ${SIDE_Y[1]}; wait 150; click; wait 900; shot @/four.raw; click; wait 70; click; wait 70; click; wait 1000; shot @/one.raw; $SIDE_AWAY; wait 800; shot @/closed.raw"
@@ -71,16 +68,16 @@ side_tap() {   # press and release at once, then away: nothing is dragged along
   check "and the tabs' order is as it was" "$(side_names order)" "Alpha|Bravo|Charlie"
 }
 side_still() {   # no animations: each picture is taken about 150 ms after the pointer moved
-  side_go "${slim}animations = false\n" "Bravo Charlie" "shot @/rest.raw; $(side_mark hover); move 30 300; shot @/open.raw; $SIDE_AWAY; shot @/shut.raw; wait 300; $(side_mark end)"
+  side_go "${slim}animations = false\n" "Bravo Charlie" "shot @/rest.raw; $(mark hover); move 30 300; shot @/open.raw; $SIDE_AWAY; shot @/shut.raw; wait 300; $(mark end)"
   check "without animations: shut, open with titles, shut" "$(side_bar rest), $(side_bar open) $(side_names open), $(side_bar shut) '$(side_names shut)'" "shut, open Alpha|Bravo|Charlie, shut ''"
-  check "without animations: the page's size never changed" "$(side_between hover end | grep -c ' width ')" 0
+  check "without animations: the page's size never changed" "$(between hover end | grep -c ' width ')" 0
 }
 side_wide() {   # side_slim off: as it always was
-  side_go 'side_slim = false\n' "Bravo Charlie" "shot @/rest.raw; $(side_mark hover); move 30 300; wait 600; shot @/open.raw; $SIDE_AWAY; wait 600; $(side_mark end)"
+  side_go 'side_slim = false\n' "Bravo Charlie" "shot @/rest.raw; $(mark hover); move 30 300; wait 600; shot @/open.raw; $SIDE_AWAY; wait 600; $(mark end)"
   local x; x=$(S begins "$WORK/rest.raw" 1100 b6c6f4)
   check "not slim: titles, and the page beside the whole bar" "$(side_names rest) $([ "${x:-0}" -ge $((SIDE_OPEN - 2)) ] && [ "${x:-0}" -le $((SIDE_OPEN + 2)) ] && echo beside || echo "from ${x:-nowhere}")" "Alpha|Bravo|Charlie beside"
   check "not slim: the page's width" "$(grep 'Charlie width' "$WORK/log" | tail -1 | cut -d' ' -f4)" $((2560 - SIDE_OPEN))
-  check "not slim: the pointer changes nothing" "$(S begins "$WORK/open.raw" 1100 b6c6f4) $(side_between hover end | grep -c ' width ')" "$x 0"
+  check "not slim: the pointer changes nothing" "$(S begins "$WORK/open.raw" 1100 b6c6f4) $(between hover end | grep -c ' width ')" "$x 0"
 }
 long="side_close $long"; side_jobs="side_hover side_click side_close side_menu side_drag side_tap side_still side_wide"
 side_sheet() {

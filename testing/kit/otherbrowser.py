@@ -12,8 +12,8 @@ def bookmark(url, name): return {'type': 'url', 'name': name, 'url': url, 'date_
 def folder(name, *children): return {'type': 'folder', 'name': name, 'children': children, 'date_added': str(T)}
 def make(path, port, whole):
     os.makedirs(path)
-    bar = folder('Bookmarks bar', bookmark('https://one.example/', 'One'), folder('A', bookmark('https://two.example/', 'Two'),
-        folder('B', bookmark('https://three.example/ż', 'Three żółć'), bookmark('https://one.example/', 'One again'), bookmark('javascript:alert(1)', 'a script'))))
+    bar = folder('Bookmarks bar', bookmark('https://one.example/', 'One'), folder('Work', bookmark('https://two.example/', 'Two'),
+        folder('Inner', bookmark('https://three.example/ż', 'Three żółć'), bookmark('https://one.example/', 'One again'), bookmark('javascript:alert(1)', 'a script'))))
     roots = {'bookmark_bar': bar, 'other': folder('Other', bookmark('https://ours.example/', 'Theirs')), 'synced': folder('Mobile', bookmark('http://four.example/', 'Four'))}
     with open(path + '/Bookmarks', 'w') as f: json.dump({'checksum': '', 'roots': roots, 'version': 1}, f)
 

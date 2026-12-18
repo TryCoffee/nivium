@@ -1,0 +1,19 @@
+<!doctype html><meta charset=utf-8><title>transfer</title>
+<style>body{margin:0;font:24px sans-serif;background:#f4e6a0}div,input,img,a,p,textarea{position:absolute;left:40px}
+#drop{top:40px;width:500px;height:200px;background:#b6c6f4}#edit{top:280px;width:500px;height:120px;background:#fff}
+#file{top:440px}img{top:520px;width:160px;height:160px}a{top:720px}p{top:780px;margin:0}#text{top:840px;width:500px;height:80px}</style>
+<div id=drop>drop here</div><div id=edit contenteditable></div><input id=file type=file multiple>
+<img id=pic src=picture.svg alt=picture><a id=link href="/widgets.html?dragged">a link to drag</a><p id=words>Some words to select</p>
+<textarea id=text></textarea><script>
+// What other programs give the page, by dragging or the clipboard, and what it gets from the page: each event
+// is told to the kit's log as "transfer EVENT ...".
+const rep=s=>navigator.sendBeacon('/log','transfer '+s);
+const what=d=>[...d.types].join(',')+' files='+[...d.files].map(f=>f.name+':'+f.size).join(',');
+let over=0;drop.ondragenter=e=>rep('dragenter '+[...e.dataTransfer.types].join(','));
+drop.ondragover=e=>{e.preventDefault();e.dataTransfer.dropEffect='copy';if(!over++)rep('dragover')};
+drop.ondrop=e=>{e.preventDefault();const d=e.dataTransfer;rep('drop '+what(d)+' text='+JSON.stringify(d.getData('text/plain').slice(0,200))+' uri='+JSON.stringify(d.getData('text/uri-list').slice(0,200)))};
+file.onchange=()=>rep('file '+[...file.files].map(f=>f.name+':'+f.size).join(','));
+addEventListener('paste',e=>{const d=e.clipboardData;rep('paste '+what(d)+' text='+JSON.stringify(d.getData('text/plain').slice(0,200))+' html='+JSON.stringify(d.getData('text/html').slice(0,200)))},true);
+edit.oninput=()=>rep('edited '+JSON.stringify(edit.innerHTML.slice(0,300)));text.oninput=()=>rep('typed '+text.value);
+addEventListener('load',()=>rep('loaded'))
+</script>
