@@ -120,7 +120,7 @@ impl Settings {
         let base = std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-        Some(base.join(crate::NAME.to_lowercase()).join("settings.toml"))
+        Some(base.join(crate::ID).join("settings.toml"))
     }
 
     pub fn load() -> Self {

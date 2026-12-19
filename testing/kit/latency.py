@@ -1,8 +1,9 @@
-# Median and p95 (ms) of the typing and click samples of bench runs whose name (or path) begins with each argument.
+# Median and p95 (ms) of the typing and click samples of bench runs whose path begins with each argument
+# (relative ones: in $RAW, the bench's results).
 import collections, glob, os, sys
 for pat in sys.argv[1:]:
     d=collections.defaultdict(list); lost=0
-    for f in sorted(glob.glob(os.path.join('',pat+'*.txt'))):
+    for f in sorted(glob.glob(os.path.join(os.environ.get('RAW', ''),pat+'*.txt'))):
         for i,l in enumerate(open(f)):
             n,v=l.split()
             if v=='lost': lost+=1

@@ -12,7 +12,7 @@ pub fn make_default() -> Result<(), String> {
         "[Desktop Entry]\nType=Application\nName={}\nGenericName=Web Browser\nComment=Browse the web\nExec=\"{}\" %u\nIcon=web-browser\nTerminal=false\nCategories=Network;WebBrowser;\nMimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;\nStartupWMClass={}\n",
         crate::NAME,
         program.display(),
-        crate::NAME.to_lowercase(),
+        crate::ID,
     );
     std::fs::write(folder.join(NAME), entry).map_err(|e| e.to_string())?;
     // Our own children must not keep Chromium's files.

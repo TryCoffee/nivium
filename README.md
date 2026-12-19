@@ -1,8 +1,8 @@
-# Browser (working name)
+# The Browser
 
 A minimal, private and fast browser where you choose the engine (Chromium, Servo, Ladybird), also
-per site. Chromium (CEF) and Servo show real pages; Ladybird is not connected yet. Vault note:
-`Resources/multi-engine-browser.md`.
+per site. Chromium (CEF) and Servo show real pages; Ladybird is not connected yet. Linux (Wayland) only
+so far.
 
 ## Layout
 
@@ -248,7 +248,9 @@ picture where every pixel differs takes 10 ms per million pixels, not 4.
 
 ## Testing without touching the desktop
 
-`testing/kit`: run with `bash`, `WORK` is a scratch folder, `B` the browser to test.
+`testing/kit`: run with `bash`, `WORK` is a scratch folder, `B` the browser to test. The kit needs
+`browser-latency` (a headless sway with an input probe) next to this folder: a separate project, not
+published (yet).
 
 - `all.sh [quick]`: everything that worked must still work: `regress.sh`, `leave.sh`, `import.sh`, `settings.sh` and
   `side.sh` side by side (each check in its own folder, desktop and web server port), the typing test alone afterwards.
@@ -299,3 +301,15 @@ In a real page, after that fix, runs interleaved:
   bookmarks (imported ones lose theirs); cursors that are a page's own picture (the arrow stands in).
 - Display scaling other than 1.
 - Linux/Wayland only. Data: `$XDG_DATA_HOME/browser/chromium`.
+
+## License
+
+The Browser is free software under the [GNU General Public License, version 3](LICENSE)
+(GPL-3.0-only). Two files change other projects, and stay under those projects' licenses as well:
+
+- `engines/cef/fingerprint.patch` changes Chromium and CEF: BSD-3-Clause, as they are.
+- `engines/servo/servo.patch` changes crates of Servo: MPL-2.0, as Servo is.
+
+Not part of this repository: what the browser downloads while it runs (uBlock Origin's scripts and
+lists, GPL-3.0; the other filter lists have their own licenses). Rust crates it uses keep their own
+licenses; all of them may be combined with the GPL (Brave's `adblock` and Servo are MPL-2.0).

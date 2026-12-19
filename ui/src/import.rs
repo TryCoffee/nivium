@@ -284,7 +284,7 @@ struct Copied(PathBuf);
 
 /// The folders' names begin with this, then comes our process number.
 fn copies() -> String {
-    format!("{}-import-", crate::NAME.to_lowercase())
+    format!("{}-import-", crate::ID)
 }
 
 impl Copied {

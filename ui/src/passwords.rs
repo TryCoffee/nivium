@@ -81,7 +81,7 @@ async fn key(create: bool) -> Result<[u8; 32], String> {
     if collection.is_locked().await.map_err(no)? {
         collection.unlock(None).await.map_err(no)?;
     }
-    let attributes = HashMap::from([("application", crate::NAME.to_lowercase()), ("purpose", "passwords".into())]);
+    let attributes = HashMap::from([("application", crate::ID.to_owned()), ("purpose", "passwords".to_owned())]);
     let found = collection.search_items(&attributes).await.map_err(no)?;
     if let Some(item) = found.first() {
         if item.is_locked().await.map_err(no)? {

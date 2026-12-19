@@ -41,8 +41,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use style::Look;
 
-/// Working name; one place to change it.
-pub const NAME: &str = "Browser";
+/// The name people see.
+pub const NAME: &str = "The Browser";
+/// The name of its folders, of its key in the keyring and of its windows to the desktop. It must stay as it
+/// is: settings, passwords and history are found by it.
+pub const ID: &str = "browser";
 
 pub const ADDRESS: &str = "address";
 pub const NEW_TAB_SEARCH: &str = "new-tab-search";
