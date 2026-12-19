@@ -719,7 +719,7 @@ impl App {
         }
         let mut app = Self { windows: Default::default(), shared, used: None, quitting: None };
         let last = windows.len() - 1;
-        let mut tasks = vec![iced::system::theme().map(|mode| Message::SystemDark(mode == iced::theme::Mode::Dark))];
+        let mut tasks = vec![];
         for (i, tabs) in windows.into_iter().enumerate() {
             // An address given opens in the window opened last, which the desktop shows in front.
             let url = url.take_if(|_| i == last);
@@ -1063,7 +1063,8 @@ impl App {
             Subscription::run(less_motion).map(Message::LessMotion),
             iced::event::listen_with(window_events),
             window::close_requests().map(|id| Message::In(id, Box::new(Message::CloseWindow))),
-            iced::system::theme_changes().map(|mode| Message::SystemDark(mode == iced::theme::Mode::Dark)),
+            // Not the toolkit's: each new window reports its own guess, light where it cannot know.
+            Subscription::run(system_dark).map(Message::SystemDark),
         ])
     }
 }
@@ -2749,6 +2750,26 @@ fn less_motion() -> impl iced::futures::Stream<Item = bool> {
                 if [APPEARANCE, GNOME].contains(&(change.namespace(), change.key())) {
                     break;
                 }
+            }
+        }
+    })
+}
+
+/// Whether the desktop prefers dark, now and whenever that changes; dark where it says nothing.
+fn system_dark() -> impl iced::futures::Stream<Item = bool> {
+    use ashpd::desktop::settings::{ColorScheme, Settings};
+    iced::stream::channel(4, async |mut output| {
+        let Ok(portal) = Settings::new().await else { return };
+        let dark = |scheme| scheme != ColorScheme::PreferLight;
+        if let Ok(scheme) = portal.color_scheme().await
+            && output.send(dark(scheme)).await.is_err()
+        {
+            return;
+        }
+        let Ok(mut changes) = portal.receive_color_scheme_changed().await else { return };
+        while let Some(scheme) = changes.next().await {
+            if output.send(dark(scheme)).await.is_err() {
+                return;
             }
         }
     })
