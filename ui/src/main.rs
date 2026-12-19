@@ -713,7 +713,9 @@ impl App {
             places::forget_history();
         }
         let mut url = std::env::args().nth(1).map(|a| address::resolve(&a, shared.settings.search));
-        let mut windows = if shared.settings.restore_tabs && !shared.settings.clear_on_exit { session::take() } else { session::forget(); vec![] };
+        let kept = if shared.settings.restore_tabs && !shared.settings.clear_on_exit { session::take() } else { session::forget(); Default::default() };
+        shared.closed = kept.closed.into_iter().map(Closed::Window).collect();
+        let mut windows = kept.windows;
         if windows.is_empty() {
             windows.push(vec![]);
         }
@@ -979,10 +981,10 @@ impl App {
         {
             q.left.remove(at);
             if !tabs.is_empty() {
-                q.closed.push(tabs.clone());
+                q.closed.push(tabs);
             }
-        }
-        if !tabs.is_empty() {
+        } else if !tabs.is_empty() {
+            // Closed by the user: it comes back with Ctrl+Shift+T only, also after the next start.
             self.shared.closed.push(Closed::Window(tabs));
         }
         if self.quitting.is_some() {
@@ -1040,7 +1042,8 @@ impl App {
         places::flush();
         let s = &mut self.shared;
         if s.settings.restore_tabs && !s.settings.clear_on_exit {
-            session::save(&windows);
+            let closed: Vec<_> = s.closed.iter().filter_map(|c| if let Closed::Window(tabs) = c { Some(tabs.clone()) } else { None }).collect();
+            session::save(&windows, &closed);
         } else {
             session::forget();
         }
@@ -2755,12 +2758,13 @@ fn less_motion() -> impl iced::futures::Stream<Item = bool> {
     })
 }
 
-/// Whether the desktop prefers dark, now and whenever that changes; dark where it says nothing.
+/// Whether the desktop prefers dark, now and whenever that changes. "No preference" is light, as elsewhere;
+/// without the desktop's settings at all it stays as it starts (dark).
 fn system_dark() -> impl iced::futures::Stream<Item = bool> {
     use ashpd::desktop::settings::{ColorScheme, Settings};
     iced::stream::channel(4, async |mut output| {
         let Ok(portal) = Settings::new().await else { return };
-        let dark = |scheme| scheme != ColorScheme::PreferLight;
+        let dark = |scheme| scheme == ColorScheme::PreferDark;
         if let Ok(scheme) = portal.color_scheme().await
             && output.send(dark(scheme)).await.is_err()
         {

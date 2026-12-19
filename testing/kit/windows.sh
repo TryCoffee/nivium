@@ -69,6 +69,17 @@ win_restore() {   # restore_tabs: both windows come back with their tabs
   go a r "until 15 3x win [ABC] loaded; wait 2500; $(windows back); shot @/back.raw"
   check "restoring: both windows, with their tabs (in any order)" "$(count_wins back) $(printf '%s\n' "$(tabs back 0 1280)" "$(tabs back 1280 1100)" | sort | tr '\n' ' ')" "2 TabA|TabB TabC "
 }
+win_closed() {   # restore_tabs: a window closed by its X is kept, does not open by itself, Ctrl+Shift+T brings it back once
+  config r 'https_only = false\nrestore_tabs = true\n'
+  go a r "until 15 win A loaded; wait 500; ctrl 20; wait 500; $(win_open B); $NEWWIN; $(windows both); $X1; wait 1500; $(windows one); move 2534 24; click; gone 8" "$(W A)"
+  check "two windows; the one with pages closed by its X first, then the empty one" "$(count_wins both) $(count_wins one)" "2 1"
+  go a r "wait 4000; $(windows start); shot @/start.raw; $(mark key); ctrlshift 20; until 10 2x win [AB] loaded; wait 1500; $(windows reopened); shot @/reopened.raw; ctrl 16; gone 8"
+  check "started again: one empty window, nothing opened by itself" "$(count_wins start) $(sed '/^mark key$/,$d' "$WORK/log" | grep -c loaded)" "1 0"
+  check "Ctrl+Shift+T: the closed window, with both pages" "$(count_wins reopened) $(printf '%s\n' "$(tabs reopened 0 1280)" "$(tabs reopened 1280 1100)" | grep -c 'TabA|TabB')" "2 1"
+  go a r "until 15 2x win [AB] loaded; wait 2000; $(windows again); shot @/again.raw; $(mark key); ctrlshift 20; wait 3000; $(windows after)"
+  check "after quitting with it open: restored as usual" "$(count_wins again) $(tabs again 0 2560 | grep -c 'TabA|TabB')" "1 1"
+  check "and Ctrl+Shift+T does not open it a second time" "$(count_wins after) $(between key end | grep -c 'loaded')" "1 0"
+}
 win_again() {   # the browser started again while it runs
   go a http "until 15 win A loaded; wait 500; $(again plain); $(windows plain); move 200 260; click; wait 500; $(again address "$(W Z)"); until 10 win Z loaded; wait 1000; $(windows address); shot @/again.raw" "$(W A)"
   check "started again without an address: a new window" "$(count_wins plain)" 2
@@ -92,7 +103,7 @@ win_full() {   # F11 in window 2
 S() { python3 "$K/screen.py" "$@"; }
 # tabs SHOT X W: the tabs' titles there, without spaces (OCR glues "Tab A")
 tabs() { S tabs "$WORK/$1.raw" $2 $3 | tr -d ' '; }
-long="win_quit win_restore win_unsaved $long"; windows_jobs="win_new win_link win_move win_close win_unsaved win_quit win_restore win_again win_setting win_last win_full"
+long="win_quit win_restore win_unsaved $long"; windows_jobs="win_new win_link win_move win_close win_unsaved win_quit win_restore win_closed win_again win_setting win_last win_full"
 windows_sheet() { sheet 1100 win_new/two win_move/menu win_move/moved win_unsaved/asked win_quit/q1 win_quit/q2 win_restore/back win_again/again win_full/full; mv "$WORK/sheet.png" "$WORK/windows.png"; echo "Look at $WORK/windows.png: two windows; tab menu; moved; asked; quitting asked; second question; restored; started again; fullscreen."; }
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 together $windows_jobs; windows_sheet; echo "$fails failed."; exit "$fails"
