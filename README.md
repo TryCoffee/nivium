@@ -48,6 +48,12 @@ unless a page you opened asks for it.
 > you build it yourself, and its Chromium engine takes hours to build the first time. Windows and macOS
 > versions are planned.
 
+> [!NOTE]
+> **Made with a lot of help from an AI.** One human decided what it should do, tried every version and said
+> "no, again" a lot; an AI wrote most of the code. If the words "AI slop" are already forming in your head,
+> this is not your browser, and that's fine: Firefox is lovely. If you would rather judge it by whether it
+> works, the tests are in [`testing/kit`](testing/kit), all 178 of them.
+
 ## What makes it different
 
 - **Two engines in one browser.** Every tab can use another engine, and a site you have chosen an engine for
