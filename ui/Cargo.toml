@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# For testing: the update check asks where THE_BROWSER_RELEASES says (`updates.rs`). Never in a release.
+fake-updates = []
+
 [dependencies]
 # iced's development branch, pinned.
 iced = { git = "https://github.com/iced-rs/iced", rev = "1778a675d3183f40c2e7cc2ab3234fe03cdba734", default-features = false, features = [

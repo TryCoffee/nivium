@@ -1,9 +1,13 @@
 # Serves the test pages on 127.0.0.1 and logs what they report. usage: server.py PAGES LOG [PORTFILE]
 # With PORTFILE on a free port, written there; else on 8123. Pages say 8123 and get the real one.
-import http.server,sys,os
+import http.server,sys,os,json
 os.chdir(sys.argv[1]); log,served=(open(sys.argv[2]+x,'a',buffering=1) for x in ('','.served'))   # .served: which pages were asked for
 class H(http.server.SimpleHTTPRequestHandler):
     def do_GET(s):
+        if s.path.partition('?')[0]=='/release':   # a release as GitHub's API describes it, for the update check (a build with fake-updates)
+            v=s.path.partition('?')[2] or '9.9.9'; host=f'http://sub.news.localhost:{server.server_port}'
+            b=json.dumps({'tag_name':'v'+v,'html_url':host+'/release.html','draft':False,'prerelease':False,'assets':[{'browser_download_url':host+'/The_Browser.AppImage'}]}).encode()
+            s.send_response(200); s.send_header('Content-Type','application/json'); s.send_header('Content-Length',str(len(b))); s.end_headers(); s.wfile.write(b); return
         if s.path=='/redir': s.send_response(302); s.send_header('Location','https://www.google-analytics.com/analytics.js?r'); s.end_headers(); return
         if s.path.startswith('/ck'):   # what cookies come with a request, and one set by the server
             log.write(f"server got {s.path[3:]}={s.headers.get('Cookie') or 'none'}\n")

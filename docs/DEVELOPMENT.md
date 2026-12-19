@@ -154,6 +154,13 @@ How The Browser is built, why it is built that way, and how to test it. For what
   selected text uses the user's engine. Ctrl+P and Ctrl+S go to the page first (`engine::PageKey`).
 - Chromium's own windows do not say what they are (the developer tools): the compositor
   is told before one comes (`ToCompositor::DevTools`). "Leave this page?" is a question of ours.
+- `ui/src/updates.rs`: whether a newer version is out, from the GitHub releases (Settings > General, on by default):
+  once a day, the first time a minute after the start, over Chromium's network stack without cookies; drafts,
+  prereleases and a 404 (the project still private) say nothing. Nothing is installed: a dot on the menu button,
+  "Update to VERSION" in the menu, and a line in the settings with what fits how it was installed (AppImage,
+  package, source). Kept in `updates.json` in the data folder. A build with the feature `fake-updates` asks where
+  `THE_BROWSER_RELEASES` says; the kit's server has `/release?VERSION`, and its configs switch the check off
+  unless a test switches it on.
 - `ui/src/places.rs`: history and bookmarks for every engine, `$XDG_DATA_HOME/browser/places.json`,
   written every few seconds off the UI thread. Private tabs record nothing; "clear data on exit" clears
   history (not bookmarks) on quit and again at the next start. The address bar's list (`Offer`): open

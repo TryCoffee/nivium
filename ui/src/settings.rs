@@ -42,6 +42,8 @@ pub struct Settings {
     pub glass: bool,
     /// The tabs of the last session come back at the start.
     pub restore_tabs: bool,
+    /// Once a day, GitHub is asked whether a newer version is out (`updates.rs`).
+    pub check_updates: bool,
     /// Zoom per site, where it is not 100 %.
     pub site_zoom: BTreeMap<String, f32>,
     /// Tabs in a column on the left, not along the top.
@@ -86,6 +88,7 @@ impl Default for Settings {
             animations: true,
             glass: false,
             restore_tabs: false,
+            check_updates: true,
             site_zoom: BTreeMap::new(),
             side_tabs: false,
             side_width: 240.0,

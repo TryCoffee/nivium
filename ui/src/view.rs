@@ -226,8 +226,12 @@ impl Browser {
         ]
         .spacing(2);
         let menu = popover(
-            icon_button(look, Icon::Menu, 18.0).on_press(Message::Toggle(Popup::Menu)),
-            (self.popup == Some(Popup::Menu)).then(|| self.menu(look)),
+            stack![
+                icon_button(look, Icon::Menu, 18.0).on_press(Message::Toggle(Popup::Menu)),
+                // A newer version is out.
+                app.update.as_ref().map(|_| container(container(space().width(7).height(7)).style(look.bar(look.accent))).align_right(30).padding(Padding { top: 4.0, right: 4.0, ..Padding::ZERO })),
+            ],
+            (self.popup == Some(Popup::Menu)).then(|| self.menu(app, look)),
         )
         .position(popover::Position::Bottom)
         .gap(6)
@@ -1104,7 +1108,7 @@ impl Browser {
         popup_box(look, column![row![container(title).width(Fill), clear].align_y(Alignment::Center), list].spacing(8), 360.0)
     }
 
-    fn menu(&self, look: Look) -> Element<'_, Message> {
+    fn menu<'a>(&'a self, app: &'a Shared, look: Look) -> Element<'a, Message> {
         let item = |label: &'static str, keys: &'static str, message: Message| {
             button(row![text(label).size(13).width(Fill), text(keys).size(12).color(look.muted)].align_y(Alignment::Center))
                 .padding(Padding { top: 7.0, right: 10.0, bottom: 7.0, left: 10.0 })
@@ -1124,6 +1128,10 @@ impl Browser {
         popup_box(
             look,
             column![
+                app.update.as_ref().map(|u| {
+                    let label = text(format!("Update to {}", u.version)).size(13).color(look.accent).width(Fill);
+                    button(label).padding(Padding { top: 7.0, right: 10.0, bottom: 7.0, left: 10.0 }).width(Fill).style(look.row(false)).on_press(Message::OpenRelease(u.page.clone()))
+                }),
                 item("New tab", "Ctrl+T", Message::NewTab { private: false }),
                 item("New window", "Ctrl+N", Message::NewWindow),
                 item("New private tab", "Ctrl+Shift+P", Message::NewTab { private: true }),
@@ -1258,6 +1266,7 @@ impl Browser {
                         motion::switch(look, s.restore_tabs).on_toggle(|on| Message::Set(SettingChange::RestoreTabs(on))).boxed()),
                 ];
                 let mut groups = vec![(None, start)];
+                groups.push((Some("Updates"), self.update_lines(app, look)));
                 if !app.imports.is_empty() {
                     let lines = app.imports.iter().map(|i| {
                         let control = match i.state {
@@ -1359,6 +1368,33 @@ impl Browser {
             ],
             Category::Filters | Category::Passwords | Category::Bookmarks | Category::History => vec![],
         }
+    }
+}
+
+impl Browser {
+    /// The running version, whether to check for newer ones, and a newer one if it is out.
+    fn update_lines<'a>(&'a self, app: &'a Shared, look: Look) -> Vec<Part<'a>> {
+        use crate::updates::{Installed, VERSION, installed};
+        let small = |label: &'static str, message: Message| button(text(label).size(13)).padding(Padding::from([6, 12])).style(look.row(false)).on_press(message);
+        let mut lines = vec![
+            setting(look, format!("Version {VERSION}"), "", space().boxed()),
+            setting(look, "Check for updates", "Once a day, the browser asks GitHub whether a newer version is out. GitHub sees your address, nothing else.",
+                motion::switch(look, app.settings.check_updates).on_toggle(|on| Message::Set(SettingChange::CheckUpdates(on))).boxed()),
+        ];
+        if let Some(u) = &app.update {
+            let (hint, download) = match installed() {
+                Installed::AppImage => ("Your AppImage can update itself (AppImageUpdate), or download the new one.", Some(u.appimage.clone().unwrap_or_else(|| u.page.clone()))),
+                Installed::Package => ("Its packages for Arch, Fedora and Debian are on its page; your system's package manager installs them.", Some(u.page.clone())),
+                Installed::Source => ("Its source and what changed are on its page.", None),
+            };
+            let mut buttons = row![].spacing(8);
+            if let Some(url) = download {
+                buttons = buttons.push(small("Download", Message::OpenRelease(url)));
+            }
+            buttons = buttons.push(small("What's new", Message::OpenRelease(u.page.clone()))).push(small("Not now", Message::PutOffUpdate));
+            lines.push(setting(look, format!("{} {} is out", crate::NAME, u.version), hint, buttons.boxed()));
+        }
+        lines
     }
 }
 

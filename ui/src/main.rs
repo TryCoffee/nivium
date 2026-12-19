@@ -28,6 +28,7 @@ mod remote;
 mod settings;
 mod site;
 mod style;
+mod updates;
 mod view;
 
 use engine::{Command, EngineKind, Engines, Event as EngineEvent, ViewId};
@@ -372,6 +373,8 @@ pub struct Shared {
     pub downloads_news: bool,
     /// Closing the last window was asked for while downloads run; asking again closes.
     pub quit_asked: bool,
+    /// A newer version that is out, the user not having put it off.
+    pub update: Option<updates::Release>,
     engines: Engines,
     /// Recently closed (not private) tabs and windows, newest last.
     closed: Vec<Closed>,
@@ -589,6 +592,12 @@ pub enum Message {
     PinExtension(String, bool),
     /// A page of Chromium's own, or any other in a new tab.
     OpenNew(&'static str),
+    /// A newer version is out.
+    UpdateFound(updates::Release),
+    /// Its page (what is new, its files), in a new tab.
+    OpenRelease(String),
+    /// "Not now": this version is not shown again.
+    PutOffUpdate,
 
     /// Opens the settings, or brings them to the front, at this category.
     OpenSettings(Category),
@@ -655,6 +664,7 @@ pub enum SettingChange {
     SideSlim(bool),
     SearchSuggestions(bool),
     RestoreTabs(bool),
+    CheckUpdates(bool),
     StartPicture(settings::StartPicture),
     StartSites(bool),
     StartClock(bool),
@@ -722,6 +732,7 @@ impl App {
         if windows.is_empty() {
             windows.push(vec![]);
         }
+        shared.update = updates::known().filter(|_| shared.settings.check_updates);
         let mut app = Self { windows: Default::default(), shared, used: None, quitting: None };
         let last = windows.len() - 1;
         let mut tasks = vec![];
@@ -880,6 +891,7 @@ impl App {
                 }
             }
             Message::SceneShown => self.shared.scene_before = None,
+            Message::UpdateFound(release) => self.shared.update = Some(release).filter(|_| self.shared.settings.check_updates),
             _ => {}
         }
         Task::none()
@@ -1066,6 +1078,8 @@ impl App {
         Subscription::batch([
             if clock { Subscription::run(clock::minutes).map(|_| Message::Minute) } else { Subscription::none() },
             Subscription::run(engine_events),
+            // Off: not a single request.
+            if self.shared.settings.check_updates { Subscription::run(updates::watch).map(Message::UpdateFound) } else { Subscription::none() },
             Subscription::run(less_motion).map(Message::LessMotion),
             iced::event::listen_with(window_events),
             window::close_requests().map(|id| Message::In(id, Box::new(Message::CloseWindow))),
@@ -1100,6 +1114,7 @@ impl Shared {
             imports: vec![],
             downloads_news: false,
             quit_asked: false,
+            update: None,
             engines,
             closed: vec![],
             settings,
@@ -2532,6 +2547,15 @@ impl Browser {
                 toggle_site(&mut app.settings.unpinned, id, !pin);
                 app.save();
             }
+            Message::OpenRelease(url) => {
+                self.popup = None;
+                return self.open_like(app, url, false, None);
+            }
+            Message::PutOffUpdate => {
+                if let Some(update) = app.update.take() {
+                    updates::put_off(&update.version);
+                }
+            }
             Message::OpenNew(url) => {
                 if let Some(i) = self.tabs.iter().position(|t| t.page == Page::Web && t.url == url) {
                     self.select(app, i);
@@ -2608,6 +2632,11 @@ impl Browser {
                     SettingChange::SideSlim(on) => s.side_slim = on,
                     SettingChange::SearchSuggestions(on) => s.search_suggestions = on,
                     SettingChange::RestoreTabs(on) => s.restore_tabs = on,
+                    SettingChange::CheckUpdates(on) => {
+                        s.check_updates = on;
+                        // Off: no word of it any more, either.
+                        app.update = app.update.take().filter(|_| on);
+                    }
                     SettingChange::StartPicture(settings::StartPicture::Own) => {
                         let wanted = pick::Wanted { kind: pick::Kind::File, title: "Picture for the start page".into(), name: String::new(), accept: vec!["image/*".into()], label: "Pictures".into() };
                         let (done, picked) = iced::futures::channel::oneshot::channel();
@@ -2637,7 +2666,7 @@ impl Browser {
                 app.save();
             }
             // The App's.
-            Message::In(..) | Message::NewWindow | Message::CloseWindow | Message::PagesGone | Message::Stayed | Message::Quit | Message::LessMotion(_) | Message::SystemDark(_) | Message::Minute | Message::Scene(..) | Message::SceneShown => {}
+            Message::In(..) | Message::NewWindow | Message::CloseWindow | Message::PagesGone | Message::Stayed | Message::Quit | Message::LessMotion(_) | Message::SystemDark(_) | Message::Minute | Message::Scene(..) | Message::SceneShown | Message::UpdateFound(_) => {}
             Message::Drag => return window::drag(self.id),
             Message::DragResize(direction) => return window::drag_resize(self.id, direction),
             Message::Minimize => return window::minimize(self.id, true),

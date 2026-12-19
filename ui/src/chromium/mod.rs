@@ -679,8 +679,18 @@ pub fn fetch_public(url: &str) -> Option<Vec<u8>> {
     fetch(url)
 }
 
+/// The same, saying who asks (some services want that).
+pub fn fetch_public_as(url: &str, agent: &str) -> Option<Vec<u8>> {
+    get()?;
+    fetch_with(url, Some(agent.to_owned()))
+}
+
 /// Downloads a file over Chromium's network stack, without cookies.
 fn fetch(url: &str) -> Option<Vec<u8>> {
+    fetch_with(url, None)
+}
+
+fn fetch_with(url: &str, agent: Option<String>) -> Option<Vec<u8>> {
     let (done, result) = std::sync::mpsc::channel();
     let url = url.to_owned();
     on_ui(move || {
@@ -689,6 +699,9 @@ fn fetch(url: &str) -> Option<Vec<u8>> {
         }
         let Some(mut request) = request_create() else { return };
         request.set_url(Some(&url.as_str().into()));
+        if let Some(agent) = &agent {
+            request.set_header_by_name(Some(&"User-Agent".into()), Some(&agent.as_str().into()), 1);
+        }
         urlrequest_create(Some(&mut request), Some(&mut Download::new(Default::default(), done)), None);
     });
     result.recv_timeout(Duration::from_secs(120)).ok().flatten()

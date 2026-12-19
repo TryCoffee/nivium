@@ -73,7 +73,8 @@ sys.exit(1)' "$WORK/script" > "$WORK/black" && why+="a picture is all black ($(b
   [ -n "$why" ] || return 1; echo "$why" >> "$WORK/desktop"
 }
 # config NAME LINES: a config folder with these settings, downloads going to WORK.
-config() { mkdir -p "$WORK/cfg-$1/browser"; printf "$2" > "$WORK/cfg-$1/browser/settings.toml"; echo "XDG_DOWNLOAD_DIR=\"$WORK/downloads\"" > "$WORK/cfg-$1/user-dirs.dirs"; }
+# The update check (once a day, a minute after the start, to GitHub) is off unless the lines say otherwise.
+config() { mkdir -p "$WORK/cfg-$1/browser"; local off='check_updates = false\n'; [[ "$2" == *check_updates* ]] && off=; printf "$off$2" > "$WORK/cfg-$1/browser/settings.toml"; echo "XDG_DOWNLOAD_DIR=\"$WORK/downloads\"" > "$WORK/cfg-$1/user-dirs.dirs"; }
 configs() { mkdir -p "$WORK/downloads"; config plain ''; config servo 'default_engine = "Servo"\n'; config glass 'glass = true\ntheme = "Dark"\n'; config http 'https_only = false\n'; }
 configs
 # serve: the test pages, on a free port: $U is their address, $PORT the port.
