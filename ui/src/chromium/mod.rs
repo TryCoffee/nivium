@@ -1429,6 +1429,11 @@ impl Chromium {
                     host.set_audio_muted(on as _);
                 }
             }),
+            // The button again while the page shows an extension's popup closes it, as in Chrome: Esc does.
+            Command::Extension(_) if compositor::EXTENSION_POPUPS.lock().unwrap().contains(&view) => {
+                comp(ToCompositor::Key(view, 1, true));
+                comp(ToCompositor::Key(view, 1, false));
+            }
             Command::Extension(id) => {
                 comp(ToCompositor::Corner(view));
                 extensions::press(browser, id);

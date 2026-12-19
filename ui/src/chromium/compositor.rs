@@ -93,6 +93,9 @@ pub enum ToCompositor {
 
 pub use crate::remote::protocol::APP_ID_PREFIX;
 
+/// The pages that show an extension's popup now: its button closes it again (see `Chromium::send`).
+pub static EXTENSION_POPUPS: Mutex<Vec<ViewId>> = Mutex::new(Vec::new());
+
 /// One frame of a page (`popup` 0) or of one of its popups.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FrameId {
@@ -531,6 +534,7 @@ impl State {
                 self.screen(window).blurred = rects;
             }
             ToCompositor::Forget(view) => {
+                EXTENSION_POPUPS.lock().unwrap().retain(|v| *v != view);
                 if let (Some(window), Some(d)) = (self.screen_of(view), self.desktop.as_mut()) {
                     d.label(window, None);
                 }
@@ -646,6 +650,9 @@ impl State {
             return;
         }
         if let Some(win) = self.windows.get_mut(&view) {
+            if win.popups.iter().any(|p| p.id == id && matches!(p.surface, Shell::Bubble { corner: true, .. })) {
+                EXTENSION_POPUPS.lock().unwrap().retain(|v| *v != view);
+            }
             win.popups.retain(|p| p.id != id);
         }
         if let Some(d) = &mut self.desktop {
@@ -872,6 +879,9 @@ impl CompositorHandler for State {
             let corner = self.corner.take_if(|(v, since)| *v == view || since.elapsed() > Duration::from_secs(5)).is_some_and(|(_, since)| since.elapsed() <= Duration::from_secs(5));
             let id = self.next_popup;
             self.next_popup += 1;
+            if corner {
+                EXTENSION_POPUPS.lock().unwrap().push(view);
+            }
             let bubble = PagePopup { id, surface: Shell::Bubble { surface: surface.clone(), corner }, layer: Layer::new(), place: Rectangle::default(), grabbed: false, put: None };
             self.windows.get_mut(&view).unwrap().popups.push(bubble);
         }

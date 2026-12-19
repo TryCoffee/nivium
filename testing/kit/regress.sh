@@ -35,6 +35,11 @@ extension() {
   go x plain "served 15 /ext.html; wait 2500; move 2460 64; click; wait 3500; shot @/s3.raw; move 2265 183; click; wait 3500; shot @/s4.raw; wait 1000" $U/ext.html --load-extension="$WORK/extension"
   check "extension in the page" "$(has 'EXT page script=pong')" yes; check "extension popup knows the page" "$(has "EXT popup sees=$U/ext.html")" yes
   check "extension opens a tab" "$(has "welcome opened")" yes; check "pages see no automation" "$(has 'webdriver=false')" yes
+  # The popup again and again: after a click into the page, after Esc; its button closes it; after a tab switch.
+  local press="move 2460 64; click; wait 2500"
+  go x plain "until 15 EXT page script; wait 2500; $press; shot @/e1.raw; move 1200 700; click; wait 1500; $press; shot @/e2.raw; key 1; wait 1500; $press; shot @/e3.raw; $press; shot @/e4.raw; $press; shot @/e5.raw; $press; ctrl 20; wait 1500; ctrl 2; wait 1500; $press; shot @/e6.raw" $U/ext.html --load-extension="$WORK/extension"
+  popup() { [ "$(python3 "$K/screen.py" colour "$WORK/$1.raw" 2400 250)" = ffddee ] && echo open || echo shut; }
+  check "extension popup each time; its button closes it" "$(for i in 1 2 3 4 5 6; do popup e$i; done | tr '\n' ' ')" "open open open shut open open "
 }
 traffic() {
   mkdir -p "$WORK/data-g/browser"; cp -r "$WORK/data-a/browser/filters" "$WORK/data-g/browser/"

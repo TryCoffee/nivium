@@ -7,7 +7,7 @@ use crate::engine::{Event, Extension, ViewId};
 use cef::*;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Where Chromium keeps what it knows about each of them.
@@ -123,18 +123,16 @@ fn text(manifest: &Value, raw: &str, folder: &Path) -> String {
     found.unwrap_or_else(|| key.to_owned())
 }
 
-/// The answer to one question to a page's DevTools.
-const WHO: ::std::os::raw::c_int = 7_001;
-
 wrap_dev_tools_message_observer! {
     struct Who {
         extension: String,
+        asked: i32,
         watch: Arc<Mutex<Option<Registration>>>,
     }
 
     impl DevToolsMessageObserver {
         fn on_dev_tools_method_result(&self, browser: Option<&mut Browser>, message_id: ::std::os::raw::c_int, _success: ::std::os::raw::c_int, result: Option<&[u8]>) {
-            if message_id != WHO {
+            if message_id != self.asked {
                 return;
             }
             let answer: Value = result.and_then(|r| serde_json::from_slice(r).ok()).unwrap_or_default();
@@ -157,9 +155,13 @@ wrap_dev_tools_message_observer! {
 pub fn press(browser: Browser, extension: String) {
     on_ui(move || {
         let Some(host) = browser.host() else { return };
+        // Each question its own number: CEF takes only ever higher ones for a page, and drops a repeated
+        // one without a word (a button that worked once never did again). Higher for every page, too.
+        static ASKED: AtomicI32 = AtomicI32::new(1);
+        let asked = ASKED.fetch_add(1, Ordering::Relaxed);
         let watch = Arc::new(Mutex::new(None));
-        let mut who = Who::new(extension, watch.clone());
+        let mut who = Who::new(extension, asked, watch.clone());
         *watch.lock().unwrap() = host.add_dev_tools_message_observer(Some(&mut who));
-        host.execute_dev_tools_method(WHO, Some(&"Target.getTargetInfo".into()), None);
+        host.execute_dev_tools_method(asked, Some(&"Target.getTargetInfo".into()), None);
     });
 }
