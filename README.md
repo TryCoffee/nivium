@@ -1,306 +1,116 @@
-# The Browser
+<p align="center">
+  <img src="docs/images/icon.svg" width="128" height="128" alt="The Browser's icon">
+</p>
 
-A minimal, private and fast browser where you choose the engine (Chromium, Servo, Ladybird), also
-per site. Chromium (CEF) and Servo show real pages; Ladybird is not connected yet. Linux (Wayland) only
-so far.
+<h1 align="center">The Browser</h1>
 
-## Layout
+<p align="center">
+  <b>A fast, private web browser where you choose the engine, site by site.</b><br>
+  Chromium for the sites that need it, Servo for the ones that don't, and no trackers in either.
+</p>
 
-- `ui/src/main.rs`: state and actions (tabs, navigation, engine choice per site, settings, shortcuts).
-  `App` is the whole browser: its windows and what they share (`Shared`: engines, settings, downloads,
-  closed tabs, the start page's picture). `Browser` is one window; its messages come as `Message::In` with
-  its id. An engine's events go to the window that has the page.
-- `ui/src/view.rs`: everything on screen. No system window frame: the tab strip is the title bar.
-- `ui/src/engine.rs`: **the engine contract.** One view per tab; the UI sends `Command`s, engines
-  answer `Event`s on a channel from their own threads. `engine::mock` stands in for Servo, Ladybird.
-- `ui/src/chromium/`: CEF in this process, one Chromium window per tab, drawing into
-  `compositor.rs`, our own small Wayland compositor (Smithay). `desktop.rs` hands its finished
-  frames to the desktop as they are, as a layer (subsurface) on top of our window: no copy, no UI
-  redraw. Each window of ours shows one page; a page whose tab moves to another window simply goes on
-  there. Keys go to the page of the window the desktop gave the keyboard. While a menu of ours or the find bar is open, the page goes beneath the window and the UI
-  leaves a transparent hole for it. The desktop's display times go back to Chromium. Windows are matched to tabs in the
-  order they are asked for. Frames wait for Chromium's GPU work (explicit sync, linux-drm-syncobj):
-  without it pages came out black about half the time on NVIDIA.
-  Dropdowns and menus are Wayland popups: placed inside the page area, shown above it as their own
-  desktop layers.
-- `ui/src/chromium/compositor/transfer.rs`: the clipboard, the primary selection (middle-click paste) and
-  dragging between pages and other programs, in all their types (pictures, HTML, files). Our compositor stands
-  in for the pages on the desktop and for the desktop towards the pages, with a seat, keyboard and pointer of
-  its own there for the serials the desktop wants. Data never passes through us: the reader's pipe goes on to
-  the writer. A drag from the desktop becomes a drag over the page under the pointer; a page's drag goes out on
-  the desktop with its picture (when Chromium draws it into shared memory), and comes back in the same way over
-  our own windows. Dragged links and pictures also get `text/uri-list`, made from Chromium's `text/x-moz-url`,
-  for file managers. Servo's pages: clipboard text only, through the UI (a paste or right click waits until
-  the engine has it); no dragging. Test client: `testing/kit/wayclient.py`; page: `testing/kit/pages/transfer.html`.
-- `testing/widgets.html`: dropdowns, text fields, cursors and an event log for testing those.
-- `ui/src/direct.rs`: sends page input straight to the engine when the UI has nothing to decide; a
-  message to the UI would redraw all windows just when the page needs the GPU.
-- `ui/src/blocker.rs`: tracker blocking. Every http(s) request of a page is checked against EasyList and
-  EasyPrivacy, uBlock Origin's lists and those the user chose, with Brave's `adblock` crate (MPL-2.0).
-  `ui/src/lists.rs` is the catalogue for Settings > Filter lists (after Brave's); the one for the system's
-  language is on by itself. Which are in use is written to `filters/in-use.json`, for Servo's helper, too.
-  Rules CSS cannot express (`:has-text()` and the like) are carried out in `hide.js`, not in Servo yet.
-  `$removeparam` takes tracking codes out of addresses. Test: `testing/kit/rules.sh`. The lists are downloaded on first use into `$XDG_DATA_HOME/browser/filters` and renewed
-  as often as they ask; they are not shipped (GPL-3.0 / CC BY-SA 3.0).
-  On the first run requests wait for them, at most 5 s. Chromium asks through `Network` in
-  `chromium/mod.rs`: CEF takes that handler only from a request context, so each tab has its own handle
-  to the shared profile. The shield counts distinct hosts.
-- `ui/src/scriptlets.rs`: scripts for sites where blocking is not enough. YouTube's ads come from the same
-  servers as its videos; a script takes them out of what its player is told. uBlock Origin's lists
-  (`blocker::UBLOCK`) say which script runs where, the scripts are uBlock Origin's, too: GPL-3.0, so not
-  shipped but downloaded, one pinned version, every file checked by its SHA-256. Update them now and then
-  (`SOURCE`, `FILES`, `VERSION`; `cargo test scriptlets -- --include-ignored` compares our reading of them
-  with uBlock's). Our own CEF asks for a page's script when it commits (`cef_set_page_script_source`) and
-  runs it before any of the page's, in frames, too. Arch's CEF cannot, nor can Servo yet. Test:
-  `testing/kit/youtube.sh`.
-- `ui/src/import.rs`: bookmarks, history and passwords from Chromium's relatives (Settings > Import). Their
-  files are read from copies in `$XDG_RUNTIME_DIR`, deleted at once; their key comes from the keyring after the
-  user pressed the button. What is here stays; `places.json` remembers up to when a profile's history was
-  taken, so importing again adds only newer visits. Needs the system's SQLite. Test: `testing/kit/import.sh`.
-- Slim side tabs (`Settings::side_slim`, `Browser::slim_tabs` in `view.rs`): a strip of marks that opens over
-  the page under the pointer; the page keeps its size, and lies beneath our window meanwhile (`side_over`).
-  Test: `testing/kit/side.sh`.
-- `ui/src/motion.rs`: animations, 0.13 to 0.45 s. They change only how things are drawn: layout and clicks
-  are at the end of a movement from its first frame. Off by the setting, or when the desktop asks for less
-  motion (its portal). Moving text is kept to whole pixels and never scaled (letters would be drawn anew for
-  each step). The tab strip (`Strip`) draws the active tab's background. Nothing redraws while idle; the
-  spinner does at 30 Hz, the loading line at 60. To look at a movement: `testing/kit/film.sh`.
-- `ui/src/chromium/leave.rs`: closing pages. The page goes to `about:blank` first, its tab already off the
-  screen, and is shut 3 s later (at quitting: 0.3 s). So Chromium asks it about unsaved changes, and its last
-  requests get out; CEF aborts those of a page that is simply shut. If it objects, the tab comes back with
-  the question (`Browser::bring_back` in `main.rs`). Closing a window asks only pages that may object
-  (`cef_page_may_ask`, a function of our CEF; with Arch's, it does not ask), one after the other. Ctrl+Q
-  closes the windows in turn, the one it was pressed in first; a window goes as soon as its pages have let go, and
-  the next one asks (brought to the front where the desktop allows); staying with a page stops all of it, and
-  windows closed by then come back with Ctrl+Shift+T. Closing the last window quits.
-  Servo's pages are not asked. Test: `testing/kit/leave.sh`.
-- `ui/src/scene.rs`: the start page's mountains, another view each day (and for the dark and the light
-  theme), drawn in about 0.2 s on threads of its own; `main.rs` keeps the picture on the GPU, so new tabs
-  open with it at once. `ui/src/clock.rs`: its clock. The sites on it are the most visited ones
-  (`places::top`, worked out every few seconds at most, not per frame); their icons are kept in
-  `icons/` in the data folder and go with the history. Nothing is downloaded for this page.
-- `ui/src/chromium/hide.rs`, `hide.js`: hides the boxes blocked ads leave. The script runs in each page
-  (renderer process) before the page's own, reports new class names and ids, and gets back only the CSS
-  that applies. It listens for the first change only, then looks at the whole page once it is idle: looking
-  at every change cost 11 % in Speedometer. CEF traps: a native function without a name is never called, and `eval` without a place
-  for the exception does nothing; neither says so. EasyList exempts `localhost` from hiding.
-- `engines/servo`: Servo 0.9 as a helper process, its own workspace (about 880 crates). Each view is a window
-  in our compositor, like Chromium's; everything else goes over `engines/protocol.rs` (JSON lines on
-  standard input and output). One process for normal tabs, one for private ones, started when needed;
-  `ui/src/remote.rs` runs them. A crash takes down only Servo's tabs.
-  - `confine.rs` locks it in with Landlock: system files, fonts, its own data, the compositor and sound;
-    not the user's files, nor D-Bus. Uploads are handed over as copies. So it opens no local files.
-  - Servo prints page text to standard output, so the helper keeps the protocol's pipe to itself.
-  - Chromium leaves its files open for child processes: start programs with `downloads::program`.
-  - Dropdowns, context menus and alert() are drawn by our UI. Servo 0.9 closes a dropdown when it gets the
-    focus; `view.rs` repeats the press.
-  - **`servo.patch`** (MPL-2.0, as Servo): our changes to four of its crates. `patch.sh` lays the released
-    crates out in `patched/` with them, `build.sh` calls it; after changing something there,
-    `patch.sh save`. The rules are in `servo-net-traits/privacy.rs`: cookies and storage (local, session,
-    IndexedDB) of other sites in a page are blocked, the cache is separate for each page's site, and the
-    protection from fingerprinting works as in Chromium (below). Servo asked us about the first address
-    of a redirected request, not where it goes now: fixed there, too. Frames and workers do not know
-    which page they are in; each webview's top-level site is kept in `privacy::TOPS` instead.
-  - `hide.js` runs in the page nine times within 30 s of loading (`view.rs`, `LOOKS`), not at every
-    change; boxes that come later stay. Never run a script from within a call of Servo's: it panics.
-  - Missing: find in page, downloads, camera and other permissions, folder uploads. And Servo names itself
-    in its user agent, which few browsers do: that alone stands out, whatever else is hidden.
-- `ui/src/profile.rs`: who may use Chromium's data folder, and "clear data on exit". Clearing deletes all of
-  `$XDG_DATA_HOME/browser/chromium` but the spelling dictionaries, after CEF has shut down, and again
-  before the next start in case the browser was killed. It deletes files, it does not overwrite the disk.
-  `browser/lock` is held while a browser runs: a second launch hands its address to the first (through
-  Chromium's own singleton) and ends; one started while the first is closing waits for it.
-- `ui/src/pick.rs`: file pickers, always the desktop's own (xdg-desktop-portal, `ashpd`).
-- `ui/src/chromium/asks.rs`: what pages must ask for. Files go to `pick.rs`; camera, microphone,
-  notifications, clipboard and so on become a question under the address bar (`Event::Ask`). Answers are
-  kept in Chromium's profile as site settings, listed under the lock. Clicks in a question's first half
-  second do nothing. Location is refused without asking: Chromium only has a Google service for it, which
-  needs a key and gets the nearby Wi-Fi networks. Screen sharing needs GLib's main loop running in our
-  process (`run_glib`), else the page gets a live but empty stream.
-- `ui/src/chromium/privacy.rs`: cookies of other sites (Chromium's own setting; the shield's switch makes
-  exceptions per site) and https only. Chromium's own https mode ends on a blank page under CEF, so it is
-  switched off and every http request is turned into https in `on_before_resource_load`; where that
-  fails, our UI asks (`Event::NoHttps`). A bad certificate stays an error. Servo: its own switch, no
-  question, only an error page.
-- Nothing goes to Google on its own: `OFF` and `QUIET` in `ui/src/chromium/mod.rs`, and
-  `privacy::prepare` for the spelling dictionary of a new profile. After each update of CEF, check with a
-  fresh `XDG_DATA_HOME` and `--log-net-log=FILE`, for some minutes, with a form on the page. The price:
-  revoked certificates are updated only with CEF, a new profile has no spelling check, no Widevine.
-- **Chrome style** (`RuntimeStyle::CHROME`, both places in `chromium/mod.rs`): Chromium's own browser
-  machinery runs underneath, so extensions work as in Chrome. `chromium/extensions.rs` reads them from
-  the `extensions.settings` preference (installing, removing, switching off is Chromium's, in its store
-  and chrome://extensions) and presses their buttons. CEF has no call for that: `chromium/devtools.rs`
-  speaks Chromium's DevTools protocol over two socket pairs that never leave the process
-  (`--remote-debugging-pipe` on fds 3 and 4) and calls `Extensions.triggerAction`. Pages are not told
-  (`AutomationControlled` off). Chromium's own windows: an extension's popup is a subsurface of the
-  page window (`Shell::Bubble`, put under our toolbar's buttons); dialogs ("Add this extension?") are
-  toplevels with no title (`Shell::Dialog`, centred over the tab on screen); a window `chromium-browser`
-  with a title is a tab an extension opens and becomes a tab of ours (`on_before_browse`). Our tab
-  windows have no title either: they are matched in the order asked for, at their first commit.
-  Downloads of `.crx` files are left to Chromium's installer.
-- `ui/src/passwords.rs`: the password manager, Chromium pages only. One file,
-  `$XDG_DATA_HOME/browser/passwords`, XChaCha20-Poly1305; the key is in the desktop's keyring (Secret
-  Service, `oo7`), made with the first saved password. No keyring, no saving: the passwords page says
-  why. `chromium/logins.js` runs in each main frame: it reports where a login field with the keyboard
-  is, and what a login form sends; it fills only what the user picked in our list (`Tab::login_menu`).
-  Chrome's own password manager, form history, address and card autofill are off (`privacy.rs`), and so
-  is its session restore (`prepare` deletes `Default/Sessions`). Tests: `withkeyring.sh`-style private
-  bus with its own gnome-keyring, never the real keyring.
-- `ui/src/certificate.rs`: the lock in the address bar: the certificate, read from what the engine got (DER)
-  in the same way for both engines. A bad one turns the lock into a warning, also after "open anyway".
-- `ui/src/chromium/label.rs`: where a link leads. Drawn without the GPU, shown by our compositor as a small
-  layer: a redraw of the UI's window at every link would cost speed.
-- Printing, saving a page, the developer tools and the page's menu are Chromium's. Entries that hand
-  something to Google are taken out (`menu_ids::NOT_OURS`; the numbers may change with CEF), searching for
-  selected text uses the user's engine. Ctrl+P and Ctrl+S go to the page first (`engine::PageKey`).
-- Chromium's own windows do not say what they are (the developer tools): the compositor
-  is told before one comes (`ToCompositor::DevTools`). "Leave this page?" is a question of ours.
-- `ui/src/places.rs`: history and bookmarks for every engine, `$XDG_DATA_HOME/browser/places.json`,
-  written every few seconds off the UI thread. Private tabs record nothing; "clear data on exit" clears
-  history (not bookmarks) on quit and again at the next start. The address bar's list (`Offer`): open
-  tabs, bookmarks, history, and the search engine's suggestions only if the user switches them on.
-- Everyday things: site icons in tabs, a tab menu (reload, duplicate, pin, mute, close others/right),
-  tabs move by dragging (`direct::DRAGGING`; let go well outside the window, or by the tab's menu, they
-  go on in a window of their own, page and all), windows (Ctrl+N, Shift+click on a link, window.open with
-  window features), fullscreen (F11 and pages'; while fullscreen the page lies
-  beneath our window, else the desktop stops giving our window frames), zoom kept per site and Ctrl+wheel,
-  page source (Ctrl+U), windows and tabs back after a restart (`session.rs`, off by default), making it the default
-  browser (`desktop_file.rs`, writes `~/.local/share/applications/browser.desktop`).
-- Quitting (`chromium::shutdown`): cookies are flushed first, every browser is closed and waited for
-  (`ALIVE`), Chrome's spare page process is off. It takes 0.7 to 0.8 s. Chrome style ends its message loop
-  only when nothing keeps it alive, so `on_before_close` must close the window around each page
-  (`PageWindow::can_close` has to say yes: an unanswered question counts as no), and
-  `--no-startup-window` must not be used together with the DevTools pipe. Should it ever hang again, the
-  process ends with `_exit` after 8 s and says so; look at `KeepAliveRegistry` then. (A thread that waits
-  for the zygote is only Chromium's normal reaper.) Never stop the zygote by a signal (Chromium then
-  crashes on a failed check), never hang up the DevTools pipe first (Chrome style then closes all windows
-  itself during shutdown and crashes).
-- **True glass** (`Look::glassed`, setting `glass`): the window's own background is transparent
-  (`Browser::style`), one tint for the whole frame (`Look::frame`), panes with a light gradient and a
-  bright rim, the page inset. The desktop blurs behind all but the page (ext-background-effect-v1,
-  `Desktop::blur`); without that protocol it is plain translucency. KWin needs its blur effect on.
-- `ui/src/downloads.rs`, `ui/src/chromium/download.rs`: downloads into the user's download folder without
-  asking, as `name.part` until complete, never over an existing file. CEF stops reporting a download when
-  its page closes, so a closed tab's page stays, emptied, until its downloads end.
-- `ui/src/keys.rs`: physical keys as evdev codes for the page.
-- `ui/src/content.rs`: the page area: pointer input, its place in the window, the hole.
-- `ui/src/style.rs`, `ui/src/icons.rs` (icons drawn for this project), `ui/src/settings.rs`
-  (`$XDG_CONFIG_HOME/browser/settings.toml`), `ui/src/address.rs` (what typed text becomes).
+<p align="center">
+  <a href="LICENSE"><img alt="Licence: GPL-3.0" src="https://img.shields.io/badge/licence-GPL--3.0-555?style=for-the-badge"></a>
+  <img alt="Linux, Wayland" src="https://img.shields.io/badge/Linux-Wayland-c94f1c?style=for-the-badge">
+  <img alt="Early software" src="https://img.shields.io/badge/status-early-ff9a3c?style=for-the-badge">
+  <br>
+  <sub>Linux with a Wayland desktop (tried on KDE Plasma and sway) · free software, GPL v3</sub>
+</p>
 
-## Build
+<p align="center">
+  <img src="docs/images/hero.png" alt="The Browser's start page, its tabs opening at the side, the engine menu and the filter lists" width="100%">
+</p>
 
-```
-./setup-cef.sh DIR         # links our own CEF into ./cef; without DIR, Arch's `cef` package
-cargo build --release
-cargo test --release
-./target/release/browser [address]
-./build.sh                 # all of it, with the Servo helper
+Most browsers pick an engine for you and keep it. The Browser lets you pick, and remembers it per site:
+Chromium where a site only works there, Servo where you would rather not use Google's engine at all.
+Either way, ads and trackers are blocked before they load, and nothing about you leaves your computer
+unless a page you opened asks for it.
+
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <h3>Your engine, per site</h3>
+      Chromium or Servo, switched from the address bar. Choose once for a site and it opens there every time.
+    </td>
+    <td width="33%" valign="top">
+      <h3>Private by default</h3>
+      Ads and trackers blocked with uBlock Origin's lists, other sites' cookies refused, HTTPS only, and a fingerprint that changes from site to site.
+    </td>
+    <td width="33%" valign="top">
+      <h3>Made to feel instant</h3>
+      Pages are handed straight to your desktop, without a copy in between, and your typing goes straight to the page.
+    </td>
+  </tr>
+</table>
+
+> [!IMPORTANT]
+> **The Browser is early software, for Linux with a Wayland desktop only.** There are no packages yet:
+> you build it yourself, and its Chromium engine takes hours to build the first time. Windows and macOS
+> versions are planned.
+
+## What makes it different
+
+- **Two engines in one browser.** Every tab can use another engine, and a site you have chosen an engine for
+  opens there on its own. Your bookmarks, history, passwords and settings are the same for both.
+- **Blocking that does not slow you down.** The blocker is Brave's, the lists are uBlock Origin's and the ones
+  you pick (cookie notices, YouTube Shorts, newsletters, ads in 33 languages). In Chromium tabs it also takes
+  YouTube's ads out before the player sees them.
+- **A fingerprint of its own for every site.** Sites tell computers apart by their graphics, sound and fonts.
+  Here each site gets slightly different values, new ones each time the browser starts, so two sites cannot
+  match you up. A site that misbehaves can be let off with one switch.
+- **It does not talk behind your back.** Chromium's own calls home (to Google, for field hints, its time
+  server, spelling dictionaries and more) are switched off, and the tests check that the browser makes no requests
+  of its own.
+- **Your passwords stay on your computer.** Encrypted, with the key in your desktop's keyring, never in
+  anybody's cloud.
+
+## Features
+
+**Browsing**
+- Tabs on top, or at the side, slim until you point at them
+- Several windows; move a tab to its own window, and back
+- Bookmarks with folders and a bookmarks bar
+- Suggestions from your history and bookmarks as you type
+- Import bookmarks, history and passwords from Brave, Chrome, Chromium, Vivaldi and Edge
+- Chrome extensions from the Chrome Web Store (in Chromium tabs)
+- Downloads, find in page, zoom per site, print, save, developer tools
+- Asks before a tab with unsaved changes closes
+- Drag files onto pages, and pictures, links and text out of them; copy pictures; middle-click paste
+
+**Privacy**
+- Ads, trackers and the empty boxes they leave behind, blocked
+- Filter lists to choose from, and rules of your own
+- Cookies of other sites refused; HTTPS only, with a question before an unencrypted site opens
+- Protection from fingerprinting, per site
+- Private tabs, and everything cleared on exit if you like
+
+**Look**
+- Light and dark, following your desktop
+- A start page with a new mountain view every day, drawn by the browser itself: nothing is downloaded
+- True glass: the browser's frame turns to frosted glass over your desktop, where the desktop supports it
+- Small animations, which you can switch off
+
+## Build it yourself
+
+You need Rust, the usual build tools and a Wayland desktop. The Browser runs on your system's Chromium
+Embedded Framework (Arch's `cef` package) or, better, on its own build of it, which is faster and protects
+you from fingerprinting. That build takes a few hours and about 130 GB of disk.
+
+```sh
+./setup-cef.sh            # use the system's CEF (or ./setup-cef.sh DIR for our own build)
+./build.sh                # the browser and its Servo engine
+./target/release/browser
 ```
 
-To replace the browser in use by a finished, tested build, its engine included, once it is closed:
-`./install-when-closed.sh target-fp/release engines/servo/target-dev/release/browser-servo`.
+Everything else, from our own Chromium build to how the tests run in an invisible desktop, is in
+[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
-### Our own CEF
+## What's next
 
-After a change in Chromium's source: `engines/cef/diff.sh` first (the build refuses a source that does not
-match the patch), `start.sh compile`, wait until `progress.log` says `compile exit 0`, `pack.sh`. Functions of
-ours that Chromium calls through a pointer need `NO_SANITIZE("cfi-icall")` at the call, else it stops with
-SIGILL.
-
-160.0.8195.19 with H.264/AAC, our protection from fingerprinting (below) and Chrome's own speed profiles
-(PGO), which Arch leaves out. Together with the newer version that is worth 29 % in Speedometer 3.1: 12.7
-against 9.8 with Arch's 158 (2026-12-15, three runs each in turns).
-
-```
-engines/cef/start.sh all       # fetch and compile in the background, lowest priority, ~/projects/cef-build
-engines/cef/start.sh compile   # goes on after a stop or a reboot; only what changed is compiled
-engines/cef/pack.sh            # dist-fp/..., the DIR for setup-cef.sh
-```
-
-A full build takes 2 h 42 min on 16 threads and 130 GB of disk. `libcef.so` keeps its function names, for
-`gdb`.
-
-### Protection from fingerprinting
-
-`engines/cef/fingerprint.patch`, about 1,200 lines; the rules are in `platform/fingerprint.h` there. The
-browser process has a secret, new in each run, and hashes it with the top-level site (registrable domain)
-into a number. Each page, frame and worker under that site gets it (`ContentBrowserClient::GetFingerprintToken`,
-then `ExecutionContext::FingerprintToken`; Chromium already had a slot for such a number). With it:
-
-- pictures read back (canvas, WebGL): single steps of color, at edges only; plain areas, transparency and
-  reads up to 64 pixels stay exact, or click detection on canvases breaks;
-- sound, text and box sizes: tiny changes, the same for the same value; boxes never get smaller (text
-  would wrap) and sizes in 1/8 px stay;
-- another graphics card of the same maker and another thread count (6 to 16, never above the true one),
-  also per site. Not one card for everybody: "GTX 980", thought to be common, was one browser in 63,000 at
-  EFF's Cover Your Tracks, and so marked ours everywhere. No value that stays the same may be a guess:
-  look there how rare it is ("detailed view");
-- no WebGPU architecture, and only the fonts of the large distributions. Memory is 8 GB at most for
-  everybody, as request headers carry it.
-
-CEF's preferences `cef.fingerprint_protection` and `cef.fingerprint_exceptions` switch it
-(`chromium/privacy.rs`); the UI shows the switches only if the CEF has them. `testing/kit/fingerprint.sh`
-shows what a page sees with and without, after a restart and on another site. Not covered: SVG text sizes, byte-sized sound data, screen size, time zone, languages, browser version. Cover Your
-Tracks says "randomized" if four of five values differ between two of its sites: ours are picture, WebGL,
-sound and threads. About one time in six both sites get the same thread count and it says "unique". A script that works against this
-very protection can get past some of it; ones that only hash what they read cannot. Reading back a
-picture where every pixel differs takes 10 ms per million pixels, not 4.
-
-## Testing without touching the desktop
-
-`testing/kit`: run with `bash`, `WORK` is a scratch folder, `B` the browser to test. The kit needs
-`browser-latency` (a headless sway with an input probe) next to this folder: a separate project, not
-published (yet).
-
-- `all.sh [quick]`: everything that worked must still work: `regress.sh`, `leave.sh`, `import.sh`, `settings.sh` and
-  `side.sh` side by side (each check in its own folder, desktop and web server port), the typing test alone afterwards.
-  8 minutes. At most 2 desktops: 4 and another program once hung the graphics driver of the real desktop; the
-  kit stops everything at the first driver error. It waits while a game runs (`FORCE=1` does not), at nice 10.
-  Each script also runs alone. `film.sh`: eight shots of a movement.
-- `upgrade.sh OLD NEW`: a profile made by one version works in a newer one.
-- `fingerprint.sh`: what sites can tell this computer by (`ENGINE=Servo` for Servo). `foreign.sh ENGINE`:
-  cookies and storage of sites embedded in a page. `quit.sh`: how long quitting takes. `speedometer.sh ROUNDS NAME=BROWSER...`: scores, taking turns.
-
-Below it:
-
-`~/projects/browser-latency` runs apps in a private headless sway; its probe follows scripts:
-
-```
-~/projects/browser-latency/bench/run.sh NAME script:FILE ./target/release/browser
-```
-
-Pickers, permissions and notifications: `testing/ask.html` with `testing/fakeportal.py DIR` running on the
-same private bus; `--use-fake-device-for-media-stream` gives a fake camera (it fakes screen sharing too).
-KDE's real dialogs work inside Pier's nested KWin: start `xdg-desktop-portal-kde`, then
-`xdg-desktop-portal`, by hand there with `XDG_CURRENT_DESKTOP=KDE`, and kill both before `quit`.
-
-Script commands: `move X Y`, `click`, `type TEXT`, `key CODE`, `ctrl CODE`, `ctrlshift CODE`,
-`alt CODE`, `wait MS`, `shot FILE` (raw RGB 2560x1440), `time NAME CODE|click X Y W H` (ms from
-input to changed pixels). Codes are evdev (28 Enter, 1 Esc, 20 T, 33 F, 38 L, 51 comma).
-
-## Measured (2026-12-14, headless 2560x1440 at 180 Hz)
-
-Input to changed pixels, median (95th percentile). UI alone: address bar 6.8 ms (7.1), menu 6.7
-(10.3), tab switch 6.8 (10.5); taken before the probe's timing fix (see `RESULTS.md` there).
-
-In a real page, after that fix, runs interleaved:
-
-| | click | key |
-|---|---|---|
-| Chromium itself | 8.7 (13.0) | 9.1 (12.0) |
-| CEF in its own window | 8.5 (11.9) | 9.5 (12.3) |
-| this browser | 10.4 (14.1) | 10.2 (13.6) |
-| this browser, Servo (measured later, same evening) | 14.4 (29.6) | 13.2 (18.6) |
-
-## Not there yet
-
-- Protected media does nothing on real pages (the UI says so).
-- Trackers: WebSockets (CEF does not show them to us), trackers behind a site's own subdomain (CNAME).
-  Ad boxes with scrambled class names stay (wp.pl). The tab's own address is never blocked.
-- Location, clicks on a page's notifications (they show as "Chromium"), resuming downloads after a restart. Servo's pages are not asked about unsaved changes, nor do they drag to or from other programs. Clearing data without closing; folders for
-  bookmarks (imported ones lose theirs); cursors that are a page's own picture (the arrow stands in).
-- Display scaling other than 1.
-- Linux/Wayland only. Data: `$XDG_DATA_HOME/browser/chromium`.
+- Windows and macOS versions
+- Packages to install, and updates for the Chromium engine
+- Syncing between your computers
+- Ladybird as a third engine, later
 
 ## License
 
