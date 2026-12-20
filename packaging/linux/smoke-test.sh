@@ -24,7 +24,7 @@ debian) image=debian:trixie
         install="apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sway grim mesa-vulkan-drivers libgl1-mesa-dri fonts-dejavu-core desktop-file-utils /pkg/$name"
         remove="apt-get remove -y -qq the-browser" ;;
 fedora) image=fedora:45
-        install="dnf -y -q install sway grim mesa-dri-drivers mesa-vulkan-drivers dejavu-sans-fonts desktop-file-utils /pkg/$name"
+        install="dnf -y -q install util-linux procps-ng sway grim mesa-dri-drivers mesa-vulkan-drivers dejavu-sans-fonts desktop-file-utils /pkg/$name"
         remove="dnf -y -q remove the-browser" ;;
 arch)   image=archlinux:latest
         install="pacman -Syu --noconfirm -q sway grim mesa vulkan-swrast ttf-dejavu desktop-file-utils && pacman -U --noconfirm /pkg/$name"
@@ -62,7 +62,7 @@ fi
 cat > /tmp/run.sh <<EOF
 export XDG_RUNTIME_DIR=/tmp/rt HOME=/home/tester WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
 mkdir -p -m 700 /tmp/rt
-sway -c /dev/null > /tmp/sway.log 2>&1 &
+/tmp/sway -c /dev/null > /tmp/sway.log 2>&1 &
 for i in \\\$(seq 50); do [ -S /tmp/rt/wayland-1 ] && break; sleep .2; done
 export WAYLAND_DISPLAY=wayland-1 SWAYSOCK=\\\$(ls /tmp/rt/sway-ipc.*.sock)
 swaymsg 'output HEADLESS-1 mode 1600x1000' > /dev/null
@@ -73,15 +73,17 @@ grim /tmp/shot.png 2>/dev/null || true
 ps -eo args > /tmp/ps.txt
 swaymsg exit > /dev/null 2>&1 || true
 EOF
+# Arch's sway has file capabilities, which a container does not grant: a copy has none.
+cp \$(command -v sway) /tmp/sway
 chown tester /tmp/run.sh; runuser -u tester -- sh /tmp/run.sh
-grep -q \"\\\"app_id\\\": \\\"\$id\\\"\" /tmp/tree.json && ok \"its window, app id \$id\" || { bad 'no window with its app id'; tail -20 /tmp/browser.log; }
+grep -q \"\\\"app_id\\\": \\\"\$id\\\"\" /tmp/tree.json && ok \"its window, app id \$id\" || { bad 'no window with its app id'; tail -8 /tmp/sway.log; tail -8 /tmp/browser.log; }
 grep -q '\"name\": \"about:blank - The Browser\"' /tmp/tree.json && ok 'window title' || bad 'window title'
 # Chromium needs a GPU (buffers it hands to the desktop), which a container has not: it must say so and no
 # more. desktop-test.sh runs it with one.
 if grep -q 'Chromium is not available: the desktop cannot take GPU buffers' /tmp/browser.log; then
     ok 'without a GPU: Chromium says it is not available, the rest runs'
 else
-    grep -q -- '--type=zygote' /tmp/ps.txt && ok \"Chromium's processes run\" || { bad 'Chromium'; grep -i chromium /tmp/browser.log | head -3; }
+    grep -qE '^/[^ ]*/the-browser/browser .*--type=zygote' /tmp/ps.txt && ok \"Chromium's processes run\" || { bad 'Chromium'; grep -i chromium /tmp/browser.log | head -3; }
 fi
 [ -s /tmp/shot.png ] && install -o \"\${OWNER%:*}\" -g \"\${OWNER#*:}\" -m 644 /tmp/shot.png /out/run-\$TAG.png
 if [ -z \"\$APPIMAGE_FILE\" ]; then

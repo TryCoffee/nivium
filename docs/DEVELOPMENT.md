@@ -213,6 +213,7 @@ To replace the browser in use by a finished, tested build, its engine included, 
 packaging/linux/build.sh [arch|debian|fedora|appimage|all] [OUTDIR]   # default all, dist/
 packaging/linux/smoke-test.sh debian|fedora|arch PACKAGE              # install on a fresh container, start it
 packaging/linux/smoke-test.sh debian|fedora|arch APPIMAGE PACKAGE     # the AppImage, with what the package needs
+packaging/linux/desktop-test.sh PACKAGE|APPIMAGE                       # unpacked, in the kit's desktop, with the GPU
 ```
 
 The browser and its Servo helper are compiled once, in a Debian 13 container (`Dockerfile.build`; glibc 2.41,
@@ -231,8 +232,12 @@ are not allowed (in docker, for one), else it uses those. The AppImage has no he
 and needs user namespaces. appimagetool and its runtime are fetched from their GitHub releases, pinned by
 SHA-256 (`build.sh`, `tools`); update information for AppImageUpdate is in the AppImage, the `.zsync` next to it.
 
-The smoke test starts the browser in a headless sway without a GPU (pixman, Mesa's software Vulkan) and
-checks its window, its app id, that Chromium's page processes run, and that the sandbox does not complain.
+The smoke test starts the browser in a headless sway without a GPU (pixman) and checks its window and app id;
+Chromium needs a GPU to hand its frames to the desktop, so there it only says that it is not available.
+`desktop-test.sh` runs the unpacked package (or the AppImage itself) in the test kit's desktop with the GPU: a
+page in Chromium and in Servo, and Chromium's page processes in their sandbox (seccomp, namespaces of their
+own). The AppImage's runtime unmounts it when the program closes a descriptor of the runtime's, which sat where
+the DevTools pipe goes (`chromium/devtools.rs` moves it aside).
 
 `.github/workflows/packages.yml` cannot build CEF (hours, 130 GB). It takes our CEF build from a release
 asset of this repository (`cef-*.tar.zst`, a tar of the `dist-fp/cef_binary_*` folder) and builds and tests
