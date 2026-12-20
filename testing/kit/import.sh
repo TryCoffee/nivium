@@ -2,9 +2,8 @@
 # Importing from another browser: a made-up Brave profile (otherbrowser.py) whose browser is "running", its key in
 # the private keyring. usage: [WORK=dir] [B=browser] [JOBS=n] import.sh. Exit code: how many failed.
 . "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"
-# The Import button, and the box of the text beside it, in Settings as they open (General).
-IMPORT_AT=${IMPORT_AT:-1700 402}; HINT=${HINT:-1040 405 610 45}
-IMPORT="move $IMPORT_AT; click; wait 2500"; SETTINGS="until 15 cookie; wait 1000; ctrl 51; wait 2000"
+# Settings as they open (General): the line of the other browser, found by its name; its Import button, the text under it.
+LINE="1000 100 800 1000"; IMPORT="tap $LINE Import|Brave Origin Nightly; wait 2500"; SETTINGS="until 15 cookie; wait 1000; ctrl 51; wait 2000"
 brave() {   # [whole]: the profile and a config for it; "$F" is its folder
   config i 'https_only = false\n'; F="$WORK/cfg-i/BraveSoftware/Brave-Origin-Nightly/Default"; mkdir -p "${F%/*}"
   python3 "$K/otherbrowser.py" make "$F" "$PORT" $1 & other=$!; trap 'kill $other; unserve' EXIT
@@ -26,7 +25,8 @@ asked() { grep -c '"brave"' "$WORK/asked"; }
 sums() { (cd "$F" && sha256sum ./* && ls -A); }
 # says SHOT: the words on the import line's hint (needs tesseract, with English or Polish).
 says() {
-  python3 - "$WORK/$1.raw" "$WORK/$1.png" $HINT <<'PY'
+  local y; y=$(python3 "$K/screen.py" find "$WORK/$1.raw" "Brave Origin Nightly" $LINE | cut -d' ' -f2); [ -n "$y" ] || return
+  python3 - "$WORK/$1.raw" "$WORK/$1.png" 1040 $((y + 9)) 610 45 <<'PY'
 import sys
 from PIL import Image
 x,y,w,h=map(int,sys.argv[3:]); im=Image.frombytes('RGB',(2560,1440),open(sys.argv[1],'rb').read()).crop((x,y,x+w,y+h)).convert('L'); im.resize((im.width*3,im.height*3),Image.BICUBIC).save(sys.argv[2])

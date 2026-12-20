@@ -79,7 +79,7 @@ PY
 }
 bm_import() {   # the fake Brave: its folders kept; the bar shows its bar; a folder opens as a list below it, a subfolder in that
   brave; keys key; config i "https_only = false\nbookmarks_bar = \"Always\"\n"
-  BEFORE=$WORK/key go a i "$SETTINGS; move 1700 437; click; wait 6000; shot @/imported.raw; ctrl 16; gone 8" $U/cookie.html   # the bar moves the page down
+  BEFORE=$WORK/key go a i "$SETTINGS; tap $LINE Import|Brave Origin Nightly; wait 6000; shot @/imported.raw; ctrl 16; gone 8" $U/cookie.html  
   check "imported with their folders" "$(marks | grep -E 'one|two|three|four|ours' | cut -f1 | tr '\n' ';')" "One;Mobile bookmarks/Four;Other bookmarks/Theirs;Work/Two;Work/Inner/Three żółć;"
   go a i "until 15 cookie; wait 1500; shot @/bar.raw; tap $BAR Work; wait 800; shot @/work.raw; tap $BELOW Inner; wait 800; shot @/inner.raw" $U/cookie.html
   check "the bar: what it had on its bar, and its other folders" "$(bar bar)" "$(ns 'One Work Other bookmarks Mobile bookmarks')"
