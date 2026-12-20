@@ -4,11 +4,11 @@
 #   packaging/linux/smoke-test.sh debian|fedora|arch APPIMAGE NATIVE-PACKAGE [OUTDIR]
 # With a package: its package manager installs it and what it needs; no library is missing; the sandbox
 # helper is setuid root; desktop entry, icons and metadata are in place; the browser starts in a headless sway
-# (software rendering), opens its window with the app id of its desktop entry and starts Chromium's page
-# processes inside the sandbox (in a container that forbids user namespaces: through the setuid helper);
-# screenshot OUTDIR/run-DISTRO.png; removing the package removes its files.
+# (software rendering) and opens its window with the app id of its desktop entry (Chromium needs a GPU, which the
+# container has not: see desktop-test.sh); screenshot OUTDIR/run-DISTRO.png; removing the package removes its
+# files.
 # With an AppImage: the native package brings what it needs and goes again, then the AppImage (extracted:
-# no FUSE in a container) must start the same way, in a container that allows user namespaces, as desktops do.
+# no FUSE in a container) must start the same way.
 # The containers need the network for their packages.
 set -eu
 distro=${1:-}; pkg=${2:-}
@@ -31,11 +31,9 @@ arch)   image=archlinux:latest
         remove="pacman -R --noconfirm the-browser" ;;
 *) echo "unknown distribution $distro" >&2; exit 64 ;;
 esac
-# An AppImage's Chromium needs user namespaces, which docker's seccomp profile forbids; packages use the helper.
-security=; [ -n "$appimage" ] && security="--security-opt seccomp=unconfined"
 tag=$distro; [ -n "$appimage" ] && tag=$distro-appimage
 # --network host: no bridge needed (works without the veth module).
-docker run --rm --network host $security -v "$pkgdir:/pkg:ro" -v "$out:/out" -e OWNER="$(id -u):$(id -g)" \
+docker run --rm --network host -v "$pkgdir:/pkg:ro" -v "$out:/out" -e OWNER="$(id -u):$(id -g)" \
     -e TAG="$tag" -e APPIMAGE_FILE="$appimage" "$image" sh -euc "
 $install >/tmp/install.log 2>&1 || { tail -30 /tmp/install.log; exit 1; }
 fail=0
@@ -78,8 +76,13 @@ EOF
 chown tester /tmp/run.sh; runuser -u tester -- sh /tmp/run.sh
 grep -q \"\\\"app_id\\\": \\\"\$id\\\"\" /tmp/tree.json && ok \"its window, app id \$id\" || { bad 'no window with its app id'; tail -20 /tmp/browser.log; }
 grep -q '\"name\": \"about:blank - The Browser\"' /tmp/tree.json && ok 'window title' || bad 'window title'
-grep -q -- '--type=renderer' /tmp/ps.txt && ok \"Chromium's page process runs\" || bad 'no page process'
-grep -qiE 'sandbox.*(fail|not configured|no usable)|No usable sandbox' /tmp/browser.log && bad \"sandbox: \$(grep -i sandbox /tmp/browser.log | head -2)\" || ok 'sandbox: no complaint'
+# Chromium needs a GPU (buffers it hands to the desktop), which a container has not: it must say so and no
+# more. desktop-test.sh runs it with one.
+if grep -q 'Chromium is not available: the desktop cannot take GPU buffers' /tmp/browser.log; then
+    ok 'without a GPU: Chromium says it is not available, the rest runs'
+else
+    grep -q -- '--type=zygote' /tmp/ps.txt && ok \"Chromium's processes run\" || { bad 'Chromium'; grep -i chromium /tmp/browser.log | head -3; }
+fi
 [ -s /tmp/shot.png ] && install -o \"\${OWNER%:*}\" -g \"\${OWNER#*:}\" -m 644 /tmp/shot.png /out/run-\$TAG.png
 if [ -z \"\$APPIMAGE_FILE\" ]; then
     $remove >/tmp/remove.log 2>&1 || { tail -20 /tmp/remove.log; bad 'package removal'; }

@@ -37,8 +37,17 @@ pub fn prepare() -> std::io::Result<()> {
     };
     let (to, from, reads, writes) = (keep(to)?, keep(from)?, keep(reads)?, keep(writes)?);
     for (end, number) in [(reads, 3), (writes, 4)] {
-        // SAFETY: replaces whatever was there, which at this point can only be left over from the
-        // program that started us. Not for our child processes.
+        // What the program that started us left there moves elsewhere, open as it was: an AppImage's
+        // runtime watches one of its own, and unmounts the AppImage (all our files) once it is closed.
+        // SAFETY: only descriptors numbers 3 and 4, and only to a free number above them.
+        let flags = unsafe { libc::fcntl(number, libc::F_GETFD) };
+        if flags >= 0 {
+            let cmd = if flags & libc::FD_CLOEXEC != 0 { libc::F_DUPFD_CLOEXEC } else { libc::F_DUPFD };
+            if unsafe { libc::fcntl(number, cmd, 10) } < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        // SAFETY: the number is free to take now. Not for our child processes.
         if unsafe { libc::dup3(end.as_raw_fd(), number, libc::O_CLOEXEC) } < 0 {
             return Err(std::io::Error::last_os_error());
         }
