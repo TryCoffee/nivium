@@ -171,7 +171,8 @@ How The Browser is built, why it is built that way, and how to test it. For what
   window features), fullscreen (F11 and pages'; while fullscreen the page lies
   beneath our window, else the desktop stops giving our window frames), zoom kept per site and Ctrl+wheel,
   page source (Ctrl+U), windows and tabs back after a restart (`session.rs`, off by default), making it the default
-  browser (`desktop_file.rs`, writes `~/.local/share/applications/browser.desktop`).
+  browser (`desktop_file.rs`: the installed entry if a package put one there, else it writes its own into
+  `~/.local/share/applications`; for an AppImage, with the AppImage file as the program).
 - Quitting (`chromium::shutdown`): cookies are flushed first, every browser is closed and waited for
   (`ALIVE`), Chrome's spare page process is off. It takes 0.7 to 0.8 s. Chrome style ends its message loop
   only when nothing keeps it alive, so `on_before_close` must close the window around each page
@@ -205,6 +206,37 @@ cargo test --release
 
 To replace the browser in use by a finished, tested build, its engine included, once it is closed:
 `./install-when-closed.sh target-fp/release engines/servo/target-dev/release/browser-servo`.
+
+### Packages
+
+```
+packaging/linux/build.sh [arch|debian|fedora|appimage|all] [OUTDIR]   # default all, dist/
+packaging/linux/smoke-test.sh debian|fedora|arch PACKAGE              # install on a fresh container, start it
+packaging/linux/smoke-test.sh debian|fedora|arch APPIMAGE PACKAGE     # the AppImage, with what the package needs
+```
+
+The browser and its Servo helper are compiled once, in a Debian 13 container (`Dockerfile.build`; glibc 2.41,
+the oldest of the systems; they need 2.39), against our own CEF (`CEF=DIR`, default the one `./cef` points to;
+`libcef.so` needs only glibc 2.25: it is built with Chromium's own sysroot). The same files then go into
+each package, made in a container of its system, whose own tools say what the package needs: `dpkg-shlibdeps`,
+rpm's automatic requirements, pacman's file lists (`packaging/arch/PKGBUILD` gets them filled in). Debug data
+(the programs' and libcef's function names) goes into `the-browser-VERSION-debug.tar.zst`; it is found by
+build id (`gdb` with `debug-file-directory`). cargo's downloads and the build folders stay in `target-pkg/`.
+
+Layout: everything in `/usr/lib/the-browser` (the programs are found next to each other, libcef by
+`$ORIGIN`), `/usr/bin/the-browser` a link to it, the desktop entry and AppStream data under the id
+`io.github.trycoffee.TheBrowser`, which is also the windows' app id (`desktop_file::APP_ID`). Chromium's
+sandbox helper `chrome-sandbox` is setuid root, as in Chrome's packages: Chromium uses it where user namespaces
+are not allowed (in docker, for one), else it uses those. The AppImage has no helper (it cannot be setuid)
+and needs user namespaces. appimagetool and its runtime are fetched from their GitHub releases, pinned by
+SHA-256 (`build.sh`, `tools`); update information for AppImageUpdate is in the AppImage, the `.zsync` next to it.
+
+The smoke test starts the browser in a headless sway without a GPU (pixman, Mesa's software Vulkan) and
+checks its window, its app id, that Chromium's page processes run, and that the sandbox does not complain.
+
+`.github/workflows/packages.yml` cannot build CEF (hours, 130 GB). It takes our CEF build from a release
+asset of this repository (`cef-*.tar.zst`, a tar of the `dist-fp/cef_binary_*` folder) and builds and tests
+everything else.
 
 ### Our own CEF
 

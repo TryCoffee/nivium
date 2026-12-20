@@ -1,0 +1,3 @@
+# Makes the .rpm (Fedora 45).
+FROM fedora:45
+RUN dnf -y install rpm-build && dnf clean all

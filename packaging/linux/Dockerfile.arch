@@ -1,0 +1,3 @@
+# Makes the Arch package (makepkg refuses to run as root: user "builder").
+FROM archlinux:base-devel
+RUN useradd -m builder

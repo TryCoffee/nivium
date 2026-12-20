@@ -44,9 +44,8 @@ unless a page you opened asks for it.
 </table>
 
 > [!IMPORTANT]
-> **The Browser is early software, for Linux with a Wayland desktop only.** There are no packages yet:
-> you build it yourself, and its Chromium engine takes hours to build the first time. Windows and macOS
-> versions are planned.
+> **The Browser is early software, for Linux with a Wayland desktop only.** Windows and macOS versions are
+> planned.
 
 > [!NOTE]
 > **Made with a lot of help from an AI.** One human decided what it should do, tried every version and said
@@ -96,6 +95,49 @@ unless a page you opened asks for it.
 - True glass: the browser's frame turns to frosted glass over your desktop, where the desktop supports it
 - Small animations, which you can switch off
 
+## Install
+
+Every [release](https://github.com/TryCoffee/the-browser/releases/latest) carries packages for x86_64 Linux and
+a `SHA256SUMS` file. All of them hold the same build: the browser, its Servo engine and its own Chromium engine.
+You need a Wayland desktop (KDE Plasma, GNOME, sway and the like).
+
+<details>
+<summary><b>Arch, Debian, Fedora</b>: packages</summary>
+
+<br>
+
+Each installs The Browser into `/usr/lib/the-browser` with a menu entry, `the-browser` on the command line, and
+pulls in what it needs through your package manager.
+
+| Distribution | Package | Install |
+|---|---|---|
+| Arch Linux, CachyOS | `the-browser-VERSION-1-x86_64.pkg.tar.zst` | `sudo pacman -U the-browser-*.pkg.tar.zst` |
+| Debian 13 | `the-browser_VERSION_amd64.deb` | `sudo apt install ./the-browser_*_amd64.deb` |
+| Fedora 45 | `the-browser-VERSION-1.x86_64.rpm` | `sudo dnf install ./the-browser-*.x86_64.rpm` |
+
+Video and sound in Servo tabs need GStreamer's base and good plugins, which most desktops have already.
+
+</details>
+
+<details>
+<summary><b>Any other distribution</b>: AppImage</summary>
+
+<br>
+
+`The_Browser-VERSION-x86_64.AppImage` runs without installing:
+
+```sh
+chmod +x The_Browser-*-x86_64.AppImage
+./The_Browser-*-x86_64.AppImage
+```
+
+It uses the libraries of your desktop (GTK's, NSS, GStreamer), which desktop installations of Arch, Debian 13
+and Fedora 45 have, and FUSE 3 to mount itself. Chromium's sandbox needs user namespaces, which most
+distributions allow; Ubuntu 24.04 and newer forbid them to programs without an AppArmor profile, so there the
+AppImage does not start: use a package. Tools like AppImageUpdate find new versions by themselves.
+
+</details>
+
 ## Build it yourself
 
 You need Rust, the usual build tools and a Wayland desktop. The Browser runs on your system's Chromium
@@ -114,7 +156,7 @@ Everything else, from our own Chromium build to how the tests run in an invisibl
 ## What's next
 
 - Windows and macOS versions
-- Packages to install, and updates for the Chromium engine
+- Updates for the Chromium engine
 - Syncing between your computers
 - Ladybird as a third engine, later
 

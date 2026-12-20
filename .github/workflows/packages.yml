@@ -1,0 +1,78 @@
+# Builds the Linux packages with the same scripts as a local build (packaging/linux/build.sh: the browser and
+# its Servo helper compiled once in a Debian 13 container, then packed four ways; smoke-test.sh installs each
+# on fresh containers and starts it in an invisible desktop). On a v* tag, attaches them to a draft release.
+#
+# Our CEF build takes hours and 130 GB, more than a runner has: it comes from a release of this repository
+# tagged `cef`, as `cef-*.tar.zst` (a tar of the dist-fp/cef_binary_* folder that engines/cef/pack.sh makes).
+# Without that asset the workflow says so and stops.
+name: Packages
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Room on the disk (Servo's build takes about 15 GB)
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Our CEF build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/cef"
+          if ! gh release download cef --repo "$GITHUB_REPOSITORY" --pattern 'cef-*.tar.zst' --dir "$RUNNER_TEMP"; then
+            echo "::error::No CEF build: attach cef-VERSION.tar.zst to a release tagged 'cef'."; exit 1
+          fi
+          tar -C "$RUNNER_TEMP/cef" --zstd -xf "$RUNNER_TEMP"/cef-*.tar.zst
+          echo "CEF=$(ls -d "$RUNNER_TEMP"/cef/cef_binary_*)" >> "$GITHUB_ENV"
+      - name: Build
+        run: packaging/linux/build.sh all dist
+      - name: Install and start on fresh containers
+        run: |
+          packaging/linux/smoke-test.sh arch dist/the-browser-[0-9]*-x86_64.pkg.tar.zst dist/screenshots
+          packaging/linux/smoke-test.sh debian dist/the-browser_*_amd64.deb dist/screenshots
+          packaging/linux/smoke-test.sh fedora dist/the-browser-*.x86_64.rpm dist/screenshots
+          for d in arch:the-browser-[0-9]*-x86_64.pkg.tar.zst debian:the-browser_*_amd64.deb fedora:the-browser-*.x86_64.rpm; do
+            packaging/linux/smoke-test.sh "${d%%:*}" dist/The_Browser-*-x86_64.AppImage dist/${d#*:} dist/screenshots
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: the-browser-linux
+          path: |
+            dist/*.pkg.tar.zst
+            dist/*.deb
+            dist/*.rpm
+            dist/*.AppImage
+            dist/*.AppImage.zsync
+            dist/the-browser-*-debug.tar.zst
+            dist/screenshots/
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: the-browser-linux
+          path: dist
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd dist
+          files=$(ls *.pkg.tar.zst *.deb *.rpm *.AppImage *.AppImage.zsync the-browser-*-debug.tar.zst)
+          sha256sum $files > SHA256SUMS
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --title "The Browser ${TAG#v}" --notes ""
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber $files SHA256SUMS

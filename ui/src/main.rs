@@ -44,8 +44,8 @@ use style::Look;
 
 /// The name people see.
 pub const NAME: &str = "The Browser";
-/// The name of its folders, of its key in the keyring and of its windows to the desktop. It must stay as it
-/// is: settings, passwords and history are found by it.
+/// The name of its folders and of its key in the keyring. It must stay as it is: settings, passwords and
+/// history are found by it.
 pub const ID: &str = "browser";
 
 pub const ADDRESS: &str = "address";
@@ -754,6 +754,8 @@ impl App {
             transparent: true,
             // Closing goes through `Message::CloseWindow`: the pages let go of the window first.
             exit_on_close_request: false,
+            // The desktop finds our entry (name, icon) by it.
+            platform_specific: window::settings::PlatformSpecific { application_id: desktop_file::APP_ID.into(), ..Default::default() },
             ..Default::default()
         });
         let mut browser = Browser::new(id, size);

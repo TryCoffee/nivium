@@ -1,0 +1,89 @@
+#!/bin/sh
+# Installs a built package on a fresh container of its system and starts the browser in an invisible desktop:
+#   packaging/linux/smoke-test.sh debian|fedora|arch PACKAGE [OUTDIR]
+#   packaging/linux/smoke-test.sh debian|fedora|arch APPIMAGE NATIVE-PACKAGE [OUTDIR]
+# With a package: its package manager installs it and what it needs; no library is missing; the sandbox
+# helper is setuid root; desktop entry, icons and metadata are in place; the browser starts in a headless sway
+# (software rendering), opens its window with the app id of its desktop entry and starts Chromium's page
+# processes inside the sandbox (in a container that forbids user namespaces: through the setuid helper);
+# screenshot OUTDIR/run-DISTRO.png; removing the package removes its files.
+# With an AppImage: the native package brings what it needs and goes again, then the AppImage (extracted:
+# no FUSE in a container) must start the same way, in a container that allows user namespaces, as desktops do.
+# The containers need the network for their packages.
+set -eu
+distro=${1:-}; pkg=${2:-}
+[ -f "$pkg" ] || { echo "usage: $0 debian|fedora|arch PACKAGE|APPIMAGE NATIVE [outdir]" >&2; exit 64; }
+appimage=; case $pkg in *.AppImage) appimage=$(basename "$pkg"); native=${3:?the native package}; shift ;; *) native=$pkg ;; esac
+dir() { cd "$(dirname "$1")" && pwd; }
+[ "$(dir "$pkg")" = "$(dir "$native")" ] || { echo "the AppImage and the package must be in one folder" >&2; exit 64; }
+pkgdir=$(dir "$native"); name=$(basename "$native")
+out=$(mkdir -p "${3:-$pkgdir}" && cd "${3:-$pkgdir}" && pwd)
+# The desktop for the test: sway on its own, without a GPU, and a font.
+case $distro in
+debian) image=debian:trixie
+        install="apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sway grim mesa-vulkan-drivers libgl1-mesa-dri fonts-dejavu-core desktop-file-utils /pkg/$name"
+        remove="apt-get remove -y -qq the-browser" ;;
+fedora) image=fedora:45
+        install="dnf -y -q install sway grim mesa-dri-drivers mesa-vulkan-drivers dejavu-sans-fonts desktop-file-utils /pkg/$name"
+        remove="dnf -y -q remove the-browser" ;;
+arch)   image=archlinux:latest
+        install="pacman -Syu --noconfirm -q sway grim mesa vulkan-swrast ttf-dejavu desktop-file-utils && pacman -U --noconfirm /pkg/$name"
+        remove="pacman -R --noconfirm the-browser" ;;
+*) echo "unknown distribution $distro" >&2; exit 64 ;;
+esac
+# An AppImage's Chromium needs user namespaces, which docker's seccomp profile forbids; packages use the helper.
+security=; [ -n "$appimage" ] && security="--security-opt seccomp=unconfined"
+tag=$distro; [ -n "$appimage" ] && tag=$distro-appimage
+# --network host: no bridge needed (works without the veth module).
+docker run --rm --network host $security -v "$pkgdir:/pkg:ro" -v "$out:/out" -e OWNER="$(id -u):$(id -g)" \
+    -e TAG="$tag" -e APPIMAGE_FILE="$appimage" "$image" sh -euc "
+$install >/tmp/install.log 2>&1 || { tail -30 /tmp/install.log; exit 1; }
+fail=0
+ok() { echo \"PASS  \$1\"; }
+bad() { echo \"FAIL  \$1\"; fail=1; }
+lib=/usr/lib/the-browser; id=io.github.trycoffee.TheBrowser
+if [ -n \"\$APPIMAGE_FILE\" ]; then
+    $remove >/dev/null 2>&1 || rpm -e --nodeps the-browser
+    [ ! -e \$lib ] && ok 'the package is gone, what it needed stays' || bad 'package not removed'
+    useradd -m tester
+    cp /pkg/\$APPIMAGE_FILE /home/tester/app.AppImage; chmod 755 /home/tester/app.AppImage
+    run='/home/tester/app.AppImage --appimage-extract-and-run about:blank'
+else
+    missing=\$(for f in \$lib/browser \$lib/browser-servo \$lib/*.so*; do ldd \$f | grep 'not found' | sed \"s,^,\$f: ,\"; done)
+    [ -z \"\$missing\" ] && ok 'no library missing' || bad \"missing libraries: \$missing\"
+    [ \"\$(stat -c '%a %U' \$lib/chrome-sandbox)\" = '4755 root' ] && ok 'chrome-sandbox is setuid root' || bad \"chrome-sandbox: \$(stat -c '%a %U' \$lib/chrome-sandbox)\"
+    [ \"\$(readlink -f /usr/bin/the-browser)\" = \$lib/browser ] && ok '/usr/bin/the-browser' || bad '/usr/bin/the-browser'
+    desktop-file-validate /usr/share/applications/\$id.desktop && ok 'desktop entry valid' || bad 'desktop entry'
+    [ -f /usr/share/icons/hicolor/scalable/apps/\$id.svg ] && [ -f /usr/share/icons/hicolor/512x512/apps/\$id.png ] && [ -f /usr/share/metainfo/\$id.metainfo.xml ] \
+        && ok 'icons and metadata' || bad 'icons or metadata'
+    ls /usr/share/licenses/the-browser/LICENSE /usr/share/doc/the-browser/copyright 2>/dev/null | grep -q . && ok 'licences' || bad 'licences'
+    useradd -m tester
+    run='the-browser about:blank'
+fi
+# The desktop, then the browser in it, as a user: Chromium does not run as root.
+cat > /tmp/run.sh <<EOF
+export XDG_RUNTIME_DIR=/tmp/rt HOME=/home/tester WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
+mkdir -p -m 700 /tmp/rt
+sway -c /dev/null > /tmp/sway.log 2>&1 &
+for i in \\\$(seq 50); do [ -S /tmp/rt/wayland-1 ] && break; sleep .2; done
+export WAYLAND_DISPLAY=wayland-1 SWAYSOCK=\\\$(ls /tmp/rt/sway-ipc.*.sock)
+swaymsg 'output HEADLESS-1 mode 1600x1000' > /dev/null
+\$run > /tmp/browser.log 2>&1 &
+sleep 25
+swaymsg -t get_tree > /tmp/tree.json
+grim /tmp/shot.png 2>/dev/null || true
+ps -eo args > /tmp/ps.txt
+swaymsg exit > /dev/null 2>&1 || true
+EOF
+chown tester /tmp/run.sh; runuser -u tester -- sh /tmp/run.sh
+grep -q \"\\\"app_id\\\": \\\"\$id\\\"\" /tmp/tree.json && ok \"its window, app id \$id\" || { bad 'no window with its app id'; tail -20 /tmp/browser.log; }
+grep -q '\"name\": \"about:blank - The Browser\"' /tmp/tree.json && ok 'window title' || bad 'window title'
+grep -q -- '--type=renderer' /tmp/ps.txt && ok \"Chromium's page process runs\" || bad 'no page process'
+grep -qiE 'sandbox.*(fail|not configured|no usable)|No usable sandbox' /tmp/browser.log && bad \"sandbox: \$(grep -i sandbox /tmp/browser.log | head -2)\" || ok 'sandbox: no complaint'
+[ -s /tmp/shot.png ] && install -o \"\${OWNER%:*}\" -g \"\${OWNER#*:}\" -m 644 /tmp/shot.png /out/run-\$TAG.png
+if [ -z \"\$APPIMAGE_FILE\" ]; then
+    $remove >/tmp/remove.log 2>&1 || { tail -20 /tmp/remove.log; bad 'package removal'; }
+    [ ! -e /usr/bin/the-browser ] && [ ! -e \$lib ] && ok 'removal removes it all' || bad 'files left after removal'
+fi
+exit \$fail
+"
