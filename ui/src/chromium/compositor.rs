@@ -121,6 +121,9 @@ impl Default for Screen {
 
 struct Window {
     toplevel: ToplevelSurface,
+    /// A helper's page may be on a surface of its own that lies over the window (Ladybird's is);
+    /// what the window itself draws is then nothing to show.
+    page: Option<WlSurface>,
     /// The size of page the UI was last told is showing.
     painted: Option<(i32, i32)>,
     layer: Layer,
@@ -325,7 +328,7 @@ impl State {
     fn map(&mut self, view: ViewId, toplevel: ToplevelSurface) {
         self.output.enter(toplevel.wl_surface());
         self.configure(&toplevel, view);
-        self.windows.insert(view, Window { toplevel, painted: None, layer: Layer::new(), popups: vec![] });
+        self.windows.insert(view, Window { toplevel, page: None, painted: None, layer: Layer::new(), popups: vec![] });
         if self.active.is_none() || self.active == Some(view) {
             self.active = Some(view);
             self.focus();
@@ -624,7 +627,7 @@ impl State {
     /// The page's view and, for a popup surface, the popup's id.
     fn layer_of(&self, surface: &WlSurface) -> Option<(ViewId, u64)> {
         self.windows.iter().find_map(|(view, w)| {
-            if w.toplevel.wl_surface() == surface {
+            if w.toplevel.wl_surface() == surface || w.page.as_ref() == Some(surface) {
                 return Some((*view, 0));
             }
             w.popups.iter().find(|p| p.surface.wl_surface() == surface).map(|p| (*view, p.id))
@@ -861,6 +864,9 @@ impl CompositorHandler for State {
     }
 
     fn destroyed(&mut self, surface: &WlSurface) {
+        self.windows.values_mut().for_each(|w| {
+            w.page.take_if(|p| p == surface);
+        });
         self.close_popup(surface);
     }
 
@@ -876,6 +882,11 @@ impl CompositorHandler for State {
             if !filled {
                 return;
             }
+            // Only helpers name their windows after their tabs.
+            let page = view_of(&parent) == Some(view) && self.windows[&view].page.is_none();
+            if page {
+                self.windows.get_mut(&view).unwrap().page = Some(surface.clone());
+            } else {
             let corner = self.corner.take_if(|(v, since)| *v == view || since.elapsed() > Duration::from_secs(5)).is_some_and(|(_, since)| since.elapsed() <= Duration::from_secs(5));
             let id = self.next_popup;
             self.next_popup += 1;
@@ -884,6 +895,7 @@ impl CompositorHandler for State {
             }
             let bubble = PagePopup { id, surface: Shell::Bubble { surface: surface.clone(), corner }, layer: Layer::new(), place: Rectangle::default(), grabbed: false, put: None };
             self.windows.get_mut(&view).unwrap().popups.push(bubble);
+            }
         }
         // A window we could not match yet: by its app id, if the client sets one.
         if let Some(i) = self.unmapped.iter().position(|t| t.wl_surface() == surface) {
@@ -990,9 +1002,16 @@ impl CompositorHandler for State {
             }
             return;
         };
-        let known = get_dmabuf(&buffer).ok().and_then(|d| Some((d.clone(), identity(d.handles().next()?)?)));
+        // The frame of a window whose page is on a surface above it.
+        let under = popup == 0 && self.windows[&view].page.as_ref().is_some_and(|p| p != surface);
+        let known = get_dmabuf(&buffer).ok().filter(|_| !under).and_then(|d| Some((d.clone(), identity(d.handles().next()?)?)));
         let Some((dmabuf, key)) = known else {
+            // Not shown (a buffer in plain memory), but answered: the client waits for that before it
+            // draws on. Ladybird's window is one such, under the surface its page is on.
             give_back(&buffer, &release);
+            let now = self.start.elapsed().as_millis() as u32;
+            callbacks.into_iter().for_each(|cb| cb.done(now));
+            feedback.into_iter().for_each(|f| f.discarded());
             return;
         };
         let size = dmabuf.size();
