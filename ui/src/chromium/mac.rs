@@ -145,8 +145,9 @@ fn carry_out(message: ToCompositor) {
             page.window = window_of(nsview);
             if let Some(window) = &page.window {
                 window.setHasShadow(false);
-                // A window with a title bar, hidden or not, has rounded corners.
+                // No title bar of the system's, and no rounded corners at the top.
                 window.setStyleMask(NSWindowStyleMask::Borderless);
+                super::mac_square::square(window);
                 window.setOpaque(false);
                 window.setBackgroundColor(Some(&NSColor::clearColor()));
                 // Not on screen before it has its place.
@@ -218,6 +219,9 @@ fn carry_out(message: ToCompositor) {
         }
         C::Forget(view) => {
             if let Some(mut page) = s.pages.remove(&view) {
+                if let Some(window) = &page.window {
+                    super::mac_square::forget(window);
+                }
                 detach(&mut page);
             }
             for screen in s.screens.values_mut().filter(|screen| screen.view == Some(view)) {

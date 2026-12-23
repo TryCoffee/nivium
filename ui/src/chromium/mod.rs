@@ -16,6 +16,8 @@ pub mod compositor;
 mod desktop;
 #[cfg(target_os = "macos")]
 mod mac_app;
+#[cfg(target_os = "macos")]
+mod mac_square;
 mod devtools;
 mod download;
 mod extensions;
