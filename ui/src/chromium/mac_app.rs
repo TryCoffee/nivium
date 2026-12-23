@@ -82,6 +82,7 @@ pub fn soon(f: impl Fn() + 'static) {
 pub fn pump() {
     let work = block2::RcBlock::new(|_: std::ptr::NonNull<NSTimer>| {
         super::compositor::keep_see_through();
+        super::compositor::keep_pointer();
         work();
     });
     // SAFETY: the block only calls CEF, on the main thread, where the timer runs.

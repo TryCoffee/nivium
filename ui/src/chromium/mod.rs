@@ -18,6 +18,8 @@ mod desktop;
 mod mac_app;
 #[cfg(target_os = "macos")]
 mod mac_page;
+#[cfg(target_os = "macos")]
+mod mac_pointer;
 mod devtools;
 mod download;
 mod extensions;

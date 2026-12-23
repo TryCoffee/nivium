@@ -136,6 +136,9 @@ fn carry_out(message: ToCompositor) {
                 window.setBackgroundColor(Some(&NSColor::clearColor()));
                 // Said at all, it also keeps clicks on the see-through part ours, not the page's below.
                 window.setIgnoresMouseEvents(false);
+                if let Some(view) = window.contentView() {
+                    super::mac_pointer::watch(&view);
+                }
                 s.screens.entry(id).or_default().window = Some(window);
                 arrange(s, id);
             }
@@ -281,6 +284,14 @@ pub fn pressed(number: isize) {
         {
             let _ = to.unbounded_send((view, Event::Pressed));
         }
+    });
+}
+
+/// The pointer over our windows (`mac_pointer.rs`).
+pub fn keep_pointer() {
+    STATE.with(|s| {
+        let Ok(s) = s.try_borrow() else { return };
+        super::mac_pointer::keep(s.screens.values().filter_map(|s| s.window.as_ref()));
     });
 }
 
