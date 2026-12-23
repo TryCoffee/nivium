@@ -299,7 +299,10 @@ pub fn keep_bubbles() {
         let Ok(mut s) = s.try_borrow_mut() else { return };
         for page in s.pages.values_mut() {
             let Some(window) = &page.window else { continue };
-            if let Some(bubble) = page.bubble.take_if(|b| !b.isVisible()) {
+            // Closed, not merely hidden (as while the page is moved beneath our window): a closed
+            // popup no longer hangs under the page's window.
+            // SAFETY: a window of Chromium's may or may not be its parent; AppKit keeps track.
+            if let Some(bubble) = page.bubble.take_if(|b| !b.isVisible() && unsafe { b.parentWindow() }.is_none()) {
                 super::mac_page::unpin(&bubble);
             }
             if page.bubble.is_none() && page.pressed.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(5)) {
