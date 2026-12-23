@@ -234,7 +234,15 @@ fn carry_out(message: ToCompositor) {
                 screen.view = None;
             }
         }
-        C::Corner(view) => s.pages.entry(view).or_default().pressed = Some(std::time::Instant::now()),
+        C::Corner(view) => {
+            let page = s.pages.entry(view).or_default();
+            page.pressed = Some(std::time::Instant::now());
+            // The extension asks for the window used last: that has to be this page's, not another
+            // tab's (our toolbar, just clicked, is no window of Chromium's).
+            if let Some(window) = &page.window {
+                window.makeKeyWindow();
+            }
+        }
         _ => {}
     });
 }
