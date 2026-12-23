@@ -1051,7 +1051,9 @@ impl Browser {
             .size(14)
         };
         let blocks = app.settings.block_trackers;
-        let trackers = labelled(look, blocks && !allowed, "Block trackers and foreign cookies on this site".into(), blocks, |on| Message::AllowTrackers(!on));
+        // Never claim more than the tab's engine does: Ladybird's cookies are its own affair.
+        let what = if tab.engine == EngineKind::Ladybird { "Block trackers on this site" } else { "Block trackers and foreign cookies on this site" };
+        let trackers = labelled(look, blocks && !allowed, what.into(), blocks, |on| Message::AllowTrackers(!on));
         let mut switches = column![trackers].spacing(10);
         if tab.engine.resists_fingerprinting() {
             let s = &app.settings;
