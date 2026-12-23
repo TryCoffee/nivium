@@ -243,15 +243,19 @@ impl Browser {
         } else {
             let color = if running.is_empty() && !app.downloads_news { look.text } else { look.accent };
             let total: Option<u64> = running.iter().map(|d| d.total).sum();
-            let done: Element<'_, Message> = match total.filter(|t| *t > 0) {
-                Some(total) => {
-                    let received: u64 = running.iter().map(|d| d.received).sum();
-                    text(format!("{}%", received * 100 / total)).size(12).color(look.muted).boxed()
+            let received: u64 = running.iter().map(|d| d.received).sum();
+            let permille = total.filter(|t| *t > 0).map(|total| (received.min(total) * 1000 / total) as u16);
+            let mut mark = column![motion::pulse(icon(Icon::Download, color, 18.0), app.downloads.len() as u64).boxed()].spacing(2).align_x(Alignment::Center);
+            let done: Element<'_, Message> = match permille {
+                Some(permille) => {
+                    mark = mark.push(container(progress(look, permille)).width(18).boxed());
+                    text(format!("{}%", permille / 10)).size(12).color(look.muted).boxed()
                 }
                 None => space().boxed(),
             };
-            let button = button(row![motion::pulse(icon(Icon::Download, color, 18.0), app.downloads.len() as u64), done].spacing(4).align_y(Alignment::Center))
-                .padding(6)
+            let button = button(row![mark, done].spacing(4).align_y(Alignment::Center))
+                // Less above and below while the bar is there, so that the toolbar stays as it is.
+                .padding(Padding::from([if permille.is_some() { 3 } else { 6 }, 6]))
                 .style(look.plain())
                 .on_press(Message::Toggle(Popup::Downloads));
             popover(button, (self.popup == Some(Popup::Downloads)).then(|| self.downloads_popup(app, look)))
@@ -1085,14 +1089,7 @@ impl Browser {
             let status = text(d.status()).size(11).color(if matches!(d.state, State::Failed(_)) { look.danger } else { look.muted });
             let mut about = column![name, status].spacing(2);
             if let (State::Running, Some(total)) = (&d.state, d.total) {
-                let done = (d.received.min(total) * 1000 / total) as u16;
-                about = about.push(
-                    row![
-                        container(space()).width(Length::FillPortion(done.max(1))).height(3).style(look.bar(look.accent)),
-                        container(space()).width(Length::FillPortion(1000 - done.min(999))).height(3).style(look.bar(look.muted.scale_alpha(0.3))),
-                    ]
-                    .boxed(),
-                );
+                about = about.push(progress(look, (d.received.min(total) * 1000 / total.max(1)) as u16));
             }
             let action: Element<'_, Message> = match d.state {
                 State::Running => icon_button(look, Icon::Close, 14.0).on_press(Message::CancelDownload(d.id)).boxed(),
@@ -1580,6 +1577,15 @@ fn resize_edges<'a>() -> Element<'a, Message> {
             edge(Fill, Length::Fixed(E), D::South, mouse::Interaction::ResizingVertically),
             corner(D::SouthEast, mouse::Interaction::ResizingDiagonallyDown),
         ],
+    ]
+    .boxed()
+}
+
+/// How far something is, in thousandths, as a thin bar.
+fn progress<'a>(look: Look, permille: u16) -> Element<'a, Message> {
+    row![
+        container(space()).width(Length::FillPortion(permille.max(1))).height(3).style(look.bar(look.accent)),
+        container(space()).width(Length::FillPortion(1000 - permille.min(999))).height(3).style(look.bar(look.muted.scale_alpha(0.3))),
     ]
     .boxed()
 }
