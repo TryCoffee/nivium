@@ -312,18 +312,67 @@ impl Places {
     }
 }
 
+/// A site's picture. Sites send large ones, and the renderer, which only looks at the four pixels
+/// nearest to each it draws, would make them ragged: it gets one of exactly as many pixels as the
+/// screen shows, made when first drawn and again when the screen's scaling changes.
+#[derive(Debug, Clone)]
+pub struct Picture {
+    png: Vec<u8>,
+    made: std::cell::RefCell<Vec<(u32, Handle)>>,
+}
+
+impl Picture {
+    pub fn new(png: Vec<u8>) -> Self {
+        Self { png, made: Default::default() }
+    }
+
+    pub fn at(&self, pixels: f32) -> Handle {
+        let pixels = pixels.round().max(1.0) as u32;
+        let mut made = self.made.borrow_mut();
+        if let Some((_, handle)) = made.iter().find(|m| m.0 == pixels) {
+            return handle.clone();
+        }
+        let handle = shrunk(&self.png, pixels)
+            .map_or_else(|| Handle::from_bytes(self.png.clone()), |p| Handle::from_rgba(p.width(), p.height(), p.into_raw()));
+        made.push((pixels, handle.clone()));
+        handle
+    }
+}
+
+/// The picture made small with all its pixels counted, or `None` if it is small enough.
+fn shrunk(png: &[u8], pixels: u32) -> Option<::image::RgbaImage> {
+    let mut picture = ::image::load_from_memory_with_format(png, ::image::ImageFormat::Png).ok()?.into_rgba8();
+    let longest = picture.width().max(picture.height());
+    if longest <= pixels {
+        return None;
+    }
+    let [width, height] = [picture.width(), picture.height()].map(|v| (v * pixels / longest).max(1));
+    // Weighted by how opaque they are, or the colour of clear pixels would rim the edges.
+    for p in picture.pixels_mut() {
+        let a = p.0[3] as u32;
+        p.0[..3].iter_mut().for_each(|c| *c = ((*c as u32 * a + 127) / 255) as u8);
+    }
+    let mut small = ::image::imageops::resize(&picture, width, height, ::image::imageops::FilterType::CatmullRom);
+    for p in small.pixels_mut() {
+        let a = p.0[3] as u32;
+        if a > 0 {
+            p.0[..3].iter_mut().for_each(|c| *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8);
+        }
+    }
+    Some(small)
+}
+
 /// A site's mark.
 struct Mark {
-    handle: Handle,
+    picture: Picture,
     /// 0 (black) to 1 (white), all in all: some need a background of the other kind to be seen.
     bright: f32,
-    png: Vec<u8>,
     saved: bool,
 }
 
 impl Mark {
     fn new(png: Vec<u8>, saved: bool) -> Self {
-        Self { handle: Handle::from_bytes(png.clone()), bright: brightness(&png).unwrap_or(0.5), png, saved }
+        Self { bright: brightness(&png).unwrap_or(0.5), picture: Picture::new(png), saved }
     }
 }
 
@@ -440,7 +489,7 @@ impl State {
         for (host, mark) in self.marks.iter_mut().flatten() {
             if let Some(mark) = mark.as_mut().filter(|m| !m.saved) {
                 let path = mark_file(host);
-                let written = std::fs::create_dir_all(path.parent().unwrap()).and_then(|_| std::fs::write(&path, &mark.png));
+                let written = std::fs::create_dir_all(path.parent().unwrap()).and_then(|_| std::fs::write(&path, &mark.picture.png));
                 if let Err(e) = written {
                     eprintln!("icon not saved: {e}");
                 }
@@ -497,18 +546,19 @@ pub fn marked(url: &str, png: &[u8]) {
     let mut s = STATE.lock().unwrap();
     let Some(host) = host(url).filter(|_| s.places.history.iter().any(|v| v.url == url)) else { return };
     let marks = s.marks.get_or_insert_default();
-    if !marks.get(host).is_some_and(|m| m.as_ref().is_some_and(|m| m.png == png)) {
+    if !marks.get(host).is_some_and(|m| m.as_ref().is_some_and(|m| m.picture.png == png)) {
         marks.insert(host.to_owned(), Some(Mark::new(png.to_vec(), false)));
         s.dirty = true;
     }
 }
 
 /// A site's mark, if it is known, and how bright it is (0 to 1).
-pub fn mark(url: &str) -> Option<(Handle, f32)> {
+/// The mark drawn `pixels` of the screen wide, and how bright it is.
+pub fn mark(url: &str, pixels: f32) -> Option<(Handle, f32)> {
     let host = host(url)?;
     let mut s = STATE.lock().unwrap();
     let read = || std::fs::read(mark_file(host)).ok().map(|png| Mark::new(png, true));
-    s.marks.get_or_insert_default().entry(host.to_owned()).or_insert_with(read).as_ref().map(|m| (m.handle.clone(), m.bright))
+    s.marks.get_or_insert_default().entry(host.to_owned()).or_insert_with(read).as_ref().map(|m| (m.picture.at(pixels), m.bright))
 }
 
 pub fn blocked_more(n: u32) {
@@ -684,6 +734,22 @@ pub fn suggest(typed: &str, most: usize) -> Vec<Suggestion> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn marks_are_shrunk() {
+        let png = |p: ::image::RgbaImage| {
+            let mut out = std::io::Cursor::new(vec![]);
+            p.write_to(&mut out, ::image::ImageFormat::Png).unwrap();
+            out.into_inner()
+        };
+        // Red dots on clear green: the green must not show in what comes out.
+        let big = ::image::RgbaImage::from_fn(128, 128, |x, y| ::image::Rgba(if (x + y) % 2 == 0 { [255, 0, 0, 255] } else { [0, 255, 0, 0] }));
+        let small = shrunk(&png(big), 32).unwrap();
+        assert_eq!(small.dimensions(), (32, 32));
+        let [r, g, _, a] = small.get_pixel(16, 16).0;
+        assert!(r > 250 && g < 5 && (120..136).contains(&a), "{r} {g} {a}");
+        assert!(shrunk(&png(::image::RgbaImage::new(16, 16)), 32).is_none());
+    }
 
     #[test]
     fn ranks_sites() {
