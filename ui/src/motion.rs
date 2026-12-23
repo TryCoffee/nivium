@@ -81,6 +81,8 @@ enum How {
     From(f32),
     /// Swells for a moment, each time its key changes.
     Pulse,
+    /// Moves in sideways from this many pixels to the right.
+    Side(f32),
 }
 
 /// Something that arrives. Its words fade in: a veil in its own background colour lifts from it.
@@ -103,6 +105,11 @@ struct ArrivalState {
 /// Menus, questions and other boxes: they drop into place.
 pub fn drop_in<'a, Message: 'a>(look: Look, content: impl Into<Element<'a, Message>>, radius: f32) -> Arrival<'a, Message> {
     Arrival { content: content.into(), how: How::From(-8.0), veil: Some((look.surface, radius)), whole: Duration::from_millis(130), key: 0, fresh: true }
+}
+
+/// A note in a toolbar: it slides in from the right, again each time `key` changes.
+pub fn slide_in<'a, Message: 'a>(look: Look, content: impl Into<Element<'a, Message>>, key: u64) -> Arrival<'a, Message> {
+    Arrival { content: content.into(), how: How::Side(28.0), veil: Some((look.surface, 0.0)), whole: Duration::from_millis(280), key, fresh: true }
 }
 
 /// A whole page of ours rises into place, if it was `fresh`ly opened.
@@ -144,7 +151,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Arrival<'_, Message> {
                 state.key = self.key;
                 let again = match self.how {
                     How::Pulse => self.key != 0,
-                    How::From(_) => self.fresh,
+                    How::From(_) | How::Side(_) => self.fresh,
                 };
                 (state.since, state.t) = (None, if again && on() { 0.0 } else { 1.0 });
             }
@@ -165,6 +172,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Arrival<'_, Message> {
         let bounds = layout.bounds();
         let moved = match self.how {
             How::From(away) => Transformation::translate(0.0, (away * (1.0 - ease(t))).round()),
+            How::Side(away) => Transformation::translate((away * (1.0 - ease(t))).round(), 0.0),
             How::Pulse => {
                 let size = 1.0 + 0.35 * (std::f32::consts::PI * t.sqrt()).sin();
                 let middle = bounds.center();

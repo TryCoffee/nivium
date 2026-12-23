@@ -456,6 +456,9 @@ pub struct Browser {
     /// The address bar's text while the user edits it.
     pub editing: Option<String>,
     pub popup: Option<Popup>,
+    /// Says for a moment that the engine just picked runs no extensions; the number tells the notes apart.
+    pub unsupported: Option<u64>,
+    notes: u64,
     pub find: Option<Find>,
     pub maximized: bool,
     /// The pointer over the title bar's empty part, and, while the button is held there, where
@@ -531,6 +534,8 @@ pub enum Message {
     Toggle(Popup),
     ClosePopup,
     UseEngine(EngineKind),
+    /// The note that extensions do not run here has been up long enough.
+    NoteOver(u64),
     RememberEngine(bool),
     AllowTrackers(bool),
     AllowFingerprinting(bool),
@@ -1269,6 +1274,8 @@ impl Browser {
             quitting: None,
             editing: None,
             popup: None,
+            unsupported: None,
+            notes: 0,
             find: None,
             maximized: false,
             grip_at: None,
@@ -2415,8 +2422,29 @@ impl Browser {
                         app.settings.site_engines.insert(site, engine);
                         app.save();
                     }
+                    let leaving_extensions = self.tab().engine == EngineKind::Chromium && !app.extensions.is_empty();
                     self.load(app, self.active, url, engine);
+                    if engine == EngineKind::Chromium {
+                        self.unsupported = None;
+                    } else if leaving_extensions {
+                        self.notes += 1;
+                        let note = self.notes;
+                        self.unsupported = Some(note);
+                        let (done, waited) = iced::futures::channel::oneshot::channel();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_millis(2600));
+                            let _ = done.send(());
+                        });
+                        return Task::future(async move {
+                            let _ = waited.await;
+                            Message::NoteOver(note)
+                        });
+                    }
                 }
+            }
+            Message::NoteOver(note) => {
+                // A newer one stays its own time.
+                self.unsupported = self.unsupported.filter(|n| *n != note);
             }
             Message::RememberEngine(remember) => {
                 if let Some(site) = self.tab().site() {
