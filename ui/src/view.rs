@@ -4,7 +4,7 @@ use crate::content::{Hole, Page as PageProgram};
 use crate::downloads::State;
 use crate::engine::{Answer, Ask, DialogKind, EngineKind, Extension, MenuItem, Permission};
 use crate::icons::Icon;
-use crate::settings::{self, Drm, SearchEngine, StartPicture, ThemeChoice};
+use crate::settings::{self, Drm, SearchEngine, StartPicture, ThemeChoice, WebsiteTheme};
 use crate::style::Look;
 use crate::{ImportState, LoginMenu, Offer, SaveLogin, TabAction, TabMenu, passwords, places};
 use crate::{ADDRESS, Browser, Shared, Category, DIALOG, FIND, Message, NEW_TAB_SEARCH, Page, PageDialog, PageMenu, Popup, SETTINGS, SettingChange, Tab, address, blocker, certificate, clock, lists, motion, scene};
@@ -1339,6 +1339,8 @@ impl Browser {
                 (None, vec![
                     setting(look, "Theme", "",
                         pick_list(Some(s.theme), ThemeChoice::ALL, ThemeChoice::to_string).on_select(|t| Message::Set(SettingChange::Theme(t))).text_size(13).boxed()),
+                    setting(look, "Websites", "Light or dark, for sites that offer both.",
+                        pick_list(Some(s.website_theme), WebsiteTheme::ALL, WebsiteTheme::to_string).on_select(|t| Message::Set(SettingChange::WebsiteTheme(t))).text_size(13).boxed()),
                     setting(look, "Tabs on the side", "A column on the left. Drag its edge to make it wider, or narrow down to icons.",
                         motion::switch(look, s.side_tabs).on_toggle(|on| Message::Set(SettingChange::SideTabs(on))).boxed()),
                     setting(look, "Slim side tabs", "With tabs on the side: only their icons, until the pointer is on them.",

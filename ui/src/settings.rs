@@ -35,6 +35,8 @@ pub struct Settings {
     pub drm_allowed: Vec<String>,
     pub clear_on_exit: bool,
     pub theme: ThemeChoice,
+    /// What websites are asked to be, which may differ from the browser around them.
+    pub website_theme: WebsiteTheme,
     pub compact: bool,
     /// Movement in the browser's own interface (`motion.rs`).
     pub animations: bool,
@@ -84,6 +86,7 @@ impl Default for Settings {
             drm_allowed: vec![],
             clear_on_exit: false,
             theme: ThemeChoice::System,
+            website_theme: WebsiteTheme::Browser,
             compact: false,
             animations: true,
             glass: false,
@@ -255,6 +258,27 @@ impl std::fmt::Display for BookmarksBar {
             BookmarksBar::Always => "Always",
             BookmarksBar::NewTabs => "On new tabs",
             BookmarksBar::Never => "Never",
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WebsiteTheme {
+    Browser,
+    Light,
+    Dark,
+}
+
+impl WebsiteTheme {
+    pub const ALL: [WebsiteTheme; 3] = [WebsiteTheme::Browser, WebsiteTheme::Light, WebsiteTheme::Dark];
+}
+
+impl std::fmt::Display for WebsiteTheme {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            WebsiteTheme::Browser => "Same as the browser",
+            WebsiteTheme::Light => "Light",
+            WebsiteTheme::Dark => "Dark",
         })
     }
 }
