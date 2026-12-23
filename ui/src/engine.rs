@@ -406,6 +406,14 @@ impl Engines {
         self.remotes.quit();
     }
 
+    pub fn cancel_download(&mut self, id: u64) {
+        if !self.remotes.cancel_download(id) {
+            if let Some(chromium) = &self.chromium {
+                chromium.cancel_download(id);
+            }
+        }
+    }
+
     /// Passes settings on to the engines in helper processes.
     pub fn configure(&mut self, rules: crate::remote::Rules) {
         self.remotes.configure(rules);

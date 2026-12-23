@@ -2499,11 +2499,7 @@ impl Browser {
                     self.popup = None;
                 }
             }
-            Message::CancelDownload(id) => {
-                if let Some(c) = chromium::get() {
-                    c.cancel_download(id);
-                }
-            }
+            Message::CancelDownload(id) => app.engines.cancel_download(id),
             Message::ClearDownloads => app.downloads.retain(|d| d.state == downloads::State::Running),
 
             Message::FindOpen => {
