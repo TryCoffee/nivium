@@ -147,7 +147,7 @@ fn carry_out(message: ToCompositor) {
                 window.setHasShadow(false);
                 // No title bar of the system's, and no rounded corners at the top.
                 window.setStyleMask(NSWindowStyleMask::Borderless);
-                super::mac_square::square(window);
+                super::mac_page::adjust(window);
                 window.setOpaque(false);
                 window.setBackgroundColor(Some(&NSColor::clearColor()));
                 // Not on screen before it has its place.
@@ -220,7 +220,7 @@ fn carry_out(message: ToCompositor) {
         C::Forget(view) => {
             if let Some(mut page) = s.pages.remove(&view) {
                 if let Some(window) = &page.window {
-                    super::mac_square::forget(window);
+                    super::mac_page::forget(window);
                 }
                 detach(&mut page);
             }
@@ -270,7 +270,12 @@ pub fn keep_see_through() {
 pub fn pressed(number: isize) {
     STATE.with(|s| {
         let Ok(s) = s.try_borrow() else { return };
-        let Some(view) = s.pages.iter().find(|(_, p)| p.window.as_ref().is_some_and(|w| w.windowNumber() == number)).map(|(view, _)| *view) else { return };
+        let Some((view, window)) = s.pages.iter().filter_map(|(v, p)| Some((*v, p.window.as_ref()?))).find(|(_, w)| w.windowNumber() == number) else { return };
+        // Ours is the main window while the page has the keyboard, also if the page was clicked first.
+        // SAFETY: a window of ours may or may not be its parent; AppKit keeps track.
+        if let Some(ours) = unsafe { window.parentWindow() } {
+            ours.makeMainWindow();
+        }
         if let Some(events) = &s.events
             && let Some(to) = events.lock().unwrap().as_ref()
         {
