@@ -5,7 +5,7 @@ use cef::application_mac::{CefAppProtocol, CrAppControlProtocol, CrAppProtocol};
 use objc2::rc::Retained;
 use objc2::runtime::Bool;
 use objc2::{ClassType, DefinedClass, define_class, msg_send};
-use objc2_app_kit::{NSApplication, NSEvent};
+use objc2_app_kit::{NSApplication, NSEvent, NSEventType};
 use objc2_foundation::{NSRunLoop, NSRunLoopCommonModes, NSTimer};
 use std::cell::Cell;
 
@@ -22,6 +22,10 @@ define_class!(
     impl Application {
         #[unsafe(method(sendEvent:))]
         fn send_event(&self, event: &NSEvent) {
+            let kind = event.r#type();
+            if kind == NSEventType::LeftMouseDown || kind == NSEventType::RightMouseDown || kind == NSEventType::OtherMouseDown {
+                super::compositor::pressed(event.windowNumber());
+            }
             let was = self.ivars().replace(true);
             let _: () = unsafe { msg_send![super(self), sendEvent: event] };
             self.ivars().set(was);

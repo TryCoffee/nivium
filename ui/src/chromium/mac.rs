@@ -265,6 +265,20 @@ pub fn keep_see_through() {
     });
 }
 
+/// A mouse button went down in the window with this number: if it is a page's, the UI is told, which
+/// does not see such clicks.
+pub fn pressed(number: isize) {
+    STATE.with(|s| {
+        let Ok(s) = s.try_borrow() else { return };
+        let Some(view) = s.pages.iter().find(|(_, p)| p.window.as_ref().is_some_and(|w| w.windowNumber() == number)).map(|(view, _)| *view) else { return };
+        if let Some(events) = &s.events
+            && let Some(to) = events.lock().unwrap().as_ref()
+        {
+            let _ = to.unbounded_send((view, Event::Pressed));
+        }
+    });
+}
+
 /// Puts the page of this window where it belongs.
 fn arrange(s: &mut State, id: WindowId) {
     let Some(screen) = s.screens.get(&id) else { return };

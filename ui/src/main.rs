@@ -395,6 +395,9 @@ enum Closed {
 /// One window.
 pub struct Browser {
     id: window::Id,
+    /// A field was being edited when last looked.
+    #[cfg(target_os = "macos")]
+    editing_was: bool,
     /// Its widgets are inside this: operations on them must not reach those of other windows.
     root: iced::widget::Id,
     /// Tabs opened behind the one on screen since it was selected.
@@ -1267,6 +1270,8 @@ impl Browser {
             grip_held: None,
             scale: 1.0,
             page_focused: false,
+            #[cfg(target_os = "macos")]
+            editing_was: false,
             address_pending: None,
             waiting: None,
             size,
@@ -1830,7 +1835,10 @@ impl Browser {
         direct::aim(self.id, ready.filter(|_| !drawn), ready.filter(|_| self.page_focused && !ours));
         // The page's window has the keyboard by itself; ours takes it when a field of ours wants it.
         #[cfg(target_os = "macos")]
-        if self.editing.is_some() && let Some(c) = chromium::get() {
+        if std::mem::replace(&mut self.editing_was, self.editing.is_some()) != self.editing.is_some()
+            && self.editing.is_some()
+            && let Some(c) = chromium::get()
+        {
             c.keys_to_ui(self.id);
         }
         // The page lies on top of our window only while it is there and nothing of ours is over it.
@@ -2019,6 +2027,16 @@ impl Browser {
                         }
                     }
                     EngineEvent::Painted(w, h) => tab.painted = Some((w, h)),
+                    // As a press on the page does where the UI sees it (`Message::Page`).
+                    EngineEvent::Pressed => {
+                        self.popup = None;
+                        self.tab_mut().login_menu = None;
+                        self.editing = None;
+                        self.address_pending = None;
+                        self.page_focused = true;
+                        // No field of ours keeps a caret.
+                        return self.focus("page");
+                    }
                     EngineEvent::Chord(key, modifiers) => {
                         if let Some(shortcut) = shortcut_for(&key, modifiers) {
                             #[cfg(target_os = "macos")]

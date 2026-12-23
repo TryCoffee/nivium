@@ -1347,6 +1347,13 @@ wrap_window_delegate! {
             Rect { x: 0, y: 0, width: 800, height: 600 }
         }
 
+        // A click on a page while our window has the keyboard is a click on the page, not only the
+        // one that hands it over.
+        #[cfg(target_os = "macos")]
+        fn accepts_first_mouse(&self, _window: Option<&mut cef::Window>) -> State {
+            State::ENABLED
+        }
+
         // Our compositor knows which tab a window belongs to by its app id.
         fn linux_window_properties(&self, _window: Option<&mut cef::Window>, properties: Option<&mut LinuxWindowProperties>) -> ::std::os::raw::c_int {
             let Some(p) = properties else { return 0 };
