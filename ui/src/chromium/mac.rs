@@ -73,6 +73,9 @@ struct Page {
     painted: (u32, u32),
     /// An extension's button was pressed for this page: its popup is coming.
     pressed: Option<std::time::Instant>,
+    /// The page window's child windows at that moment (Chromium keeps some of its own, such as the
+    /// one naming the link under the pointer): the popup is one that was not among them.
+    before: Vec<isize>,
     bubble: Option<Retained<NSWindow>>,
 }
 
@@ -237,6 +240,7 @@ fn carry_out(message: ToCompositor) {
         C::Corner(view) => {
             let page = s.pages.entry(view).or_default();
             page.pressed = Some(std::time::Instant::now());
+            page.before = page.window.as_ref().and_then(|w| w.childWindows()).map_or_else(Vec::new, |w| w.iter().filter(|w| w.isVisible()).map(|w| w.windowNumber()).collect());
             // The extension asks for the window used last: that has to be this page's, not another
             // tab's (our toolbar, just clicked, is no window of Chromium's).
             if let Some(window) = &page.window {
@@ -299,7 +303,7 @@ pub fn keep_bubbles() {
                 page.bubble = None;
             }
             if page.bubble.is_none() && page.pressed.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(5)) {
-                page.bubble = window.childWindows().and_then(|w| w.iter().find(|w| w.isVisible()));
+                page.bubble = window.childWindows().and_then(|w| w.iter().find(|w| w.isVisible() && !page.before.contains(&w.windowNumber())));
                 if page.bubble.is_some() {
                     page.pressed = None;
                 }
