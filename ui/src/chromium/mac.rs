@@ -7,10 +7,11 @@
 
 use crate::engine::{Event, ViewId};
 use iced::window::Id as WindowId;
-use objc2::MainThreadMarker;
 use objc2::rc::Retained;
-use objc2_app_kit::{NSView, NSWindow, NSWindowOrderingMode};
-use objc2_foundation::{NSPoint, NSRect, NSSize};
+use objc2::runtime::AnyObject;
+use objc2::{MainThreadMarker, msg_send};
+use objc2_app_kit::{NSColor, NSView, NSWindow, NSWindowOrderingMode, NSWindowStyleMask};
+use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -132,6 +133,9 @@ fn carry_out(message: ToCompositor) {
         C::Attach(id, _, view) => {
             if let Some(window) = window_of(view) {
                 window.setOpaque(false);
+                window.setBackgroundColor(Some(&NSColor::clearColor()));
+                // Said at all, it also keeps clicks on the see-through part ours, not the page's below.
+                window.setIgnoresMouseEvents(false);
                 s.screens.entry(id).or_default().window = Some(window);
                 arrange(s, id);
             }
@@ -141,6 +145,10 @@ fn carry_out(message: ToCompositor) {
             page.window = window_of(nsview);
             if let Some(window) = &page.window {
                 window.setHasShadow(false);
+                // A window with a title bar, hidden or not, has rounded corners.
+                window.setStyleMask(NSWindowStyleMask::Borderless);
+                window.setOpaque(false);
+                window.setBackgroundColor(Some(&NSColor::clearColor()));
                 // Not on screen before it has its place.
                 window.orderOut(None);
             }
@@ -227,6 +235,46 @@ fn detach(page: &mut Page) {
     page.on = None;
 }
 
+/// How round the corners of our windows are (macOS 26 and later).
+const CORNER: f64 = 16.0;
+
+/// The page's bottom corners are round where they lie on our window's own.
+fn round_corners(window: &NSWindow, left: bool, right: bool, bottom: bool) {
+    let Some(view) = window.contentView() else { return };
+    view.setWantsLayer(true);
+    // `CACornerMask`: the bottom left and bottom right.
+    let corners: usize = if bottom { usize::from(left) | usize::from(right) << 1 } else { 0 };
+    // SAFETY: `CALayer`'s own properties.
+    unsafe {
+        let Some(layer): Option<Retained<AnyObject>> = msg_send![&*view, layer] else { return };
+        let _: () = msg_send![&*layer, setCornerRadius: CORNER];
+        let _: () = msg_send![&*layer, setMaskedCorners: corners];
+        let _: () = msg_send![&*layer, setMasksToBounds: true];
+    }
+}
+
+/// Our windows' own picture is see-through where the UI draws nothing: the graphics library, finding
+/// no way it knows to ask for that here, makes its layer solid every time it sets the surface up.
+pub fn keep_see_through() {
+    STATE.with(|s| {
+        let Ok(s) = s.try_borrow() else { return };
+        for window in s.screens.values().filter_map(|s| s.window.as_ref()) {
+            let Some(view) = window.contentView() else { continue };
+            // SAFETY: `CALayer`'s own properties, on the main thread.
+            unsafe {
+                let Some(layer): Option<Retained<AnyObject>> = msg_send![&*view, layer] else { continue };
+                let below: Option<Retained<NSArray<AnyObject>>> = msg_send![&*layer, sublayers];
+                for layer in std::iter::once(layer).chain(below.iter().flat_map(|a| a.iter())) {
+                    let solid: bool = msg_send![&*layer, isOpaque];
+                    if solid {
+                        let _: () = msg_send![&*layer, setOpaque: false];
+                    }
+                }
+            }
+        }
+    });
+}
+
 /// Puts the page of this window where it belongs.
 fn arrange(s: &mut State, id: WindowId) {
     let Some(screen) = s.screens.get(&id) else { return };
@@ -243,6 +291,7 @@ fn arrange(s: &mut State, id: WindowId) {
     let frame = ours.frame();
     let place = NSRect::new(NSPoint::new(frame.origin.x + x, frame.origin.y + frame.size.height - y - height), NSSize::new(width, height));
     window.setFrame_display(place, true);
+    round_corners(&window, x <= 0.5, x + width >= frame.size.width - 0.5, y + height >= frame.size.height - 0.5);
     if page.on != Some((id, screen.beneath)) {
         detach(page);
         let order = if screen.beneath { NSWindowOrderingMode::Below } else { NSWindowOrderingMode::Above };

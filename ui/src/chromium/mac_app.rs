@@ -76,7 +76,10 @@ pub fn soon(f: impl Fn() + 'static) {
 /// CEF's work, from a timer of its own: run from inside the window library's handlers, the two would
 /// re-enter each other.
 pub fn pump() {
-    let work = block2::RcBlock::new(|_: std::ptr::NonNull<NSTimer>| work());
+    let work = block2::RcBlock::new(|_: std::ptr::NonNull<NSTimer>| {
+        super::compositor::keep_see_through();
+        work();
+    });
     // SAFETY: the block only calls CEF, on the main thread, where the timer runs.
     let timer = unsafe { NSTimer::timerWithTimeInterval_repeats_block(0.004, true, &work) };
     // In all modes: pages go on while a window is dragged or a menu is open.
