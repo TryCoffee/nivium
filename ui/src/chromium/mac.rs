@@ -71,6 +71,9 @@ struct Page {
     on: Option<(WindowId, bool)>,
     /// The size of the picture the UI has been told of.
     painted: (u32, u32),
+    /// An extension's button was pressed for this page: its popup is coming.
+    pressed: Option<std::time::Instant>,
+    bubble: Option<Retained<NSWindow>>,
 }
 
 #[derive(Default)]
@@ -231,6 +234,7 @@ fn carry_out(message: ToCompositor) {
                 screen.view = None;
             }
         }
+        C::Corner(view) => s.pages.entry(view).or_default().pressed = Some(std::time::Instant::now()),
         _ => {}
     });
 }
@@ -262,6 +266,41 @@ pub fn keep_see_through() {
                     if solid {
                         let _: () = msg_send![&*layer, setOpaque: false];
                     }
+                }
+            }
+        }
+    });
+}
+
+/// A window of Chromium's own that is about to be closed: not to be seen or clicked meanwhile.
+pub fn hide(view: usize) {
+    if let Some(window) = window_of(view) {
+        window.setAlphaValue(0.0);
+        window.setIgnoresMouseEvents(true);
+    }
+}
+
+/// An extension's popup opens where Chromium's toolbar, which is not there, would be: it is moved
+/// under the right end of ours, and kept there while its size settles. Called all the time.
+pub fn keep_bubbles() {
+    STATE.with(|s| {
+        let Ok(mut s) = s.try_borrow_mut() else { return };
+        for page in s.pages.values_mut() {
+            let Some(window) = &page.window else { continue };
+            if page.bubble.as_ref().is_some_and(|b| !b.isVisible()) {
+                page.bubble = None;
+            }
+            if page.bubble.is_none() && page.pressed.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(5)) {
+                page.bubble = window.childWindows().and_then(|w| w.iter().find(|w| w.isVisible()));
+                if page.bubble.is_some() {
+                    page.pressed = None;
+                }
+            }
+            if let Some(bubble) = &page.bubble {
+                let (area, now) = (window.frame(), bubble.frame());
+                let at = NSPoint::new(area.origin.x + area.size.width - now.size.width - 8.0, area.origin.y + area.size.height - now.size.height);
+                if (at.x - now.origin.x).abs() > 0.5 || (at.y - now.origin.y).abs() > 0.5 {
+                    bubble.setFrameOrigin(at);
                 }
             }
         }

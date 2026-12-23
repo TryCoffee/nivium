@@ -83,6 +83,7 @@ pub fn pump() {
     let work = block2::RcBlock::new(|_: std::ptr::NonNull<NSTimer>| {
         super::compositor::keep_see_through();
         super::compositor::keep_pointer();
+        super::compositor::keep_bubbles();
         work();
     });
     // SAFETY: the block only calls CEF, on the main thread, where the timer runs.

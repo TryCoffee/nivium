@@ -17,6 +17,8 @@ mod desktop;
 #[cfg(target_os = "macos")]
 mod mac_app;
 #[cfg(target_os = "macos")]
+use compositor as mac;
+#[cfg(target_os = "macos")]
 mod mac_page;
 #[cfg(target_os = "macos")]
 mod mac_pointer;
@@ -1024,6 +1026,10 @@ wrap_request_handler! {
             }
             let url = CefString::from(&request.url()).to_string();
             let browser = browser.clone();
+            // Its window goes at once on Linux, where our compositor never shows it; here it is made
+            // see-through before Chromium puts it on screen.
+            #[cfg(target_os = "macos")]
+            mac::hide(browser.host().map_or(std::ptr::null_mut(), |h| h.window_handle()) as usize);
             // Chrome's empty new tab, on the way to where the extension sends it next.
             if url.starts_with("chrome://newtab") || url.starts_with("chrome://new-tab-page") || url == "about:blank" {
                 std::thread::spawn(move || {
@@ -1101,7 +1107,7 @@ wrap_life_span_handler! {
             ALIVE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let pending = {
                 let mut views = self.shared.views.lock().unwrap();
-                // One that Chromium opened itself: see `on_before_browse`.
+            // One that Chromium opened itself: see `on_before_browse`.
                 if self.view == ViewId(0) || views.get(&self.view).is_some_and(|v| v.browser.is_some()) {
                     return;
                 }
