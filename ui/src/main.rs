@@ -5,6 +5,11 @@ mod address;
 mod blocker;
 mod bookmarks;
 mod certificate;
+#[cfg(target_os = "linux")]
+mod chromium;
+// No pages yet on macOS: the same functions, with no engine behind them.
+#[cfg(not(target_os = "linux"))]
+#[path = "chromium_none.rs"]
 mod chromium;
 mod clock;
 mod content;
@@ -756,14 +761,17 @@ impl App {
     fn open_window(&mut self, size: Size, fill: impl FnOnce(&mut Browser, &mut Shared)) -> Task<Message> {
         let (id, open) = window::open(window::Settings {
             size,
-            // The tab strip is the title bar.
-            decorations: false,
+            // The tab strip is the title bar. macOS keeps its own three buttons, drawn over it.
+            decorations: cfg!(target_os = "macos"),
             // Pages show through from beneath the window.
-            transparent: true,
+            transparent: cfg!(target_os = "linux"),
             // Closing goes through `Message::CloseWindow`: the pages let go of the window first.
             exit_on_close_request: false,
             // The desktop finds our entry (name, icon) by it.
+            #[cfg(target_os = "linux")]
             platform_specific: window::settings::PlatformSpecific { application_id: desktop_file::APP_ID.into(), ..Default::default() },
+            #[cfg(target_os = "macos")]
+            platform_specific: window::settings::PlatformSpecific { title_hidden: true, titlebar_transparent: true, fullsize_content_view: true },
             ..Default::default()
         });
         let mut browser = Browser::new(id, size);
@@ -2800,7 +2808,18 @@ fn toggle_site(list: &mut Vec<String>, site: String, on: bool) {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
+fn less_motion() -> impl iced::futures::Stream<Item = bool> {
+    iced::futures::stream::pending()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn system_dark() -> impl iced::futures::Stream<Item = bool> {
+    iced::futures::stream::pending()
+}
+
 /// Whether the desktop asks programs to move less, now and whenever that changes.
+#[cfg(target_os = "linux")]
 fn less_motion() -> impl iced::futures::Stream<Item = bool> {
     use ashpd::desktop::settings::Settings;
     const APPEARANCE: (&str, &str) = ("org.freedesktop.appearance", "reduced-motion");
@@ -2826,6 +2845,7 @@ fn less_motion() -> impl iced::futures::Stream<Item = bool> {
 
 /// Whether the desktop prefers dark, now and whenever that changes. "No preference" is light, as elsewhere;
 /// without the desktop's settings at all it stays as it starts (dark).
+#[cfg(target_os = "linux")]
 fn system_dark() -> impl iced::futures::Stream<Item = bool> {
     use ashpd::desktop::settings::{ColorScheme, Settings};
     iced::stream::channel(4, async |mut output| {

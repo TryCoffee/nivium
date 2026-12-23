@@ -408,6 +408,13 @@ fn secrets(sealed: &[Sealed], mut ask: impl FnMut(Keyring) -> Result<Vec<Vec<u8>
 impl Keyring {
     /// The secrets it has for this browser, or why we cannot have them.
     async fn secrets(self, owner: Owner) -> Result<Vec<Vec<u8>>, Refusal> {
+        // macOS keeps these keys in its Keychain: not read yet.
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = owner;
+            Err(Refusal::Missing)
+        }
+        #[cfg(target_os = "linux")]
         match self {
             Keyring::KWallet(version) => kwallet(version, owner.wallet).await.unwrap_or_else(|e| Err(Refusal::unusable(e))),
             Keyring::SecretService => secret_service(owner.application).await.map_err(|e| match e {
@@ -418,6 +425,7 @@ impl Keyring {
     }
 }
 
+#[cfg(target_os = "linux")]
 async fn secret_service(application: &str) -> Result<Option<Vec<Vec<u8>>>, oo7::dbus::Error> {
     let service = oo7::dbus::Service::new().await?;
     let collection = service.default_collection().await?;
@@ -434,6 +442,7 @@ async fn secret_service(application: &str) -> Result<Option<Vec<Vec<u8>>>, oo7::
     Ok(Some(secrets).filter(|s| !s.is_empty()))
 }
 
+#[cfg(target_os = "linux")]
 #[zbus::proxy(interface = "org.kde.KWallet")]
 trait KWallet {
     #[zbus(name = "isEnabled")]
@@ -455,6 +464,7 @@ trait KWallet {
 }
 
 /// Opens the wallet only if the key is in it: whether it is can be asked without.
+#[cfg(target_os = "linux")]
 async fn kwallet(version: u8, owners: &[&str]) -> zbus::Result<Result<Vec<Vec<u8>>, Refusal>> {
     let bus = zbus::Connection::session().await?;
     let service = format!("org.kde.kwalletd{version}");

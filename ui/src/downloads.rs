@@ -140,10 +140,12 @@ pub fn finish(path: &Path) -> std::io::Result<PathBuf> {
 /// A program to start that gets none of our open files. Chromium does not mark its own as private:
 /// without this, every program we start could read the browser's profile through them.
 pub fn program(path: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
-    use std::os::unix::process::CommandExt;
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut command = std::process::Command::new(path);
     // SAFETY: one system call, which is allowed between fork and exec.
+    #[cfg(target_os = "linux")]
     unsafe {
+        use std::os::unix::process::CommandExt;
         command.pre_exec(|| match libc::syscall(libc::SYS_close_range, 3, u32::MAX, libc::CLOSE_RANGE_CLOEXEC) {
             0 => Ok(()),
             _ => Err(std::io::Error::last_os_error()),
@@ -154,7 +156,7 @@ pub fn program(path: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
 
 /// Opens a file or folder with the program the desktop has for it.
 pub fn open(path: &Path) {
-    match program("xdg-open").arg(path).stdin(std::process::Stdio::null()).spawn() {
+    match program(if cfg!(target_os = "macos") { "open" } else { "xdg-open" }).arg(path).stdin(std::process::Stdio::null()).spawn() {
         Ok(mut child) => {
             // Collects it when it ends.
             std::thread::spawn(move || child.wait());

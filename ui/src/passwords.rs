@@ -5,6 +5,7 @@
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "linux")]
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -74,6 +75,12 @@ pub fn open(done: impl FnOnce() + Send + 'static) {
         .expect("passwords thread");
 }
 
+#[cfg(not(target_os = "linux"))]
+async fn key(_create: bool) -> Result<[u8; 32], String> {
+    Err("saved passwords do not work on macOS yet".into())
+}
+
+#[cfg(target_os = "linux")]
 async fn key(create: bool) -> Result<[u8; 32], String> {
     let no = |e: oo7::dbus::Error| format!("the keyring cannot be used ({e})");
     let service = oo7::dbus::Service::new().await.map_err(no)?;

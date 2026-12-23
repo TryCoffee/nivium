@@ -50,7 +50,7 @@ impl Browser {
             Some(menu) => stack![body, self.tab_menu(look, menu)].boxed(),
             None => body,
         };
-        let body = if self.maximized || self.fullscreen { body } else { stack![body, resize_edges()].boxed() };
+        let body = if self.maximized || self.fullscreen || cfg!(target_os = "macos") { body } else { stack![body, resize_edges()].boxed() };
         container(body).id(self.root.clone()).boxed()
     }
 
@@ -68,12 +68,15 @@ impl Browser {
         // The empty part of the strip is the window's title bar.
         let grip = title_grip(Fill, Fill);
         container(row![tabs, grip, self.window_controls(look)].spacing(4).align_y(Alignment::Center))
-            .padding(Padding { top: 6.0, right: 6.0, bottom: 0.0, left: 8.0 })
+            .padding(Padding { top: 6.0, right: 6.0, bottom: 0.0, left: 8.0 + NATIVE_BUTTONS })
             .height(if app.settings.compact { 36 } else { 42 })
             .boxed()
     }
 
     fn window_controls(&self, look: Look) -> Element<'_, Message> {
+        if cfg!(target_os = "macos") {
+            return space().boxed();
+        }
         row![
             window_button(look, Icon::Minimize, Message::Minimize, false),
             window_button(look, if self.maximized { Icon::Restore } else { Icon::Maximize }, Message::ToggleMaximize, false),
@@ -264,7 +267,8 @@ impl Browser {
             bar = bar.push(grip).push(self.window_controls(look));
         }
         container(bar)
-            .padding(Padding { top: 6.0, right: 8.0, bottom: 6.0, left: 8.0 })
+            // With the tabs at the side, the toolbar is at the window's top left.
+            .padding(Padding { top: 6.0, right: 8.0, bottom: 6.0, left: 8.0 + if app.settings.side_tabs { NATIVE_BUTTONS } else { 0.0 } })
             .style(look.page())
             .boxed()
     }
@@ -1536,6 +1540,9 @@ fn window_button<'a>(look: Look, which: Icon, message: Message, close: bool) -> 
 fn popup_box<'a>(look: Look, content: impl Widget<Message> + 'a, width: f32) -> Element<'a, Message> {
     motion::drop_in(look, container(content).padding(12).width(width).style(look.popup()).boxed(), look.popup_radius()).boxed()
 }
+
+/// Room at the top left for the window buttons macOS draws itself.
+const NATIVE_BUTTONS: f32 = if cfg!(target_os = "macos") { 72.0 } else { 0.0 };
 
 /// A part of the window that works as its title bar.
 fn title_grip<'a>(width: Length, height: Length) -> Element<'a, Message> {

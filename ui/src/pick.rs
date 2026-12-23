@@ -1,7 +1,9 @@
 //! Choosing files, in the desktop's own dialog (through the desktop portal). What a page may read or
 //! write is exactly what the user picks there.
 
+#[cfg(target_os = "linux")]
 use ashpd::desktop::ResponseError;
+#[cfg(target_os = "linux")]
 use ashpd::desktop::file_chooser::{FileFilter, SelectedFiles};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -36,7 +38,14 @@ pub fn set_window(handle: Option<String>) {
     *WINDOW.lock().unwrap() = handle;
 }
 
+#[cfg(not(target_os = "linux"))]
+pub fn pick(_wanted: Wanted, done: impl FnOnce(Vec<PathBuf>) + Send + 'static) {
+    // No file dialog on macOS yet: as if the user cancelled.
+    std::thread::spawn(move || done(vec![]));
+}
+
 /// Shows the dialog; `done` gets what was picked, nothing if it was cancelled, on another thread.
+#[cfg(target_os = "linux")]
 pub fn pick(wanted: Wanted, done: impl FnOnce(Vec<PathBuf>) + Send + 'static) {
     std::thread::spawn(move || {
         let picked = match iced::futures::executor::block_on(ask(wanted)) {
@@ -54,6 +63,7 @@ pub fn pick(wanted: Wanted, done: impl FnOnce(Vec<PathBuf>) + Send + 'static) {
     });
 }
 
+#[cfg(target_os = "linux")]
 async fn ask(wanted: Wanted) -> Result<Vec<PathBuf>, ashpd::Error> {
     let parent = WINDOW.lock().unwrap().as_ref().and_then(|w| w.parse().ok()).map(ashpd::WindowIdentifier::Raw);
     let folder = FOLDER.lock().unwrap().clone().or_else(std::env::home_dir);
@@ -93,6 +103,7 @@ async fn ask(wanted: Wanted) -> Result<Vec<PathBuf>, ashpd::Error> {
     Ok(files.uris().iter().filter_map(|u| url::Url::parse(u.as_str()).ok()?.to_file_path().ok()).collect())
 }
 
+#[cfg(target_os = "linux")]
 fn filters(wanted: &Wanted) -> Vec<FileFilter> {
     if wanted.accept.is_empty() || wanted.kind == Kind::Folder {
         return vec![];
@@ -105,6 +116,7 @@ fn filters(wanted: &Wanted) -> Vec<FileFilter> {
     vec![accepted, FileFilter::new("All files").glob("*")]
 }
 
+#[cfg(target_os = "linux")]
 /// "pdf" -> "*.[pP][dD][fF]": the dialogs' patterns tell upper from lower case.
 fn any_case(extension: &str) -> String {
     extension.chars().fold("*.".to_owned(), |mut s, c| {
@@ -117,7 +129,7 @@ fn any_case(extension: &str) -> String {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     #[test]
     fn patterns() {
