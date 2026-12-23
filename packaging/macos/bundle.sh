@@ -1,0 +1,41 @@
+#!/bin/sh
+# Lays out "The Browser.app" from a release build: the program, Chromium's framework and the helper
+# apps CEF starts it as. Not signed for other computers (an ad-hoc signature).
+#   usage: packaging/macos/bundle.sh [OUTPUT_FOLDER]     (after cargo build --release -p browser)
+set -e
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+out=${1:-$repo/dist}
+bin=$repo/target/release/browser
+fw=$(find "$repo/cef" "$repo/ui/cef" "$repo/target" -type d -name "Chromium Embedded Framework.framework" 2>/dev/null | head -1)
+[ -x "$bin" ] && [ -n "$fw" ] || { echo "build first: cargo build --release -p browser" >&2; exit 1; }
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$repo/ui/Cargo.toml" | head -1)
+app="$out/The Browser.app"
+rm -rf "$app"
+plist() {   # FOLDER EXECUTABLE IDENTIFIER MORE
+    cat > "$1/Contents/Info.plist" <<P
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>$2</string>
+<key>CFBundleIdentifier</key><string>$3</string>
+<key>CFBundleName</key><string>$2</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>$version</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>LSEnvironment</key><dict><key>MallocNanoZone</key><string>0</string></dict>
+$4
+</dict></plist>
+P
+}
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks"
+cp "$bin" "$app/Contents/MacOS/The Browser"
+plist "$app" "The Browser" io.github.trycoffee.TheBrowser ""
+cp -R "$fw" "$app/Contents/Frameworks/"
+for h in "Helper" "Helper (GPU)" "Helper (Renderer)" "Helper (Plugin)" "Helper (Alerts)"; do
+    helper="$app/Contents/Frameworks/The Browser $h.app"
+    mkdir -p "$helper/Contents/MacOS"
+    cp "$bin" "$helper/Contents/MacOS/The Browser $h"
+    plist "$helper" "The Browser $h" io.github.trycoffee.TheBrowser.helper "<key>LSUIElement</key><string>1</string>"
+done
+codesign -s - --force --deep "$app"
+echo "$app"

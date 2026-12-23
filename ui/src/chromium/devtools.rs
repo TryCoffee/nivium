@@ -48,7 +48,11 @@ pub fn prepare() -> std::io::Result<()> {
             }
         }
         // SAFETY: the number is free to take now. Not for our child processes.
-        if unsafe { libc::dup3(end.as_raw_fd(), number, libc::O_CLOEXEC) } < 0 {
+        #[cfg(target_os = "linux")]
+        let failed = unsafe { libc::dup3(end.as_raw_fd(), number, libc::O_CLOEXEC) } < 0;
+        #[cfg(target_os = "macos")]
+        let failed = unsafe { libc::dup2(end.as_raw_fd(), number) < 0 || libc::fcntl(number, libc::F_SETFD, libc::FD_CLOEXEC) < 0 };
+        if failed {
             return Err(std::io::Error::last_os_error());
         }
     }

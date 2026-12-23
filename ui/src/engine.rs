@@ -260,6 +260,8 @@ pub enum Event {
     Connection(Option<Box<crate::certificate::Connection>>),
     /// The page had these keys and did nothing with them.
     Unused(PageKey),
+    /// One of the browser's shortcuts, pressed in a page that has the keyboard (macOS).
+    Chord(iced::keyboard::Key, iced::keyboard::Modifiers),
     /// Search for this text, which the user selected on the page.
     Search(String),
     /// The user wants this address in a private tab.

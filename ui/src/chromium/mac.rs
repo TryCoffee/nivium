@@ -1,0 +1,244 @@
+//! Pages on macOS. Each is a window of Chromium's own (Chrome style, which extensions need) attached
+//! to ours as a child window, over the page area. While ours shows something of its own there (a
+//! menu, suggestions, the start page), the page's window goes beneath ours, which is see-through where
+//! it draws nothing. Takes the same orders as the Linux compositor (`compositor.rs`).
+//!
+//! All of it happens on the main thread, where AppKit and CEF's UI thread both are.
+
+use crate::engine::{Event, ViewId};
+use iced::window::Id as WindowId;
+use objc2::MainThreadMarker;
+use objc2::rc::Retained;
+use objc2_app_kit::{NSView, NSWindow, NSWindowOrderingMode};
+use objc2_foundation::{NSPoint, NSRect, NSSize};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+pub use crate::remote::protocol::APP_ID_PREFIX;
+
+/// Linux only: which pages show an extension's popup.
+pub static EXTENSION_POPUPS: Mutex<Vec<ViewId>> = Mutex::new(Vec::new());
+
+/// As on Linux (most of it is for input, which here reaches the page's window by itself).
+#[allow(dead_code)]
+pub enum ToCompositor {
+    Size(ViewId, u32, u32),
+    Motion(ViewId, f64, f64),
+    Button(ViewId, u32, bool),
+    Wheel(f64, f64),
+    Leave,
+    Key(ViewId, u32, bool),
+    Shown(WindowId, ViewId),
+    Focus(WindowId),
+    Activate(WindowId),
+    Expect(ViewId),
+    /// A window of the UI's exists: its `NSView`.
+    Attach(WindowId, usize, usize),
+    Place(WindowId, i32, i32),
+    Corner(ViewId),
+    DevTools(ViewId),
+    Label(ViewId, Option<super::label::Label>),
+    Beneath(WindowId, bool, std::sync::mpsc::Sender<()>),
+    Detach(WindowId, std::sync::mpsc::Sender<()>),
+    Blur(WindowId, Vec<[i32; 4]>),
+    Dismiss(ViewId),
+    Forget(ViewId),
+    Quit,
+    /// The window Chromium has made for this page: its `NSView`.
+    Page(ViewId, usize),
+    /// The UI wants the keyboard (its address bar, a field of a menu).
+    KeysToUi(WindowId),
+}
+
+/// A window of the UI's. What it shows and where may be told before the window itself is there.
+#[derive(Default)]
+struct Screen {
+    window: Option<Retained<NSWindow>>,
+    view: Option<ViewId>,
+    /// Where the page area begins, in pixels.
+    place: (i32, i32),
+    beneath: bool,
+}
+
+#[derive(Default)]
+struct Page {
+    window: Option<Retained<NSWindow>>,
+    /// Of the page area, in pixels.
+    size: (u32, u32),
+    /// Which of ours it is attached to, and whether beneath it.
+    on: Option<(WindowId, bool)>,
+    /// The size of the picture the UI has been told of.
+    painted: (u32, u32),
+}
+
+#[derive(Default)]
+struct State {
+    screens: HashMap<WindowId, Screen>,
+    pages: HashMap<ViewId, Page>,
+    events: Option<super::Events>,
+}
+
+thread_local! {
+    static STATE: RefCell<State> = RefCell::default();
+}
+
+pub struct Handle {
+    pub socket: String,
+}
+
+pub fn start(events: super::Events) -> Handle {
+    STATE.with_borrow_mut(|s| s.events = Some(events));
+    Handle { socket: String::new() }
+}
+
+fn window_of(view: usize) -> Option<Retained<NSWindow>> {
+    // SAFETY: the `NSView` of a window that exists, handed over by its owner on this thread.
+    let view: &NSView = unsafe { (view as *const NSView).as_ref()? };
+    view.window()
+}
+
+impl Handle {
+    pub fn quit(&self) {
+        STATE.with_borrow_mut(|s| {
+            s.pages.values_mut().for_each(detach);
+            s.screens.clear();
+        });
+    }
+
+    pub fn send(&self, message: ToCompositor) {
+        use ToCompositor as C;
+        // Link labels come from a thread of their own (and are not shown here yet).
+        if MainThreadMarker::new().is_none() {
+            return;
+        }
+        STATE.with_borrow_mut(|s| match message {
+            C::Attach(id, _, view) => {
+                if let Some(window) = window_of(view) {
+                    window.setOpaque(false);
+                    s.screens.entry(id).or_default().window = Some(window);
+                    arrange(s, id);
+                }
+            }
+            C::Page(view, nsview) => {
+                let page = s.pages.entry(view).or_default();
+                page.window = window_of(nsview);
+                if let Some(window) = &page.window {
+                    window.setHasShadow(false);
+                    // Not on screen before it has its place.
+                    window.orderOut(None);
+                }
+                if let Some(id) = s.screens.iter().find(|(_, screen)| screen.view == Some(view)).map(|(id, _)| *id) {
+                    arrange(s, id);
+                }
+            }
+            C::Shown(id, view) => {
+                s.pages.entry(view).or_default();
+                let screen = s.screens.entry(id).or_default();
+                let before = screen.view.replace(view);
+                // Moved here from another window.
+                for (other, screen) in &mut s.screens {
+                    if *other != id && screen.view == Some(view) {
+                        screen.view = None;
+                    }
+                }
+                if let Some(page) = before.filter(|b| *b != view).and_then(|b| s.pages.get_mut(&b)) {
+                    detach(page);
+                }
+                arrange(s, id);
+            }
+            C::Size(view, width, height) => {
+                s.pages.entry(view).or_default().size = (width, height);
+                if let Some(id) = s.screens.iter().find(|(_, screen)| screen.view == Some(view)).map(|(id, _)| *id) {
+                    arrange(s, id);
+                }
+            }
+            C::Place(id, x, y) => {
+                s.screens.entry(id).or_default().place = (x, y);
+                arrange(s, id);
+            }
+            C::Beneath(id, beneath, done) => {
+                let screen = s.screens.entry(id).or_default();
+                screen.beneath = beneath;
+                if beneath && let Some(window) = &screen.window {
+                    window.makeKeyWindow();
+                }
+                arrange(s, id);
+                let _ = done.send(());
+            }
+            C::KeysToUi(id) => {
+                if let Some(window) = s.screens.get(&id).and_then(|s| s.window.as_ref()) {
+                    window.makeKeyWindow();
+                }
+            }
+            C::Activate(id) => {
+                if let Some(window) = s.screens.get(&id).and_then(|s| s.window.as_ref()) {
+                    window.makeKeyAndOrderFront(None);
+                }
+            }
+            C::Detach(id, done) => {
+                if let Some(screen) = s.screens.remove(&id)
+                    && let Some(page) = screen.view.and_then(|v| s.pages.get_mut(&v))
+                {
+                    detach(page);
+                }
+                let _ = done.send(());
+            }
+            C::Forget(view) => {
+                if let Some(mut page) = s.pages.remove(&view) {
+                    detach(&mut page);
+                }
+                for screen in s.screens.values_mut().filter(|screen| screen.view == Some(view)) {
+                    screen.view = None;
+                }
+            }
+            _ => {}
+        });
+    }
+}
+
+fn detach(page: &mut Page) {
+    if let Some(window) = &page.window {
+        // SAFETY: a window of ours may or may not be its parent; AppKit keeps track.
+        if let Some(parent) = unsafe { window.parentWindow() } {
+            parent.removeChildWindow(window);
+        }
+        window.orderOut(None);
+    }
+    page.on = None;
+}
+
+/// Puts the page of this window where it belongs.
+fn arrange(s: &mut State, id: WindowId) {
+    let Some(screen) = s.screens.get(&id) else { return };
+    let (Some(view), Some(ours)) = (screen.view, screen.window.clone()) else { return };
+    let Some(page) = s.pages.get_mut(&view) else { return };
+    let Some(window) = page.window.clone() else { return };
+    let ((x, y), (w, h)) = (screen.place, page.size);
+    if w == 0 || h == 0 {
+        return;
+    }
+    let scale = ours.backingScaleFactor();
+    let [x, y, width, height] = [x as f64, y as f64, w as f64, h as f64].map(|v| v / scale);
+    // AppKit counts from the bottom left; our window's content is all of its frame.
+    let frame = ours.frame();
+    let place = NSRect::new(NSPoint::new(frame.origin.x + x, frame.origin.y + frame.size.height - y - height), NSSize::new(width, height));
+    window.setFrame_display(place, true);
+    if page.on != Some((id, screen.beneath)) {
+        detach(page);
+        let order = if screen.beneath { NSWindowOrderingMode::Below } else { NSWindowOrderingMode::Above };
+        // SAFETY: two live windows, on the main thread.
+        unsafe { ours.addChildWindow_ordered(&window, order) };
+        page.on = Some((id, screen.beneath));
+        // The page has the keyboard again once nothing of ours is over it.
+        if !screen.beneath && ours.isKeyWindow() {
+            window.makeKeyWindow();
+        }
+    }
+    if std::mem::replace(&mut page.painted, (w, h)) != (w, h)
+        && let Some(events) = &s.events
+        && let Some(to) = events.lock().unwrap().as_ref()
+    {
+        let _ = to.unbounded_send((view, Event::Painted(w, h)));
+    }
+}

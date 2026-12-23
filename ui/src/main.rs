@@ -5,11 +5,6 @@ mod address;
 mod blocker;
 mod bookmarks;
 mod certificate;
-#[cfg(target_os = "linux")]
-mod chromium;
-// No pages yet on macOS: the same functions, with no engine behind them.
-#[cfg(not(target_os = "linux"))]
-#[path = "chromium_none.rs"]
 mod chromium;
 mod clock;
 mod content;
@@ -764,7 +759,7 @@ impl App {
             // The tab strip is the title bar. macOS keeps its own three buttons, drawn over it.
             decorations: cfg!(target_os = "macos"),
             // Pages show through from beneath the window.
-            transparent: cfg!(target_os = "linux"),
+            transparent: true,
             // Closing goes through `Message::CloseWindow`: the pages let go of the window first.
             exit_on_close_request: false,
             // The desktop finds our entry (name, icon) by it.
@@ -1828,6 +1823,11 @@ impl Browser {
         let ours = drawn || self.popup.is_some() || self.editing.is_some() || self.address_pending.is_some();
         let offering = self.editing.is_some() && !self.offers.is_empty() && tab.page == Page::Web;
         direct::aim(self.id, ready.filter(|_| !drawn), ready.filter(|_| self.page_focused && !ours));
+        // The page's window has the keyboard by itself; ours takes it when a field of ours wants it.
+        #[cfg(target_os = "macos")]
+        if self.editing.is_some() && let Some(c) = chromium::get() {
+            c.keys_to_ui(self.id);
+        }
         // The page lies on top of our window only while it is there and nothing of ours is over it.
         // Fullscreen: a page over all of our window would leave it unseen, and the desktop then stops
         // giving it frames (seen with sway): beneath it, the page still shows through the hole.
@@ -2014,6 +2014,15 @@ impl Browser {
                         }
                     }
                     EngineEvent::Painted(w, h) => tab.painted = Some((w, h)),
+                    EngineEvent::Chord(key, modifiers) => {
+                        if let Some(shortcut) = shortcut_for(&key, modifiers) {
+                            #[cfg(target_os = "macos")]
+                            if let Some(c) = chromium::get() {
+                                c.keys_to_ui(self.id);
+                            }
+                            return self.handle(app, Message::Shortcut(shortcut));
+                        }
+                    }
                     EngineEvent::PopupOpened(id) => tab.popups.push(id),
                     EngineEvent::PopupClosed(id) => tab.popups.retain(|p| *p != id),
                     EngineEvent::Cursor(cursor) => tab.cursor = cursor,
@@ -2032,9 +2041,24 @@ impl Browser {
                     }
                 });
                 let search = if self.tab().page == Page::NewTab { self.focus(NEW_TAB_SEARCH) } else { Task::none() };
+                // macOS does not say the scale of a new window by itself.
+                #[cfg(target_os = "macos")]
+                return Task::batch([attach.discard(), search, window::scale_factor(id).map(Message::Scale)]);
+                #[cfg(not(target_os = "macos"))]
                 return Task::batch([attach.discard(), search]);
             }
-            Message::Scale(scale) => self.scale = scale,
+            Message::Scale(scale) => {
+                self.scale = scale;
+                // The page was placed and sized in pixels of the old scale.
+                #[cfg(target_os = "macos")]
+                if self.page_size.0 > 0.0 {
+                    if let Some(c) = chromium::get() {
+                        c.place(self.id, (self.page_rect[0] as f32 * scale).round() as i32, (self.page_rect[1] as f32 * scale).round() as i32);
+                    }
+                    let [width, height] = [self.page_size.0, self.page_size.1].map(|v| (v * scale).round() as u32);
+                    self.send_active(app, Command::Resize { width, height });
+                }
+            }
             Message::WindowSize(size) => self.size = size,
             Message::Shortcut(s) => return self.shortcut(app, s),
             Message::Unclaimed { code: Some(code), .. } if self.tab().menu.is_some() => return self.menu_key(app, code),

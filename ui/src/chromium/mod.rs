@@ -6,8 +6,16 @@
 //! binary), then `start()` (compositor, then CEF pointed at it), then the UI.
 
 mod asks;
+#[cfg(target_os = "linux")]
 pub mod compositor;
+// The same orders, carried out with AppKit.
+#[cfg(target_os = "macos")]
+#[path = "mac.rs"]
+pub mod compositor;
+#[cfg(target_os = "linux")]
 mod desktop;
+#[cfg(target_os = "macos")]
+mod mac_app;
 mod devtools;
 mod download;
 mod extensions;
@@ -181,7 +189,12 @@ wrap_app! {
     impl App {
         fn on_before_command_line_processing(&self, _process_type: Option<&CefStringUtf16>, command_line: Option<&mut CommandLine>) {
             let Some(cl) = command_line else { return };
-            cl.append_switch_with_value(Some(&"ozone-platform".into()), Some(&"wayland".into()));
+            if cfg!(target_os = "linux") {
+                cl.append_switch_with_value(Some(&"ozone-platform".into()), Some(&"wayland".into()));
+            } else {
+                // No keychain prompts (an app that is not signed asks again after every build).
+                cl.append_switch(Some(&"use-mock-keychain".into()));
+            }
             // No desktop keyring prompts; the browser will keep its own password store.
             cl.append_switch_with_value(Some(&"password-store".into()), Some(&"basic".into()));
             if devtools::ready() && _process_type.is_none_or(|t| t.to_string().is_empty()) {
@@ -240,6 +253,22 @@ wrap_browser_process_handler! {
 /// In one of CEF's helper processes (renderer, GPU, ...), runs it and returns its exit code.
 /// In the browser process, returns `None` at once.
 pub fn subprocess() -> Option<i32> {
+    // CEF is a framework in the app, loaded before anything of it is called.
+    #[cfg(target_os = "macos")]
+    {
+        let helper = std::env::args().any(|a| a.starts_with("--type="));
+        let loaded = std::env::current_exe().ok().is_some_and(|exe| {
+            let loader = library_loader::LibraryLoader::new(&exe, helper);
+            let loaded = loader.load();
+            // For as long as the process lives.
+            std::mem::forget(loader);
+            loaded
+        });
+        if !loaded {
+            eprintln!("Chromium's framework is not in the app");
+            std::process::exit(1);
+        }
+    }
     let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
     let args = Args::new();
     let mut app = BrowserApp::new(None);
@@ -247,6 +276,13 @@ pub fn subprocess() -> Option<i32> {
     (code >= 0).then_some(code)
 }
 
+#[cfg(target_os = "macos")]
+pub fn data_dir() -> std::path::PathBuf {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    home.join("Library/Application Support").join(crate::ID).join("chromium")
+}
+
+#[cfg(target_os = "linux")]
 pub fn data_dir() -> std::path::PathBuf {
     let base = std::env::var_os("XDG_DATA_HOME")
         .map(std::path::PathBuf::from)
@@ -264,6 +300,7 @@ pub enum Started {
 /// Starts our compositor and CEF. `clear`: nothing of earlier sessions may remain (the last one may
 /// have ended without clearing). Without a Wayland desktop or a usable GPU, Chromium is not
 /// available and its tabs say why.
+#[cfg(target_os = "linux")]
 pub fn start(clear: bool) -> Result<Started, String> {
     let real = std::env::var_os("WAYLAND_DISPLAY").ok_or("not a Wayland session")?;
     let info = desktop::info()?;
@@ -328,6 +365,72 @@ pub fn start(clear: bool) -> Result<Started, String> {
     Ok(Started::Here)
 }
 
+#[cfg(target_os = "macos")]
+pub fn start(clear: bool) -> Result<Started, String> {
+    mac_app::create();
+    let root = data_dir();
+    std::fs::create_dir_all(&root).map_err(|e| format!("no access to its data folder: {e}"))?;
+    let mut lock = profile::Lock::take(&root.with_file_name("lock")).map_err(|e| format!("no access to its data folder: {e}"))?;
+    if lock.is_some() {
+        for dir in data_dirs() {
+            let cleared = if clear { profile::clear(&dir) } else { profile::finish_clearing(&dir) };
+            cleared.map_err(|e| format!("the old data cannot be deleted: {e}"))?;
+        }
+        privacy::prepare(&root);
+    }
+    let events: Events = Arc::new(Mutex::new(None));
+    if let Err(e) = devtools::prepare() {
+        eprintln!("extension buttons will not work: {e}");
+    }
+    let compositor = compositor::start(events.clone());
+    let (ready_tx, ready) = std::sync::mpsc::channel();
+    let mut app = BrowserApp::new(Some(ready_tx));
+    let root_s = root.to_string_lossy().into_owned();
+    let profile = root.join("default").to_string_lossy().into_owned();
+    // CEF's UI thread is ours: its work runs from a timer (`mac_app::pump`).
+    let settings = Settings { no_sandbox: 1, root_cache_path: root_s.as_str().into(), cache_path: profile.as_str().into(), persist_session_cookies: 1, ..Default::default() };
+    let args = Args::new();
+    let ok = initialize(Some(args.as_main_args()), Some(&settings), Some(&mut app), std::ptr::null_mut()) == 1;
+    if !ok && get_exit_code() == Resultcode::NORMAL_EXIT_PROCESS_NOTIFIED.get_raw() as i32 {
+        return Ok(Started::Elsewhere);
+    }
+    if !ok {
+        return Err("CEF did not start".into());
+    }
+    // No waiting for it to be ready: its work done before the window library has started would take the
+    // application's launch from it, and no window would ever open. What we ask of CEF is queued, and
+    // runs once it is ready.
+    if lock.is_none() {
+        lock = profile::Lock::take(&root.with_file_name("lock")).ok().flatten();
+    }
+    let shared = Arc::new(Shared { events, views: Default::default(), downloads: Default::default(), next_download: Default::default(), asks: Default::default(), questions: Default::default(), parting: Default::default(), next_ask: Default::default() });
+    let told = shared.clone();
+    blocker::on_load(move || told.send(ViewId(0), Event::Rules));
+    let _ = CHROMIUM.set(Chromium { compositor, shared, lock: Mutex::new(lock) });
+    mac_app::pump();
+    blocker::start(root.with_file_name("filters"), fetch, crate::scriptlets::renew);
+    // Our own CEF's page scripts are not in the official build used here.
+    Ok(Started::Here)
+}
+
+/// Waits on the main thread, which on macOS is also CEF's: its work goes on meanwhile. `false`: not
+/// within this time.
+fn wait(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
+    let until = std::time::Instant::now() + limit;
+    loop {
+        #[cfg(target_os = "macos")]
+        do_message_loop_work();
+        if done() {
+            return true;
+        }
+        if std::time::Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[cfg(target_os = "linux")]
 /// Has our own CEF ask for a script for each page (`blocker::script`), which it runs before any of the
 /// page's. Other builds of CEF do not know this, and get none.
 fn page_scripts() {
@@ -353,6 +456,7 @@ fn page_scripts() {
     }
 }
 
+#[cfg(target_os = "linux")]
 /// Runs GLib's main loop. Parts of Chromium (screen sharing, for one) wait for their D-Bus answers
 /// there; Chromium's own browser runs it on its main thread, which here belongs to our UI.
 fn run_glib() {
@@ -381,21 +485,18 @@ pub fn shutdown(clear: bool) {
     extensions::stop();
     c.shared.part_all();
     // Cookies are written now: Chromium's shutdown, which would, may not get that far (below).
-    let (flushed, wait) = std::sync::mpsc::channel();
+    let (flushed, wait_flushed) = std::sync::mpsc::channel();
     on_ui(move || {
         let manager = request_context_get_global_context().and_then(|c| c.cookie_manager(None));
         if manager.is_none_or(|m| m.flush_store(Some(&mut Flushed::new(flushed.clone()))) == 0) {
             let _ = flushed.send(());
         }
     });
-    let _ = wait.recv_timeout(Duration::from_secs(3));
+    wait(Duration::from_secs(3), || wait_flushed.try_recv().is_ok());
     let browsers: Vec<Browser> = c.shared.views.lock().unwrap().values().filter_map(|v| v.browser.clone()).collect();
     browsers.into_iter().for_each(leave::shut);
     // Every browser gone first: CEF requires it.
-    let until = std::time::Instant::now() + Duration::from_secs(5);
-    while ALIVE.load(std::sync::atomic::Ordering::SeqCst) > 0 && std::time::Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait(Duration::from_secs(5), || ALIVE.load(std::sync::atomic::Ordering::SeqCst) == 0);
     // The lock goes with the process (it is a file lock): only whether it was ours matters here.
     let ours = lock.is_some();
     std::mem::forget(lock);
@@ -1107,7 +1208,36 @@ wrap_keyboard_handler! {
     }
 
     impl KeyboardHandler {
+        /// The page's window has the keyboard on macOS: the browser's shortcuts are taken out here.
+        #[cfg(target_os = "macos")]
+        fn on_pre_key_event(&self, _browser: Option<&mut Browser>, event: Option<&KeyEvent>, _os_event: *mut u8, _is_keyboard_shortcut: Option<&mut ::std::os::raw::c_int>) -> ::std::os::raw::c_int {
+            use iced::keyboard::{Key, Modifiers, key::Named};
+            // `cef_event_flags_t`.
+            const SHIFT: u32 = 1 << 1;
+            const CONTROL: u32 = 1 << 2;
+            const COMMAND: u32 = 1 << 7;
+            let Some(event) = event.filter(|e| e.type_ == KeyEventType::RAWKEYDOWN) else { return 0 };
+            let has = |bit| event.modifiers & bit != 0;
+            let mut modifiers = Modifiers::empty();
+            modifiers.set(Modifiers::SHIFT, has(SHIFT));
+            modifiers.set(Modifiers::CTRL, has(CONTROL));
+            modifiers.set(Modifiers::LOGO, has(COMMAND));
+            let key = match event.windows_key_code {
+                9 => Key::Named(Named::Tab),
+                _ => match char::from_u32(event.unmodified_character as u32).filter(|c| !c.is_control()) {
+                    Some(c) => Key::Character(c.to_string().into()),
+                    None => return 0,
+                },
+            };
+            if crate::shortcut_for(&key, modifiers).is_none() {
+                return 0;
+            }
+            self.shared.send(self.view, Event::Chord(key, modifiers));
+            1
+        }
+
         /// A key the page has seen and left alone.
+        #[cfg(target_os = "linux")]
         fn on_key_event(&self, _browser: Option<&mut Browser>, event: Option<&KeyEvent>, _os_event: Option<&mut cef::sys::_XEvent>) -> ::std::os::raw::c_int {
             const CTRL: u32 = 1 << 2;
             let Some(event) = event.filter(|e| e.type_ == KeyEventType::RAWKEYDOWN && e.modifiers & 0b1110 == CTRL) else { return 0 };
@@ -1169,6 +1299,10 @@ wrap_window_delegate! {
                 window.add_child_view(Some(&mut cef::View::from(page)));
                 window.show();
                 page.request_focus();
+                #[cfg(target_os = "macos")]
+                if let Some(c) = get() {
+                    c.compositor.send(ToCompositor::Page(self.view, window.window_handle() as usize));
+                }
             }
         }
 
@@ -1187,6 +1321,12 @@ wrap_window_delegate! {
 
         fn window_runtime_style(&self) -> RuntimeStyle {
             RuntimeStyle::CHROME
+        }
+
+        // The bindings' defaults for what a delegate leaves out are zeros.
+        #[cfg(target_os = "macos")]
+        fn initial_bounds(&self, _window: Option<&mut cef::Window>) -> Rect {
+            Rect { x: 0, y: 0, width: 800, height: 600 }
         }
 
         // Our compositor knows which tab a window belongs to by its app id.
@@ -1235,12 +1375,27 @@ const BUTTONS: [(MouseButton, u32); 5] = [
 
 impl Chromium {
     /// A window of the UI's exists: pages can be shown in it.
+    #[cfg(target_os = "linux")]
     pub fn attach(&self, id: iced::window::Id, window: &dyn iced::window::Window) {
         use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
         let handles = (window.display_handle().map(|h| h.as_raw()), window.window_handle().map(|h| h.as_raw()));
         if let (Ok(RawDisplayHandle::Wayland(d)), Ok(RawWindowHandle::Wayland(w))) = handles {
             self.compositor.send(ToCompositor::Attach(id, d.display.as_ptr() as usize, w.surface.as_ptr() as usize));
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn attach(&self, id: iced::window::Id, window: &dyn iced::window::Window) {
+        use raw_window_handle::RawWindowHandle;
+        if let Ok(RawWindowHandle::AppKit(w)) = window.window_handle().map(|h| h.as_raw()) {
+            self.compositor.send(ToCompositor::Attach(id, 0, w.ns_view.as_ptr() as usize));
+        }
+    }
+
+    /// The UI wants the keyboard: the page's window has it otherwise.
+    #[cfg(target_os = "macos")]
+    pub fn keys_to_ui(&self, id: iced::window::Id) {
+        self.compositor.send(ToCompositor::KeysToUi(id));
     }
 
     /// Where the page area begins in the window, in pixels.
