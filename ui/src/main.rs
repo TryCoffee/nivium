@@ -451,6 +451,11 @@ pub struct Browser {
     pub popup: Option<Popup>,
     pub find: Option<Find>,
     pub maximized: bool,
+    /// The pointer over the title bar's empty part, and, while the button is held there, where
+    /// it was pressed: the window moves only once the pointer does, so that a double click
+    /// still reaches us.
+    grip_at: Option<iced::Point>,
+    grip_held: Option<Option<iced::Point>>,
     scale: f32,
     /// The page has the keyboard (clicked into); keys no field took go to it.
     page_focused: bool,
@@ -618,7 +623,10 @@ pub enum Message {
     SideResizeStart,
     SideResize(f32),
     SideResizeEnd,
-    Drag,
+    GripPress,
+    GripMove(iced::Point),
+    GripLeave,
+    GripRelease,
     DragResize(window::Direction),
     Minimize,
     ToggleMaximize,
@@ -1092,6 +1100,8 @@ impl App {
 }
 
 /// The size of the first window.
+/// How far the pointer goes with the button held on the title bar before the window follows it.
+const DRAG_SLOP: f32 = 4.0;
 const FIRST_SIZE: Size = Size::new(1440.0, 900.0);
 
 /// Marks messages as those of a window.
@@ -1245,6 +1255,8 @@ impl Browser {
             popup: None,
             find: None,
             maximized: false,
+            grip_at: None,
+            grip_held: None,
             scale: 1.0,
             page_focused: false,
             address_pending: None,
@@ -2669,10 +2681,30 @@ impl Browser {
             }
             // The App's.
             Message::In(..) | Message::NewWindow | Message::CloseWindow | Message::PagesGone | Message::Stayed | Message::Quit | Message::LessMotion(_) | Message::SystemDark(_) | Message::Minute | Message::Scene(..) | Message::SceneShown | Message::UpdateFound(_) => {}
-            Message::Drag => return window::drag(self.id),
+            Message::GripPress => self.grip_held = Some(self.grip_at),
+            Message::GripRelease => self.grip_held = None,
+            Message::GripMove(at) => {
+                self.grip_at = Some(at);
+                match self.grip_held {
+                    Some(Some(from)) if from.distance(at) > DRAG_SLOP => {
+                        self.grip_held = None;
+                        return window::drag(self.id);
+                    }
+                    Some(None) => self.grip_held = Some(Some(at)),
+                    _ => {}
+                }
+            }
+            // Out of the bar with the button held: a drag, however short.
+            Message::GripLeave => {
+                self.grip_at = None;
+                if self.grip_held.take().is_some() {
+                    return window::drag(self.id);
+                }
+            }
             Message::DragResize(direction) => return window::drag_resize(self.id, direction),
             Message::Minimize => return window::minimize(self.id, true),
             Message::ToggleMaximize => {
+                self.grip_held = None;
                 self.maximized = !self.maximized;
                 return window::toggle_maximize(self.id);
             }

@@ -66,9 +66,7 @@ impl Browser {
         let new_tab = icon_button(look, Icon::Plus, 15.0).on_press(Message::NewTab { private: false });
         let tabs = tabs.push(u64::MAX, container(new_tab).padding(Padding { left: 2.0, ..Padding::ZERO }).boxed()).active(self.tab().key(), look.active_tab());
         // The empty part of the strip is the window's title bar.
-        let grip = mouse_area(space().width(Fill).height(Fill))
-            .on_press(Message::Drag)
-            .on_double_click(Message::ToggleMaximize);
+        let grip = title_grip(Fill, Fill);
         container(row![tabs, grip, self.window_controls(look)].spacing(4).align_y(Alignment::Center))
             .padding(Padding { top: 6.0, right: 6.0, bottom: 0.0, left: 8.0 })
             .height(if app.settings.compact { 36 } else { 42 })
@@ -262,8 +260,8 @@ impl Browser {
         let mut bar = row![nav, self.address_field(app, look), self.extension_buttons(app, look), downloads, menu].spacing(8).align_y(Alignment::Center);
         if app.settings.side_tabs {
             // No tab strip: the toolbar is the title bar.
-            let grip = mouse_area(space().width(24).height(30)).on_press(Message::Drag).on_double_click(Message::ToggleMaximize);
-            bar = bar.push(grip.boxed()).push(self.window_controls(look));
+            let grip = title_grip(24.into(), 30.into());
+            bar = bar.push(grip).push(self.window_controls(look));
         }
         container(bar)
             .padding(Padding { top: 6.0, right: 8.0, bottom: 6.0, left: 8.0 })
@@ -1537,6 +1535,17 @@ fn window_button<'a>(look: Look, which: Icon, message: Message, close: bool) -> 
 
 fn popup_box<'a>(look: Look, content: impl Widget<Message> + 'a, width: f32) -> Element<'a, Message> {
     motion::drop_in(look, container(content).padding(12).width(width).style(look.popup()).boxed(), look.popup_radius()).boxed()
+}
+
+/// A part of the window that works as its title bar.
+fn title_grip<'a>(width: Length, height: Length) -> Element<'a, Message> {
+    mouse_area(space().width(width).height(height))
+        .on_press(Message::GripPress)
+        .on_release(Message::GripRelease)
+        .on_move(Message::GripMove)
+        .on_exit(Message::GripLeave)
+        .on_double_click(Message::ToggleMaximize)
+        .boxed()
 }
 
 /// Thin areas along the window's edges that resize it (the window has no system frame).
