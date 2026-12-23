@@ -262,7 +262,7 @@ impl Browser {
     /// A bookmark's mark (or a folder's) and its name, cut off at `most`.
     fn entry(&self, look: Look, item: &Item, most: Option<f32>, lit: bool) -> Element<'_, Message> {
         let mark = match item {
-            Item::Page(b) => match places::mark(&b.url) {
+            Item::Page(b) => match places::mark(&b.url, 16.0 * self.scale) {
                 Some((mark, _)) => image(mark).width(16).height(16).boxed(),
                 None => icon(Icon::Globe, look.muted, 16.0),
             },

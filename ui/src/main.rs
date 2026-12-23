@@ -276,7 +276,7 @@ pub struct Tab {
     pub blocked: u32,
     pub zoom: f32,
     /// The site's icon.
-    pub icon: Option<iced::widget::image::Handle>,
+    pub icon: Option<places::Picture>,
     /// How its page is encrypted.
     pub connection: Option<Box<certificate::Connection>>,
     pub pinned: bool,
@@ -1925,7 +1925,7 @@ impl Browser {
                         if !tab.private {
                             places::marked(&tab.url, &png);
                         }
-                        tab.icon = Some(iced::widget::image::Handle::from_bytes(png));
+                        tab.icon = Some(places::Picture::new(png));
                     }
                     EngineEvent::Fullscreen(on) => {
                         let is_active = self.tabs.get(self.active).is_some_and(|t| t.view == Some(view));

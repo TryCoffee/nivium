@@ -194,7 +194,7 @@ impl Browser {
         } else if tab.private {
             icon(Icon::Mask, look.private, 14.0)
         } else if let (Some(icon), None) = (&tab.icon, tab.progress) {
-            image(icon.clone()).width(16).height(16).boxed()
+            image(icon.at(16.0 * self.scale)).width(16).height(16).boxed()
         } else if tab.page == Page::Web && tab.progress.is_some() && motion::on() {
             motion::spinner(look.engine(tab.engine)).boxed()
         } else if tab.page == Page::Web {
@@ -872,7 +872,7 @@ impl Browser {
         for site in sites {
             // A white mark on white, or a black one on black, would not be seen.
             let mut plate = look;
-            let mark: Element<'_, Message> = match places::mark(&site.url) {
+            let mark: Element<'_, Message> = match places::mark(&site.url, 28.0 * self.scale) {
                 Some((mark, bright)) => {
                     if bright > 0.85 && !look.dark {
                         plate = Look::DARK.faded(t);
