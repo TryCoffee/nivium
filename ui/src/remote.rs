@@ -132,6 +132,13 @@ impl Helper {
         let lists = crate::chromium::data_dir().with_file_name("filters");
         let folders = Folders::new(engine, private).map_err(|e| e.to_string())?;
         let mut command = crate::downloads::program(program);
+        // Servo locks itself in; Ladybird is locked in on the way (`confined.rs`).
+        #[cfg(target_os = "linux")]
+        if engine == EngineKind::Ladybird {
+            let program = command.get_program().to_owned();
+            command = crate::downloads::program(std::env::current_exe().map_err(|e| e.to_string())?);
+            command.arg(crate::confined::FLAG).arg(program);
+        }
         if private {
             command.arg("--private");
         } else {

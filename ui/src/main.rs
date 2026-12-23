@@ -7,6 +7,8 @@ mod bookmarks;
 mod certificate;
 mod chromium;
 mod clock;
+#[cfg(target_os = "linux")]
+mod confined;
 mod content;
 mod direct;
 mod downloads;
@@ -55,6 +57,11 @@ pub const DIALOG: &str = "dialog";
 pub const SETTINGS: &str = "settings";
 
 fn main() -> iced::Result {
+    #[cfg(target_os = "linux")]
+    if std::env::args_os().nth(1).is_some_and(|a| a == confined::FLAG) {
+        eprintln!("ladybird: {}", confined::run(std::env::args_os().skip(2).collect()));
+        std::process::exit(3);
+    }
     // CEF runs its helper processes (renderer, GPU, ...) from this same binary.
     if let Some(code) = chromium::subprocess() {
         std::process::exit(code);
