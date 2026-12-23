@@ -306,7 +306,7 @@ pub fn keep_bubbles() {
                 super::mac_page::unpin(&bubble);
             }
             if page.bubble.is_none() && page.pressed.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(5)) {
-                page.bubble = window.childWindows().and_then(|w| w.iter().find(|w| w.isVisible() && !page.before.contains(&w.windowNumber())));
+                page.bubble = window.childWindows().and_then(|w| w.iter().find(|w| w.isVisible() && w.frame().size.height > 30.0 && !page.before.contains(&w.windowNumber())));
                 if let Some(bubble) = &page.bubble {
                     super::mac_page::pin(bubble, window);
                     page.pressed = None;
