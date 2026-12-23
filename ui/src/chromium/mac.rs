@@ -299,20 +299,14 @@ pub fn keep_bubbles() {
         let Ok(mut s) = s.try_borrow_mut() else { return };
         for page in s.pages.values_mut() {
             let Some(window) = &page.window else { continue };
-            if page.bubble.as_ref().is_some_and(|b| !b.isVisible()) {
-                page.bubble = None;
+            if let Some(bubble) = page.bubble.take_if(|b| !b.isVisible()) {
+                super::mac_page::unpin(&bubble);
             }
             if page.bubble.is_none() && page.pressed.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(5)) {
                 page.bubble = window.childWindows().and_then(|w| w.iter().find(|w| w.isVisible() && !page.before.contains(&w.windowNumber())));
-                if page.bubble.is_some() {
+                if let Some(bubble) = &page.bubble {
+                    super::mac_page::pin(bubble, window);
                     page.pressed = None;
-                }
-            }
-            if let Some(bubble) = &page.bubble {
-                let (area, now) = (window.frame(), bubble.frame());
-                let at = NSPoint::new(area.origin.x + area.size.width - now.size.width - 8.0, area.origin.y + area.size.height - now.size.height);
-                if (at.x - now.origin.x).abs() > 0.5 || (at.y - now.origin.y).abs() > 0.5 {
-                    bubble.setFrameOrigin(at);
                 }
             }
         }

@@ -8,11 +8,13 @@
 //! given answers of their own to the (private) questions about corner radius. The bottom corners
 //! stay round, as our window's own are.
 
+use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
 use objc2::{ffi, msg_send, sel};
 use objc2_app_kit::NSWindow;
+use objc2_foundation::{NSPoint, NSRect};
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 /// Chromium's own answer, for its other windows.
@@ -111,4 +113,72 @@ pub fn adjust(window: &NSWindow) {
 /// The window is gone: another may get its address.
 pub fn forget(window: &NSWindow) {
     PAGES.with_borrow_mut(|p| p.remove(&(window as *const NSWindow as usize)));
+}
+
+thread_local! {
+    /// Extension popups and the page window each belongs under.
+    static BUBBLES: RefCell<HashMap<usize, Retained<NSWindow>>> = RefCell::default();
+    /// What a class did with a new frame before ours took over.
+    static FRAMES: RefCell<HashMap<(usize, Sel), Imp>> = RefCell::default();
+}
+
+/// Where a popup of this size goes: under the right end of our toolbar.
+fn pinned(this: &AnyObject, mut rect: NSRect) -> NSRect {
+    BUBBLES.with_borrow(|b| {
+        if let Some(page) = b.get(&(this as *const AnyObject as usize)) {
+            let area = page.frame();
+            rect.origin = NSPoint::new(area.origin.x + area.size.width - rect.size.width - 8.0, area.origin.y + area.size.height - rect.size.height);
+        }
+        rect
+    })
+}
+
+/// The implementation ours replaced, in this object's class or one above it.
+fn replaced(this: &AnyObject, sel: Sel) -> Option<Imp> {
+    FRAMES.with_borrow(|f| std::iter::successors(Some(this.class()), |c| c.superclass()).find_map(|c| f.get(&(c as *const AnyClass as usize, sel)).copied()))
+}
+
+unsafe extern "C-unwind" fn set_frame(this: &AnyObject, sel: Sel, rect: NSRect, display: Bool) {
+    let rect = pinned(this, rect);
+    if let Some(imp) = replaced(this, sel) {
+        // SAFETY: the implementation of the same method.
+        unsafe { std::mem::transmute::<Imp, unsafe extern "C-unwind" fn(&AnyObject, Sel, NSRect, Bool)>(imp)(this, sel, rect, display) }
+    }
+}
+
+unsafe extern "C-unwind" fn set_frame_animated(this: &AnyObject, sel: Sel, rect: NSRect, display: Bool, animate: Bool) {
+    let rect = pinned(this, rect);
+    if let Some(imp) = replaced(this, sel) {
+        // SAFETY: the implementation of the same method.
+        unsafe { std::mem::transmute::<Imp, unsafe extern "C-unwind" fn(&AnyObject, Sel, NSRect, Bool, Bool)>(imp)(this, sel, rect, display, animate) }
+    }
+}
+
+fn replace(class: &AnyClass, sel: Sel, ours: Imp, types: &std::ffi::CStr) {
+    let key = (class as *const AnyClass as usize, sel);
+    let Some(method) = class.instance_method(sel).filter(|_| FRAMES.with_borrow(|f| !f.contains_key(&key))) else { return };
+    FRAMES.with_borrow_mut(|f| f.insert(key, method.implementation()));
+    // SAFETY: `ours` has the method's signature, and calls what it replaces.
+    unsafe { ffi::class_replaceMethod(class as *const AnyClass as *mut AnyClass, sel, ours, types.as_ptr()) };
+}
+
+/// From here on, wherever Chromium puts this popup, it goes under our toolbar instead: moved
+/// afterwards, it would jump between the two.
+pub fn pin(bubble: &Retained<NSWindow>, page: &Retained<NSWindow>) {
+    // SAFETY: a window's own class (the declared one, not an observing subclass), and the signatures
+    // of its two ways of taking a new frame.
+    unsafe {
+        let class: &AnyClass = msg_send![&**bubble, class];
+        let plain = std::mem::transmute::<unsafe extern "C-unwind" fn(&AnyObject, Sel, NSRect, Bool), Imp>(set_frame);
+        replace(class, sel!(setFrame:display:), plain, c"v@:{CGRect={CGPoint=dd}{CGSize=dd}}BB");
+        let animated = std::mem::transmute::<unsafe extern "C-unwind" fn(&AnyObject, Sel, NSRect, Bool, Bool), Imp>(set_frame_animated);
+        replace(class, sel!(setFrame:display:animate:), animated, c"v@:{CGRect={CGPoint=dd}{CGSize=dd}}BB");
+    }
+    BUBBLES.with_borrow_mut(|b| b.insert(Retained::as_ptr(bubble) as usize, page.clone()));
+    bubble.setFrame_display(bubble.frame(), true);
+}
+
+/// The popup has closed.
+pub fn unpin(bubble: &NSWindow) {
+    BUBBLES.with_borrow_mut(|b| b.remove(&(bubble as *const NSWindow as usize)));
 }
