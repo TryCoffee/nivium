@@ -1108,6 +1108,18 @@ impl XdgShellHandler for State {
         self.start_drag(surface.wl_surface(), sides);
     }
 
+    // Chromium asks for this too when a page goes fullscreen (the UI does the real thing). Not told
+    // that its window is, and later is no longer, it keeps the page in fullscreen for good.
+    fn fullscreen_request(&mut self, surface: ToplevelSurface, _output: Option<smithay::reexports::wayland_server::protocol::wl_output::WlOutput>) {
+        surface.with_pending_state(|s| s.states.set(xdg_toplevel::State::Fullscreen));
+        surface.send_configure();
+    }
+
+    fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
+        surface.with_pending_state(|s| s.states.unset(xdg_toplevel::State::Fullscreen));
+        surface.send_configure();
+    }
+
     fn new_popup(&mut self, surface: PopupSurface, positioner: PositionerState) {
         let parent = surface.get_parent_surface();
         let Some((parent, (view, _))) = parent.and_then(|p| self.layer_of(&p).map(|l| (p, l))) else {
