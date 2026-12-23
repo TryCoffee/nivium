@@ -413,13 +413,23 @@ pub fn start(clear: bool) -> Result<Started, String> {
     Ok(Started::Here)
 }
 
+/// Ends the program. On macOS the engine shuts down while the window library still runs: its hooks
+/// stay on the run loop after it has ended, and panic when CEF's last work runs it.
+#[cfg(target_os = "macos")]
+pub fn quit(clear: bool) {
+    mac_app::soon(move || {
+        shutdown(clear);
+        std::process::exit(0);
+    });
+}
+
 /// Waits on the main thread, which on macOS is also CEF's: its work goes on meanwhile. `false`: not
 /// within this time.
 fn wait(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     let until = std::time::Instant::now() + limit;
     loop {
         #[cfg(target_os = "macos")]
-        do_message_loop_work();
+        mac_app::work();
         if done() {
             return true;
         }
@@ -476,6 +486,10 @@ fn run_glib() {
 /// After the UI has closed: closes the pages, stops the compositor, shuts CEF down and, if asked,
 /// deletes all that pages have left.
 pub fn shutdown(clear: bool) {
+    #[cfg(target_os = "macos")]
+    if ENDING.load(std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
     let Some(c) = get() else { return };
     ENDING.store(true, std::sync::atomic::Ordering::SeqCst);
     let mut lock = c.lock.lock().unwrap().take();
@@ -535,6 +549,8 @@ pub fn shutdown(clear: bool) {
         });
     }
     // CEF first: its windows still talk to our compositor while they close.
+    #[cfg(target_os = "macos")]
+    mac_app::stop();
     cef::shutdown();
     ended.store(true, std::sync::atomic::Ordering::SeqCst);
     last();
@@ -1549,6 +1565,17 @@ impl Chromium {
             }
             return;
         };
+        let login_frame = v.login_frame.clone();
+        let next_find = match &command {
+            Command::Find { query, .. } => std::mem::replace(&mut v.last_find, query.clone()) == *query,
+            Command::StopFind => {
+                v.last_find.clear();
+                false
+            }
+            _ => false,
+        };
+        // Not held while CEF is called: on macOS this is CEF's own thread, and it calls back at once.
+        drop(views);
         match command {
             Command::Navigate(url) => {
                 if let Some(frame) = browser.main_frame() {
@@ -1577,7 +1604,7 @@ impl Chromium {
             }
             Command::FillLogin(name) => {
                 let origin = browser.main_frame().and_then(|f| crate::passwords::origin(&CefString::from(&f.url()).to_string()));
-                let (Some(frame), Some(origin)) = (v.login_frame.clone(), origin) else { return };
+                let (Some(frame), Some(origin)) = (login_frame, origin) else { return };
                 match name {
                     Some(name) => {
                         let Some(login) = crate::passwords::for_origin(&origin).into_iter().find(|l| l.username == name) else { return };
@@ -1611,23 +1638,16 @@ impl Chromium {
                     host.set_zoom_level((z as f64).ln() / 1.2f64.ln());
                 }
             }),
-            Command::Find { query, forward } => {
-                let next = v.last_find == query;
-                v.last_find = query.clone();
-                on_ui(move || {
-                    if let Some(host) = browser.host() {
-                        host.find(Some(&query.as_str().into()), forward as _, 0, next as _);
-                    }
-                });
-            }
-            Command::StopFind => {
-                v.last_find.clear();
-                on_ui(move || {
-                    if let Some(host) = browser.host() {
-                        host.stop_finding(1);
-                    }
-                });
-            }
+            Command::Find { query, forward } => on_ui(move || {
+                if let Some(host) = browser.host() {
+                    host.find(Some(&query.as_str().into()), forward as _, 0, next_find as _);
+                }
+            }),
+            Command::StopFind => on_ui(move || {
+                if let Some(host) = browser.host() {
+                    host.stop_finding(1);
+                }
+            }),
             _ => {}
         }
     }

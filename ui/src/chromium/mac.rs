@@ -81,6 +81,9 @@ struct State {
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::default();
+    /// Orders given while one is being carried out: AppKit can call back into CEF, and CEF into us.
+    static LATER: RefCell<std::collections::VecDeque<ToCompositor>> = RefCell::default();
+    static BUSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 pub struct Handle {
@@ -112,89 +115,105 @@ impl Handle {
         if MainThreadMarker::new().is_none() {
             return;
         }
-        STATE.with_borrow_mut(|s| match message {
-            C::Attach(id, _, view) => {
-                if let Some(window) = window_of(view) {
-                    window.setOpaque(false);
-                    s.screens.entry(id).or_default().window = Some(window);
-                    arrange(s, id);
-                }
-            }
-            C::Page(view, nsview) => {
-                let page = s.pages.entry(view).or_default();
-                page.window = window_of(nsview);
-                if let Some(window) = &page.window {
-                    window.setHasShadow(false);
-                    // Not on screen before it has its place.
-                    window.orderOut(None);
-                }
-                if let Some(id) = s.screens.iter().find(|(_, screen)| screen.view == Some(view)).map(|(id, _)| *id) {
-                    arrange(s, id);
-                }
-            }
-            C::Shown(id, view) => {
-                s.pages.entry(view).or_default();
-                let screen = s.screens.entry(id).or_default();
-                let before = screen.view.replace(view);
-                // Moved here from another window.
-                for (other, screen) in &mut s.screens {
-                    if *other != id && screen.view == Some(view) {
-                        screen.view = None;
-                    }
-                }
-                if let Some(page) = before.filter(|b| *b != view).and_then(|b| s.pages.get_mut(&b)) {
-                    detach(page);
-                }
+        LATER.with_borrow_mut(|later| later.push_back(message));
+        if BUSY.replace(true) {
+            return;
+        }
+        while let Some(message) = LATER.with_borrow_mut(|later| later.pop_front()) {
+            carry_out(message);
+        }
+        BUSY.set(false);
+    }
+}
+
+fn carry_out(message: ToCompositor) {
+    use ToCompositor as C;
+    STATE.with_borrow_mut(|s| match message {
+        C::Attach(id, _, view) => {
+            if let Some(window) = window_of(view) {
+                window.setOpaque(false);
+                s.screens.entry(id).or_default().window = Some(window);
                 arrange(s, id);
             }
-            C::Size(view, width, height) => {
-                s.pages.entry(view).or_default().size = (width, height);
-                if let Some(id) = s.screens.iter().find(|(_, screen)| screen.view == Some(view)).map(|(id, _)| *id) {
-                    arrange(s, id);
-                }
+        }
+        C::Page(view, nsview) => {
+            let page = s.pages.entry(view).or_default();
+            page.window = window_of(nsview);
+            if let Some(window) = &page.window {
+                window.setHasShadow(false);
+                // Not on screen before it has its place.
+                window.orderOut(None);
             }
-            C::Place(id, x, y) => {
-                s.screens.entry(id).or_default().place = (x, y);
+            if let Some(id) = s.screens.iter().find(|(_, screen)| screen.view == Some(view)).map(|(id, _)| *id) {
                 arrange(s, id);
             }
-            C::Beneath(id, beneath, done) => {
-                let screen = s.screens.entry(id).or_default();
-                screen.beneath = beneath;
-                if beneath && let Some(window) = &screen.window {
-                    window.makeKeyWindow();
-                }
-                arrange(s, id);
-                let _ = done.send(());
-            }
-            C::KeysToUi(id) => {
-                if let Some(window) = s.screens.get(&id).and_then(|s| s.window.as_ref()) {
-                    window.makeKeyWindow();
-                }
-            }
-            C::Activate(id) => {
-                if let Some(window) = s.screens.get(&id).and_then(|s| s.window.as_ref()) {
-                    window.makeKeyAndOrderFront(None);
-                }
-            }
-            C::Detach(id, done) => {
-                if let Some(screen) = s.screens.remove(&id)
-                    && let Some(page) = screen.view.and_then(|v| s.pages.get_mut(&v))
-                {
-                    detach(page);
-                }
-                let _ = done.send(());
-            }
-            C::Forget(view) => {
-                if let Some(mut page) = s.pages.remove(&view) {
-                    detach(&mut page);
-                }
-                for screen in s.screens.values_mut().filter(|screen| screen.view == Some(view)) {
+        }
+        C::Shown(id, view) => {
+            s.pages.entry(view).or_default();
+            let screen = s.screens.entry(id).or_default();
+            let before = screen.view.replace(view);
+            // Moved here from another window.
+            for (other, screen) in &mut s.screens {
+                if *other != id && screen.view == Some(view) {
                     screen.view = None;
                 }
             }
-            _ => {}
-        });
-    }
+            if let Some(page) = before.filter(|b| *b != view).and_then(|b| s.pages.get_mut(&b)) {
+                detach(page);
+            }
+            arrange(s, id);
+        }
+        C::Size(view, width, height) => {
+            s.pages.entry(view).or_default().size = (width, height);
+            if let Some(id) = s.screens.iter().find(|(_, screen)| screen.view == Some(view)).map(|(id, _)| *id) {
+                arrange(s, id);
+            }
+        }
+        C::Place(id, x, y) => {
+            s.screens.entry(id).or_default().place = (x, y);
+            arrange(s, id);
+        }
+        C::Beneath(id, beneath, done) => {
+            let screen = s.screens.entry(id).or_default();
+            screen.beneath = beneath;
+            if beneath && let Some(window) = &screen.window {
+                window.makeKeyWindow();
+            }
+            arrange(s, id);
+            let _ = done.send(());
+        }
+        C::KeysToUi(id) => {
+            if let Some(window) = s.screens.get(&id).and_then(|s| s.window.as_ref()) {
+                window.makeKeyWindow();
+            }
+        }
+        C::Activate(id) => {
+            if let Some(window) = s.screens.get(&id).and_then(|s| s.window.as_ref()) {
+                window.makeKeyAndOrderFront(None);
+            }
+        }
+        C::Detach(id, done) => {
+            if let Some(screen) = s.screens.remove(&id) {
+                if let Some(page) = screen.view.and_then(|v| s.pages.get_mut(&v)) {
+                    detach(page);
+                }
+                // Gone from the screen at once: the engine may take a while to end.
+                if let Some(window) = screen.window {
+                    window.orderOut(None);
+                }
+            }
+            let _ = done.send(());
+        }
+        C::Forget(view) => {
+            if let Some(mut page) = s.pages.remove(&view) {
+                detach(&mut page);
+            }
+            for screen in s.screens.values_mut().filter(|screen| screen.view == Some(view)) {
+                screen.view = None;
+            }
+        }
+        _ => {}
+    });
 }
 
 fn detach(page: &mut Page) {

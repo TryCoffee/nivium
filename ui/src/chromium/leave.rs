@@ -141,9 +141,7 @@ impl Shared {
     pub fn part_all(&self) {
         let start = Instant::now();
         let busy = |p: &Parting| p.empty.is_none_or(|e| e.elapsed() < Duration::from_millis(300));
-        while start.elapsed() < Duration::from_millis(1200) && self.parting.lock().unwrap().iter().any(busy) {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        super::wait(Duration::from_millis(1200).saturating_sub(start.elapsed()), || !self.parting.lock().unwrap().iter().any(busy));
         for p in self.parting.lock().unwrap().drain(..) {
             shut(p.browser);
         }

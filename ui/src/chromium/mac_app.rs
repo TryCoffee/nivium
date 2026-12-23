@@ -9,6 +9,10 @@ use objc2_app_kit::{NSApplication, NSEvent};
 use objc2_foundation::{NSRunLoop, NSRunLoopCommonModes, NSTimer};
 use std::cell::Cell;
 
+thread_local! {
+    static BUSY: Cell<bool> = const { Cell::new(false) };
+}
+
 define_class!(
     #[unsafe(super(NSApplication))]
     #[name = "TheBrowserApplication"]
@@ -47,10 +51,32 @@ pub fn create() {
     let _: Retained<Application> = unsafe { msg_send![Application::class(), sharedApplication] };
 }
 
+/// CEF's work, unless it is being done already (it runs the run loop, where the timer is) or CEF
+/// has gone.
+pub fn work() {
+    if !BUSY.replace(true) {
+        cef::do_message_loop_work();
+        BUSY.set(false);
+    }
+}
+
+/// From here on the timer leaves CEF alone.
+pub fn stop() {
+    BUSY.set(true);
+}
+
+/// Runs this shortly, from the run loop: outside the window library's handlers.
+pub fn soon(f: impl Fn() + 'static) {
+    let block = block2::RcBlock::new(move |_: std::ptr::NonNull<NSTimer>| f());
+    // SAFETY: a timer of the main run loop, made and fired on the main thread.
+    let timer = unsafe { NSTimer::timerWithTimeInterval_repeats_block(0.05, false, &block) };
+    unsafe { NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
+}
+
 /// CEF's work, from a timer of its own: run from inside the window library's handlers, the two would
 /// re-enter each other.
 pub fn pump() {
-    let work = block2::RcBlock::new(|_: std::ptr::NonNull<NSTimer>| cef::do_message_loop_work());
+    let work = block2::RcBlock::new(|_: std::ptr::NonNull<NSTimer>| work());
     // SAFETY: the block only calls CEF, on the main thread, where the timer runs.
     let timer = unsafe { NSTimer::timerWithTimeInterval_repeats_block(0.004, true, &work) };
     // In all modes: pages go on while a window is dragged or a menu is open.

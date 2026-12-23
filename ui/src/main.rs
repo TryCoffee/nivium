@@ -1083,6 +1083,11 @@ impl App {
         if let Some(c) = chromium::get() {
             self.windows.keys().for_each(|id| c.detach(*id));
         }
+        #[cfg(target_os = "macos")]
+        if chromium::get().is_some() {
+            chromium::quit(Settings::load().clear_on_exit);
+            return Task::none();
+        }
         iced::exit()
     }
 
