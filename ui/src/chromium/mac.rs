@@ -169,6 +169,10 @@ fn carry_out(message: ToCompositor) {
             if let Some(page) = before.filter(|b| *b != view).and_then(|b| s.pages.get_mut(&b)) {
                 detach(page);
             }
+            // (A tab without a page yet: nothing behind.)
+            if let Some(window) = s.screens.get(&id).and_then(|s| s.window.as_ref()) {
+                window.setHasShadow(true);
+            }
             arrange(s, id);
         }
         C::Size(view, width, height) => {
@@ -235,24 +239,6 @@ fn detach(page: &mut Page) {
     page.on = None;
 }
 
-/// How round the corners of our windows are (macOS 26 and later).
-const CORNER: f64 = 16.0;
-
-/// The page's bottom corners are round where they lie on our window's own.
-fn round_corners(window: &NSWindow, left: bool, right: bool, bottom: bool) {
-    let Some(view) = window.contentView() else { return };
-    view.setWantsLayer(true);
-    // `CACornerMask`: the bottom left and bottom right.
-    let corners: usize = if bottom { usize::from(left) | usize::from(right) << 1 } else { 0 };
-    // SAFETY: `CALayer`'s own properties.
-    unsafe {
-        let Some(layer): Option<Retained<AnyObject>> = msg_send![&*view, layer] else { return };
-        let _: () = msg_send![&*layer, setCornerRadius: CORNER];
-        let _: () = msg_send![&*layer, setMaskedCorners: corners];
-        let _: () = msg_send![&*layer, setMasksToBounds: true];
-    }
-}
-
 /// Our windows' own picture is see-through where the UI draws nothing: the graphics library, finding
 /// no way it knows to ask for that here, makes its layer solid every time it sets the surface up.
 pub fn keep_see_through() {
@@ -291,7 +277,9 @@ fn arrange(s: &mut State, id: WindowId) {
     let frame = ours.frame();
     let place = NSRect::new(NSPoint::new(frame.origin.x + x, frame.origin.y + frame.size.height - y - height), NSSize::new(width, height));
     window.setFrame_display(place, true);
-    round_corners(&window, x <= 0.5, x + width >= frame.size.width - 0.5, y + height >= frame.size.height - 0.5);
+    // Behind our window, the page would have our window's shadow on it.
+    ours.setHasShadow(!screen.beneath);
+    ours.invalidateShadow();
     if page.on != Some((id, screen.beneath)) {
         detach(page);
         let order = if screen.beneath { NSWindowOrderingMode::Below } else { NSWindowOrderingMode::Above };
