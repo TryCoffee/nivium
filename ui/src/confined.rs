@@ -29,8 +29,12 @@ pub fn run(args: Vec<OsString>) -> String {
     let mut own: Vec<PathBuf> = vec![temp.into(), downloads];
     own.extend((data != "--private").then(|| data.into()));
     own.extend(runtime);
-    let user_dirs = std::env::home_dir().unwrap_or_default().join(".config/user-dirs.dirs");
-    let read = [PathBuf::from(lists), uploads.into(), prefix.into(), user_dirs];
+    let home = std::env::home_dir().unwrap_or_default();
+    let mut read = vec![PathBuf::from(lists), uploads.into(), prefix.into(), home.join(".config/user-dirs.dirs")];
+    // The graphics process stops if it cannot read the user's Vulkan add-on lists (Steam puts some there).
+    read.extend([("XDG_DATA_HOME", ".local/share"), ("XDG_CONFIG_HOME", ".config")].map(|(variable, usual)| {
+        std::env::var_os(variable).map(PathBuf::from).unwrap_or_else(|| home.join(usual)).join("vulkan")
+    }));
     let own: Vec<_> = own.iter().map(PathBuf::as_path).collect();
     let read: Vec<_> = read.iter().map(PathBuf::as_path).collect();
     if let Err(e) = confine::confine(&own, &read) {
