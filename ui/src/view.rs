@@ -278,11 +278,11 @@ impl Browser {
         if app.extensions.is_empty() {
             return space().boxed();
         }
-        if let Some(note) = self.unsupported
-            && !here
-        {
+        // Extensions do nothing on another engine's page: say so instead of showing them.
+        let engine = self.tab().engine;
+        if self.tab().page == Page::Web && engine != EngineKind::Chromium {
             let words = row![icon(Icon::Puzzle, look.muted, 18.0), text("not supported").size(12).color(look.muted)].spacing(6).align_y(Alignment::Center);
-            return motion::slide_in(look, container(words).center_y(30.0).padding([0, 6]).boxed(), note).boxed();
+            return motion::slide_in(look, container(words).center_y(30.0).padding([0, 6]).boxed(), engine as u64).boxed();
         }
         let mut buttons = row![].spacing(2).align_y(Alignment::Center);
         for e in app.extensions.iter().filter(|e| e.on && e.button && !app.settings.unpinned.contains(&e.id)) {
