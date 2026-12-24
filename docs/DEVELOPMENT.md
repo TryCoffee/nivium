@@ -210,6 +210,13 @@ How The Browser is built, why it is built that way, and how to test it. For what
   its page closes, so a closed tab's page stays, emptied, until its downloads end.
 - `ui/src/keys.rs`: physical keys as evdev codes for the page.
 - `ui/src/content.rs`: the page area: pointer input, its place in the window, the hole.
+- `vendor/iced_wgpu/`: iced's drawing part at the pinned revision, with one fix of ours. A large picture is uploaded by
+  a thread of its own; when that handed over work while a window got its surface (opened, resized), wgpu 30 ended the
+  whole browser ("Failed to wait for GPU to come idle before reconfiguring the Surface"). They now take turns
+  (`SUBMISSIONS`). To see it: a program that loads 8 MB pictures, eight at a time, in a window that is resized all the
+  time dies within seconds without the fix (iced-rs/iced#3562 has one). wgpu 31 is said to have it fixed: delete the
+  folder and `[patch]` in `Cargo.toml` once iced uses that, after trying the same again. A new iced revision needs the
+  folder made anew.
 - `ui/src/style.rs`, `ui/src/icons.rs` (icons drawn for this project), `ui/src/settings.rs`
   (`$XDG_CONFIG_HOME/browser/settings.toml`), `ui/src/address.rs` (what typed text becomes).
 
