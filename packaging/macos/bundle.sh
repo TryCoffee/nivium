@@ -6,7 +6,10 @@ set -e
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 out=${1:-$repo/dist}
 bin=$repo/target/release/browser
-fw=$(find "$repo/cef" "$repo/ui/cef" "$repo/target" -type d -name "Chromium Embedded Framework.framework" 2>/dev/null | head -1)
+# Our own build of the engine if it is there (H.264, protection from fingerprinting: engines/cef), else the
+# official one that the cef crate has downloaded.
+fw="$repo/cef/own/Chromium Embedded Framework.framework"
+[ -d "$fw" ] || fw=$(find "$repo/cef" "$repo/ui/cef" "$repo/target" -type d -name "Chromium Embedded Framework.framework" 2>/dev/null | head -1)
 [ -x "$bin" ] && [ -n "$fw" ] || { echo "build first: cargo build --release -p browser" >&2; exit 1; }
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$repo/ui/Cargo.toml" | head -1)
 app="$out/The Browser.app"

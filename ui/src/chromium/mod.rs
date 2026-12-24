@@ -415,7 +415,7 @@ pub fn start(clear: bool) -> Result<Started, String> {
     let _ = CHROMIUM.set(Chromium { compositor, shared, lock: Mutex::new(lock) });
     mac_app::pump();
     blocker::start(root.with_file_name("filters"), fetch, crate::scriptlets::renew);
-    // Our own CEF's page scripts are not in the official build used here.
+    page_scripts();
     Ok(Started::Here)
 }
 
@@ -451,7 +451,28 @@ fn wait(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     }
 }
 
-#[cfg(target_os = "linux")]
+/// A function that only our own CEF has (`engines/cef/fingerprint.patch`).
+fn own(name: &std::ffi::CStr) -> Option<*mut libc::c_void> {
+    #[cfg(target_os = "linux")]
+    let library = libc::RTLD_DEFAULT;
+    // The framework keeps its names to itself, so it has to be asked, not everything that is loaded.
+    #[cfg(target_os = "macos")]
+    let library = {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::env::current_exe().ok()?.parent()?.join("../Frameworks/Chromium Embedded Framework.framework/Chromium Embedded Framework");
+        let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+        // SAFETY: a path; with RTLD_NOLOAD this only finds what `subprocess` has loaded.
+        let library = unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_LAZY | libc::RTLD_NOLOAD) };
+        if library.is_null() {
+            return None;
+        }
+        library
+    };
+    // SAFETY: a library that stays loaded, and a name.
+    let found = unsafe { libc::dlsym(library, name.as_ptr()) };
+    (!found.is_null()).then_some(found)
+}
+
 /// Has our own CEF ask for a script for each page (`blocker::script`), which it runs before any of the
 /// page's. Other builds of CEF do not know this, and get none.
 fn page_scripts() {
@@ -468,12 +489,9 @@ fn page_scripts() {
         // SAFETY: it comes from `source`.
         drop(unsafe { CString::from_raw(script) });
     }
-    // SAFETY: the function, if there, has this signature (`engines/cef/fingerprint.patch`).
-    unsafe {
-        let set = libc::dlsym(libc::RTLD_DEFAULT, c"cef_set_page_script_source".as_ptr());
-        if !set.is_null() {
-            std::mem::transmute::<*mut libc::c_void, extern "C" fn(Source, Release)>(set)(source, release);
-        }
+    if let Some(set) = own(c"cef_set_page_script_source") {
+        // SAFETY: the function has this signature.
+        unsafe { std::mem::transmute::<*mut libc::c_void, extern "C" fn(Source, Release)>(set)(source, release) }
     }
 }
 
