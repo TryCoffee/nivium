@@ -30,9 +30,12 @@ $4
 </dict></plist>
 P
 }
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/Resources"
 cp "$bin" "$app/Contents/MacOS/The Browser"
-plist "$app" "The Browser" io.github.trycoffee.TheBrowser ""
+# docs/images/icon.svg on Apple's grid (824 of 1024 pixels), made with iconutil from 128 pixels up: macOS puts
+# smaller pictures of its own on a grey plate, and scales these well.
+cp "$repo/packaging/macos/icon.icns" "$app/Contents/Resources/icon.icns"
+plist "$app" "The Browser" io.github.trycoffee.TheBrowser "<key>CFBundleIconFile</key><string>icon</string>"
 cp -R "$fw" "$app/Contents/Frameworks/"
 for h in "Helper" "Helper (GPU)" "Helper (Renderer)" "Helper (Plugin)" "Helper (Alerts)"; do
     helper="$app/Contents/Frameworks/The Browser $h.app"
