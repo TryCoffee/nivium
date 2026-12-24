@@ -123,7 +123,9 @@ fedora_install() {
         "$SOURCE" "$DNF_KEY" | root tee "$DNF_REPO" > /dev/null
     info "$DNF_REPO"
     step "Installing"
-    root dnf install -y the-browser || die "dnf could not install it (see above). The AppImage may work: run this again with --appimage."
+    # "install" leaves an older one, got by hand, as it is.
+    if rpm -q the-browser > /dev/null 2>&1; then set -- upgrade --refresh; else set -- install; fi
+    root dnf "$@" -y the-browser || die "dnf could not install it (see above). The AppImage may work: run this again with --appimage."
 }
 
 fedora_remove() {
@@ -288,7 +290,7 @@ main() {
     printf '\n%sThe Browser is installed.%s Open it from your menu, or run: the-browser\n' "$BOLD" "$OFF"
     if [ "$HOW" = appimage ]; then
         case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) info "(as $APP: ~/.local/bin is not in your PATH)" ;; esac
-        info "The browser tells you when there is a new version; running this again installs it."
+        info "The browser tells you when there is a new version, and gets it when you press Update."
     else info "New versions come with your system's updates."
     fi
     [ "${XDG_SESSION_TYPE:-wayland}" != x11 ] || warn "You are in an X11 session: the browser needs a Wayland one (choose it when you log in)."
