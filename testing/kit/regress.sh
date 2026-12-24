@@ -4,6 +4,16 @@
 . "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"; since=$(date '+%F %T')
 trackers() { go a plain "until 15 11x =(blocked|LOADED)$; wait 500" $U/trackers.html; check "trackers blocked" "$(count '=blocked')" 9; check "other scripts load" "$(has 'jquery)=LOADED')" yes; }
 trackers_servo() { go a servo "until 15 10x =(blocked|LOADED)$; wait 500" $U/trackers.html; check "trackers blocked (Servo)" "$(count '=blocked')" 8; }
+# WebSockets, and a server behind another name (www.wikipedia.org is dyna.wikimedia.org): blocked by these rules, and not without.
+# $important: a list lets all of wikimedia.org through.
+sockets() {
+  local seen="until 20 8x =(open|blocked|LOADED)$; wait 500" rules='https_only = false\nown_rules = ["||in.frames.localhost^$websocket", "||dyna.wikimedia.org^$important"]\n'
+  config sockets "$rules"; config sockets_off "${rules}trackers_allowed = [\"sub.news.localhost\"]\n"
+  go a sockets "wait 4000" $U/ok.js; go a sockets "$seen" $U/sockets.html
+  check "sockets to trackers blocked: page, frame, workers" "$(count '^socket from .*=blocked$') $(times 'server got socket')" "5 1"; check "own socket opens" "$(has 'own socket=open')" yes
+  check "tracker behind another name blocked, other scripts not" "$(has 'picture by another name=blocked') $(has 'other script=LOADED')" "yes yes"
+  go a sockets_off "$seen" $U/sockets.html; check "sockets and names: nothing blocked where trackers are allowed" "$(count '=open$') $(count '=LOADED$') $(count '=blocked$')" "6 2 0"
+}
 boxes="until 15 5x ^(at load|added later|class changed later|normal text|in a frame)=; wait 500"
 boxes_servo() { go a servo "$boxes" $U/hide.html; check "ad boxes hidden (Servo)" "$(count '=hidden')" 4; }
 boxes() { go a plain "$boxes" $U/hide.html; check "ad boxes hidden" "$(count '=hidden')" 4; }
@@ -52,7 +62,7 @@ typing() { local -x SETTLE=4;   # measures time: only when nothing else runs
   for i in 1 2 3; do go a http "$T" $U/test.html; cp "$WORK/run.txt" "$WORK/kit-lat-$i.txt"; done; python3 "$K/latency.py" "$WORK/kit-lat-"
 }
 new="$new password quitting extension"; long="$long traffic password rules extension no_https unsaved"
-regress_jobs="trackers trackers_servo boxes_servo third_servo rules boxes third download no_https menu fullscreen quitting password unsaved dark light extension"
+regress_jobs="trackers sockets trackers_servo boxes_servo third_servo rules boxes third download no_https menu fullscreen quitting password unsaved dark light extension"
 no_crashes() { check "no crashes" "$(coredumpctl list --since "$since" --no-pager 2>/dev/null | grep -cF "$B")" 0; }
 regress_sheet() { sheet 1100 no_https/s1 menu/s2 extension/s3 extension/s4; mv "$WORK/sheet.png" "$WORK/regress.png"; echo "Look at $WORK/regress.png: no-https question, context menu, popup, opened tab."; }
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0

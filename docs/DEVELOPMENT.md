@@ -44,6 +44,14 @@ How The Browser is built, why it is built that way, and how to test it. For what
   On the first run requests wait for them, at most 5 s. Chromium asks through `Network` in
   `chromium/mod.rs`: CEF takes that handler only from a request context, so each tab has its own handle
   to the shared profile. The shield counts distinct hosts.
+- `ui/src/chromium/uncover.rs`: what only our own CEF tells. WebSockets of pages and workers come by the rules
+  before they open (`cef_set_socket_check`). And the real names of servers (`cef_find_host_names`): a tracker
+  may stand behind a name of the site itself, which DNS gives away with an alias (CNAME); each alias is checked
+  like an address of its own, as uBlock Origin does, unless a list lets the first name through. It is the same
+  lookup that the request needs anyway, by the same way (encrypted if Chromium's is), and its answer is kept for
+  an hour, in memory. Not looked up: the page's own server, local ones, anything behind a proxy (this computer
+  must not ask then). No answer within a second: the request goes out. Chromium's own DNS client tells all
+  aliases, the system's only the last one. Test: `sockets` in `testing/kit/regress.sh`.
 - `ui/src/scriptlets.rs`: scripts for sites where blocking is not enough. YouTube's ads come from the same
   servers as its videos; a script takes them out of what its player is told. uBlock Origin's lists
   (`blocker::UBLOCK`) say which script runs where, the scripts are uBlock Origin's, too: GPL-3.0, so not
@@ -307,7 +315,7 @@ is: Macs have few, and nothing else fits them.
 
 ### Protection from fingerprinting
 
-`engines/cef/fingerprint.patch`, about 1,200 lines; the rules are in `platform/fingerprint.h` there. The
+`engines/cef/fingerprint.patch`, about 1,800 lines; the rules are in `platform/fingerprint.h` there. The
 browser process has a secret, new in each run, and hashes it with the top-level site (registrable domain)
 into a number. Each page, frame and worker under that site gets it (`ContentBrowserClient::GetFingerprintToken`,
 then `ExecutionContext::FingerprintToken`; Chromium already had a slot for such a number). With it:
@@ -330,6 +338,10 @@ Tracks says "randomized" if four of five values differ between two of its sites:
 sound and threads. About one time in six both sites get the same thread count and it says "unique". A script that works against this
 very protection can get past some of it; ones that only hash what they read cannot. Reading back a
 picture where every pixel differs takes 10 ms per million pixels, not 4.
+
+The same patch has what blocking needs (`uncover.rs`): `ContentBrowserClient::AllowWebSocket`, asked by
+`WebSocketConnectorImpl`, and a lookup of names in CEF's `request_context_impl.cc`; Chromium's lookups through the
+system now always ask for the real name, too (`AI_CANONNAME`).
 
 ## Testing without touching the desktop
 
@@ -380,7 +392,8 @@ In a real page, after that fix, runs interleaved:
 ## Not there yet
 
 - Protected media does nothing on real pages (the UI says so).
-- Trackers: WebSockets (CEF does not show them to us), trackers behind a site's own subdomain (CNAME).
+- Trackers in WebSockets and behind a site's own subdomain (CNAME) are blocked in Chromium tabs only, not in Servo's
+  and Ladybird's. WebTransport is not checked.
   Ad boxes with scrambled class names stay (wp.pl). The tab's own address is never blocked.
 - Location, clicks on a page's notifications (they show as "Chromium"), resuming downloads after a restart. Servo's pages are not asked about unsaved changes, nor do they drag to or from other programs. Clearing data without closing; folders for
   bookmarks (imported ones lose theirs); cursors that are a page's own picture (the arrow stands in).

@@ -75,17 +75,18 @@ diff -urN a/cef/libcef/browser/chrome/chrome_content_browser_client_cef.cc b/cef
  #include "content/public/browser/client_certificate_delegate.h"
  #include "content/public/browser/navigation_throttle.h"
  #include "content/public/browser/render_process_host.h"
-@@ -43,6 +51,9 @@
+@@ -43,6 +51,10 @@
  #include "content/public/browser/render_widget_host_view.h"
  #include "content/public/browser/weak_document_ptr.h"
  #include "content/public/common/content_switches.h"
 +#include "crypto/random.h"
 +#include "crypto/sha2.h"
++#include "net/base/isolation_info.h"
 +#include "net/base/registry_controlled_domains/registry_controlled_domain.h"
  #include "net/ssl/ssl_cert_request_info.h"
  #include "net/ssl/ssl_private_key.h"
  #include "third_party/blink/public/common/web_preferences/web_preferences.h"
-@@ -311,6 +322,83 @@
+@@ -311,6 +323,133 @@
    }
  }
  
@@ -119,6 +120,56 @@ diff -urN a/cef/libcef/browser/chrome/chrome_content_browser_client_cef.cc b/cef
 +  std::string copy(script);
 +  g_release_script(script);
 +  return copy;
++}
++
++namespace {
++using SocketAnswer = base::OnceCallback<void(bool)>;
++using SocketCheck = void (*)(int browser_id,
++                             const char* url,
++                             const char* top_level,
++                             const char* origin,
++                             void* socket);
++SocketCheck g_socket_check = nullptr;
++}  // namespace
++
++// Not a part of CEF's API: the application looks these two up by name. `check`
++// is called on the UI thread for each WebSocket a page or worker opens
++// (`browser_id` 0: a worker that belongs to no page). The application calls
++// cef_answer_socket() once for it, then or later, on any thread.
++extern "C" CEF_EXPORT void cef_set_socket_check(SocketCheck check) {
++  g_socket_check = check;
++}
++
++extern "C" CEF_EXPORT void cef_answer_socket(void* socket, int allowed) {
++  std::unique_ptr<SocketAnswer> answer(static_cast<SocketAnswer*>(socket));
++  if (CEF_CURRENTLY_ON_UIT()) {
++    std::move(*answer).Run(!!allowed);
++  } else {
++    CEF_POST_TASK(CEF_UIT, base::BindOnce(std::move(*answer), !!allowed));
++  }
++}
++
++// The application's functions are unknown to CFI.
++NO_SANITIZE("cfi-icall")
++void ChromeContentBrowserClientCef::AllowWebSocket(
++    content::RenderFrameHost* frame,
++    const GURL& url,
++    const net::IsolationInfo& isolation_info,
++    const url::Origin& origin,
++    base::OnceCallback<void(bool)> answer) {
++  if (!g_socket_check) {
++    std::move(answer).Run(true);
++    return;
++  }
++  auto browser =
++      frame ? CefBrowserHostBase::GetBrowserForHost(frame) : nullptr;
++  const std::string top_level =
++      isolation_info.top_frame_origin()
++          ? isolation_info.top_frame_origin()->Serialize()
++          : std::string();
++  g_socket_check(browser ? browser->GetIdentifier() : 0, url.spec().c_str(),
++                 top_level.c_str(), origin.Serialize().c_str(),
++                 new SocketAnswer(std::move(answer)));
 +}
 +
 +uint64_t ChromeContentBrowserClientCef::GetFingerprintToken(
@@ -172,7 +223,7 @@ diff -urN a/cef/libcef/browser/chrome/chrome_content_browser_client_cef.cc b/cef
 diff -urN a/cef/libcef/browser/chrome/chrome_content_browser_client_cef.h b/cef/libcef/browser/chrome/chrome_content_browser_client_cef.h
 --- a/cef/libcef/browser/chrome/chrome_content_browser_client_cef.h
 +++ b/cef/libcef/browser/chrome/chrome_content_browser_client_cef.h
-@@ -39,6 +39,10 @@
+@@ -39,6 +39,15 @@
        bool is_integration_test) override;
    void AppendExtraCommandLineSwitches(base::CommandLine* command_line,
                                        int child_process_id) override;
@@ -180,6 +231,11 @@ diff -urN a/cef/libcef/browser/chrome/chrome_content_browser_client_cef.h b/cef/
 +                               const GURL& top_level,
 +                               bool whole_site) override;
 +  std::string GetPageScript(const GURL& url, const GURL& top_level) override;
++  void AllowWebSocket(content::RenderFrameHost* frame,
++                      const GURL& url,
++                      const net::IsolationInfo& isolation_info,
++                      const url::Origin& origin,
++                      base::OnceCallback<void(bool)> answer) override;
    void RenderProcessWillLaunch(content::RenderProcessHost* host) override;
    void AllowCertificateError(
        content::WebContents* web_contents,
@@ -210,6 +266,154 @@ diff -urN a/cef/libcef/browser/prefs/pref_names.h b/cef/libcef/browser/prefs/pre
  }  // namespace cef::prefs
  
  #endif  // CEF_LIBCEF_BROWSER_PREFS_PREF_NAMES_H_
+diff -urN a/cef/libcef/browser/request_context_impl.cc b/cef/libcef/browser/request_context_impl.cc
+--- a/cef/libcef/browser/request_context_impl.cc
++++ b/cef/libcef/browser/request_context_impl.cc
+@@ -5,9 +5,15 @@
+ #include "cef/libcef/browser/request_context_impl.h"
+ 
+ #include "base/atomic_sequence_num.h"
++#include "base/compiler_specific.h"
+ #include "base/logging.h"
++#include "base/memory/raw_ptr.h"
++#include "base/strings/string_util.h"
+ #include "base/strings/stringprintf.h"
++#include "base/timer/timer.h"
++#include "cef/include/internal/cef_export.h"
+ #include "cef/libcef/browser/browser_context.h"
++#include "cef/libcef/browser/browser_host_base.h"
+ #include "cef/libcef/browser/context.h"
+ #include "cef/libcef/browser/prefs/pref_helper.h"
+ #include "cef/libcef/browser/setting_helper.h"
+@@ -24,7 +30,10 @@
+ #include "components/prefs/pref_service.h"
+ #include "content/public/browser/browser_task_traits.h"
+ #include "content/public/browser/child_process_host.h"
++#include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/ssl_host_state_delegate.h"
++#include "content/public/browser/storage_partition.h"
++#include "content/public/browser/web_contents.h"
+ #include "mojo/public/cpp/bindings/receiver.h"
+ #include "mojo/public/cpp/bindings/remote.h"
+ #include "net/dns/host_resolver.h"
+@@ -95,6 +104,89 @@
+   mojo::Receiver<network::mojom::ResolveHostClient> receiver_{this};
+ };
+ 
++using NamesFound = void (*)(void* data, const char* names);
++
++// Looks up the names behind a server's name (CNAME records).
++class HostNamesHelper : public network::ResolveHostClientBase {
++ public:
++  HostNamesHelper(NamesFound found, void* data) : found_(found), data_(data) {}
++
++  HostNamesHelper(const HostNamesHelper&) = delete;
++  HostNamesHelper& operator=(const HostNamesHelper&) = delete;
++
++  void Start(int browser_id,
++             const GURL& url,
++             const GURL& top_level,
++             const GURL& origin) {
++    CEF_REQUIRE_UIT();
++    const url::SchemeHostPort host(url);
++    auto* partition = GetPartition(browser_id);
++    if (!partition || !host.IsValid()) {
++      Finish(nullptr);
++      return;
++    }
++
++    auto parameters = network::mojom::ResolveHostParameters::New();
++    // With a proxy it is the proxy that looks names up; this computer must not.
++    parameters->direct_only = true;
++    // The same lookup as for the request itself, which finds the answer ready.
++    partition->GetNetworkContext()->ResolveHost(
++        network::mojom::HostResolverHost::NewSchemeHostPort(host),
++        net::NetworkAnonymizationKey::CreateFromFrameSite(
++            net::SchemefulSite(top_level), net::SchemefulSite(origin)),
++        std::move(parameters), receiver_.BindNewPipeAndPassRemote());
++    receiver_.set_disconnect_handler(base::BindOnce(
++        &HostNamesHelper::Finish, base::Unretained(this), nullptr));
++    // Pages do not wait for a slow server.
++    timer_.Start(FROM_HERE, base::Seconds(1),
++                 base::BindOnce(&HostNamesHelper::Finish,
++                                base::Unretained(this), nullptr));
++  }
++
++ private:
++  static content::StoragePartition* GetPartition(int browser_id) {
++    if (browser_id) {
++      auto browser = CefBrowserHostBase::GetBrowserForBrowserId(browser_id);
++      auto* web_contents = browser ? browser->GetWebContents() : nullptr;
++      return web_contents
++                 ? web_contents->GetPrimaryMainFrame()->GetStoragePartition()
++                 : nullptr;
++    }
++    auto context = CefRequestContext::GetGlobalContext();
++    auto* browser_context =
++        context ? static_cast<CefRequestContextImpl*>(context.get())
++                      ->GetBrowserContext()
++                : nullptr;
++    return browser_context ? browser_context->AsBrowserContext()
++                                 ->GetDefaultStoragePartition()
++                           : nullptr;
++  }
++
++  void OnComplete(int32_t result,
++                  const net::ResolveErrorInfo& resolve_error_info,
++                  const net::AddressList& resolved_addresses,
++                  const std::vector<net::HostResolverEndpointResult>&
++                      alternative_endpoints) override {
++    if (result != net::OK) {
++      Finish(nullptr);
++      return;
++    }
++    Finish(base::JoinString(resolved_addresses.dns_aliases(), " ").c_str());
++  }
++
++  // The application's function is unknown to CFI.
++  NO_SANITIZE("cfi-icall")
++  void Finish(const char* names) {
++    found_(data_, names);
++    delete this;
++  }
++
++  const NamesFound found_;
++  const raw_ptr<void> data_;
++  base::OneShotTimer timer_;
++  mojo::Receiver<network::mojom::ResolveHostClient> receiver_{this};
++};
++
+ CefBrowserContext* GetCefBrowserContext(
+     CefRefPtr<CefRequestContext> request_context) {
+   CEF_REQUIRE_UIT();
+@@ -108,6 +200,27 @@
+ 
+ }  // namespace
+ 
++// Not a part of CEF's API: the application looks this up by its name. Finds the
++// other names of the server of `url`, which the document or worker of `origin`
++// in a page of `top_level` asks for (`browser_id` 0: a worker that belongs to no
++// page). `found` is called once, on the UI thread, with the names separated by
++// spaces, or with null if there is no answer. To be called on any thread.
++extern "C" CEF_EXPORT void cef_find_host_names(int browser_id,
++                                               const char* url,
++                                               const char* top_level,
++                                               const char* origin,
++                                               NamesFound found,
++                                               void* data) {
++  auto start = [](int browser_id, const GURL& url, const GURL& top_level,
++                  const GURL& origin, NamesFound found, void* data) {
++    (new HostNamesHelper(found, data))
++        ->Start(browser_id, url, top_level, origin);
++  };
++  CEF_POST_TASK(CEF_UIT, base::BindOnce(start, browser_id, GURL(url),
++                                        GURL(top_level), GURL(origin), found,
++                                        base::UnsafeDanglingUntriaged(data)));
++}
++
+ // CefBrowserContext
+ 
+ // static
 diff -urN a/chrome/browser/extensions/browser_extension_window_controller.cc b/chrome/browser/extensions/browser_extension_window_controller.cc
 --- a/chrome/browser/extensions/browser_extension_window_controller.cc
 +++ b/chrome/browser/extensions/browser_extension_window_controller.cc
@@ -250,7 +454,7 @@ diff -urN a/chrome/browser/extensions/browser_extension_window_controller.cc b/c
 diff -urN a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
 --- a/content/browser/renderer_host/navigation_request.cc
 +++ b/content/browser/renderer_host/navigation_request.cc
-@@ -10515,6 +10515,24 @@
+@@ -10539,6 +10539,24 @@
  #endif
    }
  
@@ -289,6 +493,80 @@ diff -urN a/content/browser/service_worker/embedded_worker_instance.cc b/content
  
    {
      // Create a RendererPreferenceWatcher to observe updates in the preferences.
+diff -urN a/content/browser/websockets/websocket_connector_impl.cc b/content/browser/websockets/websocket_connector_impl.cc
+--- a/content/browser/websockets/websocket_connector_impl.cc
++++ b/content/browser/websockets/websocket_connector_impl.cc
+@@ -19,6 +19,7 @@
+ #include "content/public/common/content_client.h"
+ #include "content/public/common/content_switches.h"
+ #include "mojo/public/cpp/bindings/message.h"
++#include "mojo/public/cpp/bindings/remote.h"
+ #include "net/base/network_handle.h"
+ #include "net/http/http_request_headers.h"
+ #include "net/storage_access_api/status.h"
+@@ -119,6 +120,41 @@
+     return;
+   }
+ 
++  // The renderer lets go of this object as soon as it has called; the answer may
++  // take longer.
++  auto copy = std::make_unique<WebSocketConnectorImpl>(
++      frame_id_, weak_document_, origin_, isolation_info_,
++      client_security_state_.Clone(), storage_access_api_status_,
++      network_restrictions_id_, devtools_worker_token_);
++  GetContentClient()->browser()->AllowWebSocket(
++      RenderFrameHost::FromID(frame_id_), url, isolation_info_, origin_,
++      base::BindOnce(&WebSocketConnectorImpl::ConnectIfAllowed, std::move(copy),
++                     url, requested_protocols, user_agent,
++                     std::move(handshake_client), throttling_profile_id,
++                     target_address_space));
++}
++
++void WebSocketConnectorImpl::ConnectIfAllowed(
++    const GURL& url,
++    const std::vector<std::string>& requested_protocols,
++    const std::optional<std::string>& user_agent,
++    mojo::PendingRemote<network::mojom::WebSocketHandshakeClient>
++        handshake_client,
++    const std::optional<base::UnguessableToken>& throttling_profile_id,
++    network::mojom::IPAddressSpace target_address_space,
++    bool allowed) {
++  // As in Connect(): the page may have gone meanwhile.
++  if (frame_id_.frame_routing_id != IPC::mojom::kRoutingIdNone &&
++      !weak_document_.AsRenderFrameHostIfValid()) {
++    return;
++  }
++  if (!allowed) {
++    mojo::Remote<network::mojom::WebSocketHandshakeClient>(
++        std::move(handshake_client))
++        .ResetWithReason(0, "net::ERR_BLOCKED_BY_CLIENT");
++    return;
++  }
++
+   RenderProcessHost* process = RenderProcessHost::FromID(frame_id_.child_id);
+   if (!process) {
+     return;
+diff -urN a/content/browser/websockets/websocket_connector_impl.h b/content/browser/websockets/websocket_connector_impl.h
+--- a/content/browser/websockets/websocket_connector_impl.h
++++ b/content/browser/websockets/websocket_connector_impl.h
+@@ -59,6 +59,17 @@
+       network::mojom::IPAddressSpace target_address_space) override;
+ 
+  private:
++  // The second half of Connect(), after the embedder's answer.
++  void ConnectIfAllowed(
++      const GURL& url,
++      const std::vector<std::string>& requested_protocols,
++      const std::optional<std::string>& user_agent,
++      mojo::PendingRemote<network::mojom::WebSocketHandshakeClient>
++          handshake_client,
++      const std::optional<base::UnguessableToken>& throttling_profile_id,
++      network::mojom::IPAddressSpace target_address_space,
++      bool allowed);
++
+   static void ConnectCalledByContentBrowserClient(
+       const std::vector<std::string>& requested_protocols,
+       net::StorageAccessApiStatus storage_access_api_status,
 diff -urN a/content/browser/worker_host/shared_worker_host.cc b/content/browser/worker_host/shared_worker_host.cc
 --- a/content/browser/worker_host/shared_worker_host.cc
 +++ b/content/browser/worker_host/shared_worker_host.cc
@@ -307,7 +585,7 @@ diff -urN a/content/browser/worker_host/shared_worker_host.cc b/content/browser/
 diff -urN a/content/public/browser/content_browser_client.cc b/content/public/browser/content_browser_client.cc
 --- a/content/public/browser/content_browser_client.cc
 +++ b/content/public/browser/content_browser_client.cc
-@@ -463,6 +463,18 @@
+@@ -463,6 +463,27 @@
    return true;
  }
  
@@ -321,6 +599,15 @@ diff -urN a/content/public/browser/content_browser_client.cc b/content/public/br
 +std::string ContentBrowserClient::GetPageScript(const GURL& url,
 +                                                const GURL& top_level) {
 +  return std::string();
++}
++
++void ContentBrowserClient::AllowWebSocket(
++    RenderFrameHost* frame,
++    const GURL& url,
++    const net::IsolationInfo& isolation_info,
++    const url::Origin& origin,
++    base::OnceCallback<void(bool)> answer) {
++  std::move(answer).Run(true);
 +}
 +
  bool ContentBrowserClient::ForceSniffingFileUrlsForHtml() {
@@ -348,6 +635,37 @@ diff -urN a/content/public/browser/content_browser_client.h b/content/public/bro
    // Returns a client GUID used for virus scanning.
    virtual std::string GetApplicationClientGUIDForQuarantineCheck();
  
+@@ -2063,6 +2075,15 @@
+       scoped_refptr<base::SequencedTaskRunner> navigation_response_task_runner,
+       bool is_for_network_service);
+ 
++  // Decides whether the document or worker of `origin` may open a WebSocket to
++  // `url`: `answer` is called on the UI thread, at once or later. `frame` is null
++  // for service workers and shared workers.
++  virtual void AllowWebSocket(RenderFrameHost* frame,
++                              const GURL& url,
++                              const net::IsolationInfo& isolation_info,
++                              const url::Origin& origin,
++                              base::OnceCallback<void(bool)> answer);
++
+   // Returns true when the embedder wants to intercept a websocket connection.
+   // `frame` is null for connections from service workers and shared workers.
+   // `browser_context` is the context of the frame or worker that initiated the
+diff -urN a/net/dns/host_resolver_system_task.cc b/net/dns/host_resolver_system_task.cc
+--- a/net/dns/host_resolver_system_task.cc
++++ b/net/dns/host_resolver_system_task.cc
+@@ -602,8 +602,9 @@
+     hints.ai_flags &= ~AI_ADDRCONFIG;
+   }
+ 
+-  if (host_resolver_flags & HOST_RESOLVER_CANONNAME)
+-    hints.ai_flags |= AI_CANONNAME;
++  // Always: the answer has the name in it anyway, and what DnsTask finds comes
++  // with it, too. Trackers behind a site's own name are recognized by it.
++  hints.ai_flags |= AI_CANONNAME;
+ 
+ #if BUILDFLAG(IS_WIN)
+   // See crbug.com/1176970. Flag not documented (other than the declaration
 diff -urN a/third_party/blink/common/device_memory/approximated_device_memory.cc b/third_party/blink/common/device_memory/approximated_device_memory.cc
 --- a/third_party/blink/common/device_memory/approximated_device_memory.cc
 +++ b/third_party/blink/common/device_memory/approximated_device_memory.cc
@@ -503,7 +821,7 @@ diff -urN a/third_party/blink/renderer/core/css/local_font_face_source.cc b/thir
 diff -urN a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
 --- a/third_party/blink/renderer/core/dom/element.cc
 +++ b/third_party/blink/renderer/core/dom/element.cc
-@@ -314,6 +314,7 @@
+@@ -315,6 +315,7 @@
  #include "third_party/blink/renderer/platform/bindings/v8_dom_activity_logger.h"
  #include "third_party/blink/renderer/platform/bindings/v8_dom_wrapper.h"
  #include "third_party/blink/renderer/platform/bindings/v8_per_context_data.h"
@@ -511,7 +829,7 @@ diff -urN a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/r
  #include "third_party/blink/renderer/platform/geometry/calculation_value.h"
  #include "third_party/blink/renderer/platform/graphics/compositing/paint_artifact_compositor.h"
  #include "third_party/blink/renderer/platform/graphics/paint/float_clip_rect.h"
-@@ -3530,6 +3531,18 @@
+@@ -3557,6 +3558,18 @@
    }
  }
  
@@ -530,7 +848,7 @@ diff -urN a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/r
  DOMRectList* Element::getClientRects() {
    Vector<gfx::RectF> rects = GetClientRectsNoAdjustment();
    if (rects.empty()) {
-@@ -3540,6 +3553,7 @@
+@@ -3567,6 +3580,7 @@
    for (auto& rect : rects) {
      GetDocument().AdjustRectForScrollAndAbsoluteZoom(rect,
                                                       *element_layout_object);
@@ -538,7 +856,7 @@ diff -urN a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/r
    }
    return MakeGarbageCollected<DOMRectList>(rects);
  }
-@@ -3637,7 +3651,14 @@
+@@ -3664,7 +3678,14 @@
    // TODO(crbug.com/1499981): This should be removed once synchronized scrolling
    // impact is understood.
    SyncScrollAttemptHeuristic::DidAccessScrollOffset();
@@ -640,7 +958,7 @@ diff -urN a/third_party/blink/renderer/core/execution_context/navigator_base.cc 
 diff -urN a/third_party/blink/renderer/core/exported/web_shared_worker_impl.cc b/third_party/blink/renderer/core/exported/web_shared_worker_impl.cc
 --- a/third_party/blink/renderer/core/exported/web_shared_worker_impl.cc
 +++ b/third_party/blink/renderer/core/exported/web_shared_worker_impl.cc
-@@ -318,6 +318,8 @@
+@@ -321,6 +321,8 @@
    // Some params (e.g. address space) passed to GlobalScopeCreationParams are
    // dummy values. They will be updated after worker script fetch on the worker
    // thread.
@@ -649,7 +967,7 @@ diff -urN a/third_party/blink/renderer/core/exported/web_shared_worker_impl.cc b
    auto creation_params = std::make_unique<GlobalScopeCreationParams>(
        script_request_url, script_type, name, user_agent, ua_metadata,
        std::move(web_worker_fetch_context),
-@@ -350,6 +352,8 @@
+@@ -353,6 +355,8 @@
            url::Origin(origin_from_browser)),
        std::move(coep_reporting_observer), std::move(dip_reporting_observer));
  
@@ -728,7 +1046,7 @@ diff -urN a/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creato
 diff -urN a/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc b/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
 --- a/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
 +++ b/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
-@@ -1480,6 +1480,12 @@
+@@ -1483,6 +1483,12 @@
      if (!data_buffer)
        return String("data:,");
  
@@ -804,7 +1122,7 @@ diff -urN a/third_party/blink/renderer/core/loader/document_loader.cc b/third_pa
 diff -urN a/third_party/blink/renderer/core/workers/dedicated_worker.cc b/third_party/blink/renderer/core/workers/dedicated_worker.cc
 --- a/third_party/blink/renderer/core/workers/dedicated_worker.cc
 +++ b/third_party/blink/renderer/core/workers/dedicated_worker.cc
-@@ -656,6 +656,7 @@
+@@ -663,6 +663,7 @@
        origin_ ? origin_->IsolatedCopy() : nullptr,
        std::move(coep_reporting_observer), std::move(dip_reporting_observer));
    params->dedicated_worker_start_time = start_time_;
@@ -886,7 +1204,7 @@ diff -urN a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_co
      }
    }
  
-@@ -2458,7 +2464,12 @@
+@@ -2463,7 +2469,12 @@
  }
  
  TextMetrics* BaseRenderingContext2D::measureText(const String& text) {
@@ -1004,7 +1322,7 @@ diff -urN a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_bas
  #include "third_party/skia/include/gpu/ganesh/GrTypes.h"
  #include "ui/gfx/geometry/size.h"
  
-@@ -4343,8 +4345,13 @@
+@@ -4347,8 +4349,13 @@
        return ScriptValue::CreateNull(script_state->GetIsolate());
      case WebGLDebugRendererInfo::kUnmaskedRendererWebgl:
        if (ExtensionEnabled(kWebGLDebugRendererInfoName)) {
@@ -1019,7 +1337,7 @@ diff -urN a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_bas
        }
        SynthesizeGLError(
            GL_INVALID_ENUM, "getParameter",
-@@ -5503,6 +5510,26 @@
+@@ -5498,6 +5505,26 @@
      }
      ContextGL()->ReadPixels(x, y, width, height, format, type, data);
    }

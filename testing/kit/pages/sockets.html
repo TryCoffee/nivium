@@ -1,0 +1,17 @@
+<!doctype html><title>sockets</title><body style="font:20px monospace"><pre id=o></pre><script src=/sockets.js></script><script>
+const o=document.getElementById('o'), set=(k,v)=>{o.textContent+=k.padEnd(34)+v+'\n';navigator.sendBeacon('/log',k+'='+v)};
+const inFrame=location.search==='?frame', frames='in.frames.localhost';
+if(inFrame)open(frames,'frame').then(r=>parent.postMessage(r,'*'));
+else{
+  open(location.hostname,'own').then(r=>set('own socket',r));
+  open(frames,'page').then(r=>set('socket from page',r));
+  const f=document.createElement('iframe');f.src='/sockets.html?frame';document.body.append(f);onmessage=e=>set('socket from frame',e.data);
+  new Worker('/sockets.js').onmessage=e=>set('socket from worker',e.data);
+  const s=new SharedWorker('/sockets.js');s.port.onmessage=e=>set('socket from shared worker',e.data);
+  navigator.serviceWorker.register('/sockets.js').then(()=>navigator.serviceWorker.ready).then(g=>{const c=new MessageChannel;c.port1.onmessage=e=>set('socket from service worker',e.data);g.active.postMessage('go',[c.port2])});
+  // www.wikipedia.org is another name of dyna.wikimedia.org, code.jquery.com of nothing the rules know.
+  const img=(k,url)=>{const e=new Image,t=performance.now();e.onload=()=>set(k,'LOADED');e.onerror=()=>set(k,'blocked');e.src=url};
+  img('picture by another name','https://www.wikipedia.org/portal/wikipedia.org/assets/img/Wikipedia-logo-v2.png?'+Math.random());
+  const j=document.createElement('script');j.onload=()=>set('other script','LOADED');j.onerror=()=>set('other script','blocked');j.src='https://code.jquery.com/jquery-3.7.1.min.js';document.body.append(j);
+}
+</script>

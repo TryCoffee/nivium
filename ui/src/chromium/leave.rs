@@ -27,11 +27,9 @@ pub struct Parting {
 /// Whether the page may object to being left. Only our own CEF can tell. On CEF's UI thread.
 fn may_ask(browser: &Browser) -> bool {
     type MayAsk = extern "C" fn(libc::c_int) -> libc::c_int;
-    // SAFETY: the function, if there, has this signature (`engines/cef/fingerprint.patch`).
-    static FUNCTION: std::sync::LazyLock<Option<MayAsk>> = std::sync::LazyLock::new(|| unsafe {
-        let f = libc::dlsym(libc::RTLD_DEFAULT, c"cef_page_may_ask".as_ptr());
-        (!f.is_null()).then(|| std::mem::transmute::<*mut libc::c_void, MayAsk>(f))
-    });
+    // SAFETY: the function has this signature.
+    static FUNCTION: std::sync::LazyLock<Option<MayAsk>> =
+        std::sync::LazyLock::new(|| own(c"cef_page_may_ask").map(|f| unsafe { std::mem::transmute::<*mut libc::c_void, MayAsk>(f) }));
     FUNCTION.is_some_and(|f| f(browser.identifier()) == 1)
 }
 

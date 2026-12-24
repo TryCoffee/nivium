@@ -17,6 +17,7 @@ mod leave;
 pub mod label;
 mod logins;
 pub mod privacy;
+mod uncover;
 
 use crate::engine::{Command, EngineKind, Event, Input, MouseButton, PageKey, ViewId};
 use crate::profile;
@@ -326,7 +327,30 @@ pub fn start(clear: bool) -> Result<Started, String> {
     run_glib();
     blocker::start(root.with_file_name("filters"), fetch, crate::scriptlets::renew);
     page_scripts();
+    uncover::watch_sockets();
     Ok(Started::Here)
+}
+
+/// A function that only our own CEF has (`engines/cef/fingerprint.patch`).
+fn own(name: &std::ffi::CStr) -> Option<*mut libc::c_void> {
+    #[cfg(target_os = "linux")]
+    let library = libc::RTLD_DEFAULT;
+    // The framework keeps its names to itself, so it has to be asked, not everything that is loaded.
+    #[cfg(target_os = "macos")]
+    let library = {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::env::current_exe().ok()?.parent()?.join("../Frameworks/Chromium Embedded Framework.framework/Chromium Embedded Framework");
+        let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+        // SAFETY: a path; with RTLD_NOLOAD this only finds what `subprocess` has loaded.
+        let library = unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_LAZY | libc::RTLD_NOLOAD) };
+        if library.is_null() {
+            return None;
+        }
+        library
+    };
+    // SAFETY: a library that stays loaded, and a name.
+    let found = unsafe { libc::dlsym(library, name.as_ptr()) };
+    (!found.is_null()).then_some(found)
 }
 
 /// Has our own CEF ask for a script for each page (`blocker::script`), which it runs before any of the
@@ -345,12 +369,9 @@ fn page_scripts() {
         // SAFETY: it comes from `source`.
         drop(unsafe { CString::from_raw(script) });
     }
-    // SAFETY: the function, if there, has this signature (`engines/cef/fingerprint.patch`).
-    unsafe {
-        let set = libc::dlsym(libc::RTLD_DEFAULT, c"cef_set_page_script_source".as_ptr());
-        if !set.is_null() {
-            std::mem::transmute::<*mut libc::c_void, extern "C" fn(Source, Release)>(set)(source, release);
-        }
+    if let Some(set) = own(c"cef_set_page_script_source") {
+        // SAFETY: the function has this signature.
+        unsafe { std::mem::transmute::<*mut libc::c_void, extern "C" fn(Source, Release)>(set)(source, release) }
     }
 }
 
@@ -479,8 +500,8 @@ wrap_request_context_handler! {
     struct Network;
 
     impl RequestContextHandler {
-        // Every request of every page and worker comes through here, except WebSockets: CEF does
-        // not show those.
+        // Every request of every page and worker comes through here, except WebSockets: those
+        // come through `uncover`.
         fn resource_request_handler(
             &self,
             browser: Option<&mut Browser>,
@@ -558,28 +579,19 @@ wrap_resource_request_handler! {
             };
             let source = if self.initiator.starts_with("http") { self.initiator.clone() } else { page.clone() };
             let tab = browser.map(|b| b.identifier());
-            match blocker::check(&url, &page, &source, kind, &method) {
+            let asked = uncover::Asked { tab, url, page, source, kind, method };
+            match asked.now() {
                 Verdict::Allow => ReturnValue::CONTINUE,
                 Verdict::Instead(address) => {
                     request.set_url(Some(&address.as_str().into()));
                     ReturnValue::CONTINUE
                 }
-                Verdict::Block => {
-                    count_blocked(tab, &page, &url);
-                    ReturnValue::CANCEL
-                }
+                Verdict::Block => ReturnValue::CANCEL,
                 // A page itself does not wait for the rules.
                 Verdict::Wait if kind == "document" => ReturnValue::CONTINUE,
                 Verdict::Wait => {
                     let Some(callback) = callback.map(|c| c.clone()) else { return ReturnValue::CONTINUE };
-                    blocker::when_ready(move || {
-                        if blocker::check(&url, &page, &source, kind, &method) == Verdict::Block {
-                            count_blocked(tab, &page, &url);
-                            callback.cancel();
-                        } else {
-                            callback.cont();
-                        }
-                    });
+                    asked.later(move |go| if go { callback.cont() } else { callback.cancel() });
                     ReturnValue::CONTINUE_ASYNC
                 }
             }
