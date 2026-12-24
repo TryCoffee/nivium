@@ -1,0 +1,20 @@
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -260,7 +260,8 @@
+ # Enable support for Widevine CDM.
+ assert(enable_widevine)
+ 
+-if (is_mac || is_win) {
++# (Not when built on another system: the tools that run there would have to have it, too.)
++if ((is_mac || is_win) && host_os == target_os) {
+   # Enable Widevine CDM host verification and storage ID.
+   assert(enable_cdm_host_verification)
+   assert(enable_cdm_storage_id)
+@@ -1849,6 +1850,7 @@
+       }
+       if (!use_v8_context_snapshot || include_both_v8_snapshots) {
+         sources += [ "$root_out_dir/snapshot_blob.bin" ]
++        public_deps += [ "//v8:run_mksnapshot_default" ]
+       }
+     }
+ 

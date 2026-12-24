@@ -97,44 +97,36 @@ unless a page you opened asks for it.
 
 ## Install
 
-Every [release](https://github.com/TryCoffee/the-browser/releases/latest) carries packages for x86_64 Linux and
-a `SHA256SUMS` file. All of them hold the same build: the browser, its own Chromium engine, Servo and Ladybird.
-You need a Wayland desktop (KDE Plasma, GNOME, sway and the like).
+```sh
+curl -fsSL https://trycoffee.github.io/the-browser/install.sh | sh
+```
+
+For x86_64 Linux with a Wayland desktop (KDE Plasma, GNOME, sway and the like). On Arch, Debian 13, Ubuntu 26.04,
+Fedora and what is made from them it adds the browser's signed package source, so new versions come with your
+system's updates. Anywhere else it installs the AppImage for you alone. `| sh -s -- --remove` takes it all away
+again, and [the script](website/install.sh) is short enough to read first.
 
 <details>
-<summary><b>Arch, Debian, Fedora</b>: packages</summary>
+<summary><b>By hand</b>: packages and the AppImage</summary>
 
 <br>
 
-Each installs The Browser into `/usr/lib/the-browser` with a menu entry, `the-browser` on the command line, and
-pulls in what it needs through your package manager.
+Every [release](https://github.com/TryCoffee/the-browser/releases/latest) carries them. All hold the same build:
+the browser, its own Chromium engine, Servo and Ladybird. `SHA256SUMS` is signed with
+[this key](website/the-browser.asc) (`367E 3BD1 81C4 C10E 70FE 0392 DF73 2EEA F8FE 6122`), as are the packages.
 
 | Distribution | Package | Install |
 |---|---|---|
 | Arch Linux, CachyOS | `the-browser-VERSION-1-x86_64.pkg.tar.zst` | `sudo pacman -U the-browser-*.pkg.tar.zst` |
-| Debian 13 | `the-browser_VERSION_amd64.deb` | `sudo apt install ./the-browser_*_amd64.deb` |
-| Fedora 45 | `the-browser-VERSION-1.x86_64.rpm` | `sudo dnf install ./the-browser-*.x86_64.rpm` |
+| Debian 13, Ubuntu 26.04 | `the-browser_VERSION_amd64.deb` | `sudo apt install ./the-browser_*_amd64.deb` |
+| Fedora 44 and 45 | `the-browser-VERSION-1.x86_64.rpm` | `sudo dnf install ./the-browser-*.x86_64.rpm` |
+| Others with glibc 2.39 or newer | `The_Browser-VERSION-x86_64.AppImage` | make it executable and start it |
+
+The AppImage uses the libraries of your desktop (GTK's, NSS, GStreamer) and FUSE 3 to mount itself. Chromium's
+sandbox needs user namespaces, which Ubuntu 24.04 and newer forbid to programs without an AppArmor profile: there
+the AppImage starts only with the profile that `install.sh` adds.
 
 Video and sound in Servo tabs need GStreamer's base and good plugins, which most desktops have already.
-
-</details>
-
-<details>
-<summary><b>Any other distribution</b>: AppImage</summary>
-
-<br>
-
-`The_Browser-VERSION-x86_64.AppImage` runs without installing:
-
-```sh
-chmod +x The_Browser-*-x86_64.AppImage
-./The_Browser-*-x86_64.AppImage
-```
-
-It uses the libraries of your desktop (GTK's, NSS, GStreamer), which desktop installations of Arch, Debian 13
-and Fedora 45 have, and FUSE 3 to mount itself. Chromium's sandbox needs user namespaces, which most
-distributions allow; Ubuntu 24.04 and newer forbid them to programs without an AppArmor profile, so there the
-AppImage does not start: use a package. Tools like AppImageUpdate find new versions by themselves.
 
 </details>
 

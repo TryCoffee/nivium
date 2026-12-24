@@ -243,6 +243,22 @@ the DevTools pipe goes (`chromium/devtools.rs` moves it aside).
 asset of this repository (`cef-*.tar.zst`, a tar of the `dist-fp/cef_binary_*` folder) and builds and tests
 everything else.
 
+### Releases, the package source and the website
+
+1. Push the tag `vVERSION`: the workflow attaches the packages to a draft release.
+2. `packaging/repository/publish.sh vVERSION`, on the computer that has the signing key: signs the packages,
+   publishes the release, and points the package sources for pacman, dnf and apt at it. There is no server; they are
+   the files of the release tagged `repodata` (the script says how). Then it has the website built again.
+3. `packaging/repository/test-install.sh IMAGE` for debian:trixie, ubuntu:26.04, ubuntu:24.04, fedora:45, fedora:44,
+   archlinux:latest and opensuse/tumbleweed, with `SITE=https://trycoffee.github.io/the-browser`: the command from the
+   website, in a fresh container.
+
+`website/` is the page, `install.sh` and the public key; `.github/workflows/website.yml` puts it on GitHub Pages at every
+change. Its mountains are the browser's own (`ui/src/scene.rs`, views 0, 2, 9, 11, 12, 13, 15 and 19).
+What containers cannot show: they have this computer's kernel. Ubuntu's forbids Chromium's sandbox to programs without
+an AppArmor profile; that was tried in virtual machines (24.04 with the AppImage and the profile `install.sh` adds, 26.04
+with the package, whose setuid helper needs none).
+
 ### Our own CEF
 
 After a change in Chromium's source: `engines/cef/diff.sh` first (the build refuses a source that does not
@@ -263,6 +279,21 @@ engines/cef/pack.sh            # dist-fp/..., the DIR for setup-cef.sh
 A full build takes 2 h 42 min on 16 threads and 130 GB of disk. `libcef.so` keeps its function names, for
 `gdb`.
 
+For macOS (Apple's chips), also on Linux: the macOS SDK from Xcode first (where: `build.sh`; Apple does not
+allow passing it on), then
+
+```
+engines/cef/start.sh fetch-mac     # what Chromium needs besides, after `fetch`
+engines/cef/start.sh compile-mac   # "compile for macOS exit 0" in progress.log; 2 h on 36 threads, 2 min after a small change
+engines/cef/pack.sh mac            # mac-dist/, to be copied to cef/own/ in the source folder on the Mac
+```
+
+`packaging/macos/bundle.sh` takes the framework from `cef/own/` if there is one. The browser is still built with
+the headers of the official CEF 158: its calls are the same. The V8 snapshot is the plain one, as Chromium cannot make
+the other when it is built on another system; start-up takes as long as with the official build. Fonts: pages see those
+that come with macOS, not the user's (`IsFromSystem` in `platform/fingerprint.cc`). The graphics card stays what it
+is: Macs have few, and nothing else fits them.
+
 ### Protection from fingerprinting
 
 `engines/cef/fingerprint.patch`, about 1,200 lines; the rules are in `platform/fingerprint.h` there. The
@@ -278,7 +309,7 @@ then `ExecutionContext::FingerprintToken`; Chromium already had a slot for such 
   also per site. Not one card for everybody: "GTX 980", thought to be common, was one browser in 63,000 at
   EFF's Cover Your Tracks, and so marked ours everywhere. No value that stays the same may be a guess:
   look there how rare it is ("detailed view");
-- no WebGPU architecture, and only the fonts of the large distributions. Memory is 8 GB at most for
+- no WebGPU architecture, and only the fonts of the large distributions (on macOS: those of the system). Memory is 8 GB at most for
   everybody, as request headers carry it.
 
 CEF's preferences `cef.fingerprint_protection` and `cef.fingerprint_exceptions` switch it

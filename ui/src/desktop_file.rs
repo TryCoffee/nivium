@@ -37,12 +37,17 @@ pub fn make_default() -> Result<(), String> {
         // An AppImage is started by its file, not by the program inside it, which is mounted anew each time.
         let program = std::env::var_os("APPIMAGE").map(PathBuf::from).map_or_else(std::env::current_exe, Ok).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        // The installer's (website/install.sh), for this very file: it has our icon.
+        let start = format!("Exec=\"{}\" %u", program.display());
+        let there = written && std::fs::read_to_string(&own).is_ok_and(|e| e.lines().any(|l| l == start) && e.lines().any(|l| l == format!("Icon={APP_ID}")));
         let entry = format!(
             "[Desktop Entry]\nType=Application\nName={}\nGenericName=Web Browser\nComment=Browse the web\nExec=\"{}\" %u\nIcon=web-browser\nTerminal=false\nCategories=Network;WebBrowser;\nMimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;\nStartupWMClass={APP_ID}\n{OURS}\n",
             crate::NAME,
             program.display(),
         );
-        std::fs::write(&own, entry).map_err(|e| e.to_string())?;
+        if !there {
+            std::fs::write(&own, entry).map_err(|e| e.to_string())?;
+        }
     }
     // Our own children must not keep Chromium's files.
     let run = |args: &[&str]| -> Result<(), String> {
