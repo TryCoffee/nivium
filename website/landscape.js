@@ -1,8 +1,11 @@
 // The view at the top, alive: the same mountains the browser draws on its start page (ui/src/scene.rs, number for number,
 // so that this can take over from the picture without a jump), drawn on the graphics card. Clouds drift, stars twinkle,
 // the ridges part as the page scrolls and the moon sets behind them. A meteor now and then at night, birds by day.
+// Trees give way to the pointer and swing back.
 // `landscape(canvas)` gives null where that cannot be done smoothly; the page keeps its pictures then.
 const W = 2560, H = 1440, EDGE = 96, COLUMNS = W + 2 * EDGE, LAYERS = 7;
+/** How tall the trees of each layer are, and how many springs a row of them has (`bend`). */
+const TALL = [0, 0, 0, 0, 0.016, 0.034, 0.075].map((t) => t * H), WOODS = TALL.findIndex((t) => t), SPRINGS = 192;
 
 const LIGHTS = {
   dark: [
@@ -35,11 +38,12 @@ function chances(seed) {
 }
 const smooth = (t) => t * t * (3 - 2 * t);
 
-function edges(seed, into, row) {
+/** For each layer and column: where the treetops are, and where the ground is. */
+function edges(seed, into) {
   for (let i = 0; i < LAYERS; i++) {
     const near = i / (LAYERS - 1), own = wrap(seed + BigInt(1000 * (i + 1)));
     const base = H * (0.52 + 0.44 * near ** 1.15), swing = H * (0.3 - 0.17 * near), across = 2.2 + 2.6 * near;
-    const tall = [0, 0, 0, 0, 0.016, 0.034, 0.075][i] * H, step = tall * 0.3;
+    const tall = TALL[i], step = tall * 0.3;
     const octaves = [...Array(7).keys()].map((o) => chances(own + BigInt(o))), where = chances(own + 77n), high = chances(own + 78n);
     for (let c = 0; c < COLUMNS; c++) {
       const x = c - EDGE, at = (x / W) * across + 9;
@@ -50,17 +54,16 @@ function edges(seed, into, row) {
         if (o < 4) n = 1 - Math.abs(2 * n - 1);
         sum += n * size; all += size; size *= 0.47; scale *= 2.07;
       }
-      let y = base - swing * (sum / all - 0.45);
+      const y = base - swing * (sum / all - 0.45);
+      let top = 0;
       if (tall) {
         const cell = Math.floor(x / step);
-        let top = 0;
         for (let n = cell - 2; n <= cell + 2; n++) {
           const height = tall * (0.45 + 0.55 * high(n)), off = Math.abs(x - (n + 0.2 + 0.6 * where(n)) * step) / (height * 0.21);
           top = Math.max(top, height * (1 - off - 0.1 * (((off * 5) % 1) - 0.5)));
         }
-        y -= top;
       }
-      into[(row + i) * COLUMNS + c] = y;
+      into.set([y - top, y], (i * COLUMNS + c) * 2);
     }
   }
 }
@@ -92,8 +95,8 @@ function sunOf(number, dark) {
 
 function compose(number, dark) {
   const lights = dark ? LIGHTS.dark : LIGHTS.light, seed = seedOf(number, dark);
-  const e = new Float32Array(COLUMNS * LAYERS);
-  edges(seed, e, 0);
+  const e = new Float32Array(COLUMNS * LAYERS * 2);
+  edges(seed, e);
   return {
     colors: lights[number % lights.length].flatMap(rgb), sun: sunOf(number, dark), round: H * (dark ? 0.026 : 0.034),
     night: dark ? 1 : 0, edges: e, clouds: clouds(seed), stars: stars(seed),
@@ -112,18 +115,23 @@ void main() { gl_Position = vec4(gl_VertexID == 1 ? 3. : -1., gl_VertexID == 2 ?
 const FRAGMENT = `#version 300 es
 precision highp float; precision highp sampler2D;
 uniform vec4 view;                    // scene = pixel * view.z + view.xy
-uniform float height, time, life, blend, scroll, lean, roundness, night;
+uniform float height, time, life, blend, scroll, lean, roundness, night, bent;
 uniform vec2 sun; uniform vec3 colors[6]; uniform vec4 meteor; uniform vec4 birds;
-uniform sampler2D edgeT, cloudA, cloudB, starT;
+uniform sampler2D edgeT, cloudA, cloudB, starT, bendT;
 out vec4 result;
 const vec2 S = vec2(${W}., ${H}.);
+const float TALL[${LAYERS}] = float[](${TALL.map((t) => t.toFixed(2))});
 float rand(float n) { return fract(sin(n * 91.7) * 47453.5); }
 float wave(float x) { float i = floor(x), t = smoothstep(0., 1., x - i); return mix(rand(i), rand(i + 1.), t); }
-float edge(int i, float x) {
+vec2 edge(int i, float x) {               // treetops, ground
   float u = clamp(x + ${EDGE}., 0., ${COLUMNS - 2}.); int a = int(u); float t = fract(u);
-  float e = mix(texelFetch(edgeT, ivec2(a, i), 0).r, texelFetch(edgeT, ivec2(a + 1, i), 0).r, t);
-  if (blend > 0.) e = mix(e, mix(texelFetch(edgeT, ivec2(a, i + ${LAYERS}), 0).r, texelFetch(edgeT, ivec2(a + 1, i + ${LAYERS}), 0).r, t), blend);
+  vec2 e = mix(texelFetch(edgeT, ivec2(a, i), 0).rg, texelFetch(edgeT, ivec2(a + 1, i), 0).rg, t);
+  if (blend > 0.) e = mix(e, mix(texelFetch(edgeT, ivec2(a, i + ${LAYERS}), 0).rg, texelFetch(edgeT, ivec2(a + 1, i + ${LAYERS}), 0).rg, t), blend);
   return e;
+}
+float bend(int i, float x) {
+  float u = clamp(x / S.x, 0., .9999) * ${SPRINGS - 1}.; int a = int(u);
+  return mix(texelFetch(bendT, ivec2(a, i - ${WOODS}), 0).r, texelFetch(bendT, ivec2(a + 1, i - ${WOODS}), 0).r, fract(u));
 }
 float cloud(sampler2D of, vec2 p) {
   float sum = 0.;
@@ -169,7 +177,13 @@ void main() {
   for (int i = 0; i < ${LAYERS}; i++) {
     float near = float(i) / ${LAYERS - 1}.;
     vec2 q = p - vec2(lean * (4. + 26. * near), scroll * .46 * (1. - near));
-    float depth = q.y - edge(i, q.x);
+    vec2 at = q;
+    if (bent > 0. && i >= ${WOODS}) {
+      // Feet stay, tops go furthest, and a little down. What is here now stood where the bend is undone.
+      float up = clamp((edge(i, q.x).y - q.y) / TALL[i], 0., 1.3), arm = pow(up, 1.35) * TALL[i];
+      if (up > 0.) { float b = bend(i, q.x); b = bend(i, q.x - b * arm); at -= vec2(b, .35 * b * b) * arm; }
+    }
+    float depth = at.y - edge(i, at.x).x;
     if (depth <= -.5 * max(px, 1.)) continue;
     float foot = smoothstep(0., 1., depth / (S.y * .24)), mist = .62 * (1. - near) + .08;
     mist *= 1. + life * .5 * (wave(q.x / S.x * 3.4 - time * .045 * (1. + near) + near * 31.) - .5) * (1. - near);
@@ -194,7 +208,7 @@ function landscape(canvas) {
   gl.bindVertexArray(gl.createVertexArray());
   const at = new Proxy({}, { get: (known, name) => (known[name] ??= gl.getUniformLocation(program, name)) });
 
-  const textures = ["edgeT", "cloudA", "cloudB", "starT"].map((name, unit) => {
+  const textures = ["edgeT", "cloudA", "cloudB", "starT", "bendT"].map((name, unit) => {
     const texture = gl.createTexture();
     gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, texture);
     for (const p of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, p, gl.NEAREST);
@@ -202,9 +216,11 @@ function landscape(canvas) {
     return texture;
   });
   gl.activeTexture(gl.TEXTURE0);
-  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R32F, COLUMNS, 2 * LAYERS);
-  const setEdges = (row, data) => { gl.activeTexture(gl.TEXTURE0); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, row, COLUMNS, LAYERS, gl.RED, gl.FLOAT, data); };
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RG32F, COLUMNS, 2 * LAYERS);
+  const setEdges = (row, data) => { gl.activeTexture(gl.TEXTURE0); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, row, COLUMNS, LAYERS, gl.RG, gl.FLOAT, data); };
   const setMap = (unit, [w, h], data) => { gl.activeTexture(gl.TEXTURE0 + unit); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, w, h, 0, gl.RGBA, gl.FLOAT, data); };
+
+  gl.activeTexture(gl.TEXTURE4); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R32F, SPRINGS, LAYERS - WOODS);
 
   // Views come back in the order they were asked for; only the last one asked for counts.
   const worker = new Worker("landscape.js"), asked = [];
@@ -212,7 +228,9 @@ function landscape(canvas) {
   const ask = (number, dark, then) => { asked.push(then); worker.postMessage([number, dark]); };
 
   let now, next = null, blend = 0;                       // the view, and the one it turns into
-  let time = 0, life = 0, scroll = 0, lean = 0, leaning = 0, last = 0, frame = 0, visible = true, paused = false, moved = true;
+  let time = 0, life = 0, scroll = 0, lean = 0, leaning = 0, last = 0, frame = 0, visible = true, paused = false, moved = true, swaying = false;
+  const bends = new Float32Array(SPRINGS * (LAYERS - WOODS)), speeds = new Float32Array(bends.length);
+  let pointer = null, before = null, bent = false, place = [0, 0, 1, 0, 0];
   let meteor = null, birds = null, wait = 6, onturn = null, quality = 1, slow = 0;
 
   function size() {
@@ -222,6 +240,7 @@ function landscape(canvas) {
     // Like the picture's `background: center bottom / cover`.
     const scale = Math.min(W / canvas.width, H / canvas.height);
     gl.uniform4f(at.view, (W - canvas.width * scale) / 2, H - canvas.height * scale, scale, 0);
+    place = [(W - canvas.width * scale) / 2, H - canvas.height * scale, scale * canvas.width / box.width, box.left + scrollX, box.top + scrollY];
     gl.uniform1f(at.height, canvas.height);
     moved = true;
   }
@@ -233,10 +252,45 @@ function landscape(canvas) {
     gl.uniform2f(at.sun, mix(now.sun[0], to.sun[0]), mix(now.sun[1], to.sun[1]) + (next ? Math.sin(blend * Math.PI) * H * 0.42 : 0));
     gl.uniform1f(at.roundness, mix(now.round, to.round));
     gl.uniform1f(at.night, next ? (blend < 0.5 ? now.night * (1 - 2 * blend) : to.night * (2 * blend - 1)) : now.night);
-    for (const [name, value] of Object.entries({ time, life, scroll, lean, blend: next ? blend : 0 })) gl.uniform1f(at[name], value);
+    for (const [name, value] of Object.entries({ time, life, scroll, lean, blend: next ? blend : 0, bent: +bent })) gl.uniform1f(at[name], value);
     gl.uniform4f(at.meteor, ...(meteor ? [meteor.x, meteor.y, meteor.angle, meteor.t] : [0, 0, 0, 0]));
     gl.uniform4f(at.birds, ...(birds ? [birds.x, birds.y, birds.size, 1] : [0, 0, 1, 0]));
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  // The trees: a row of springs for each layer that has some. The pointer parts them, and takes them along where it goes;
+  // left alone they swing back, the big ones slowly. True while any of them moves.
+  function sway(passed) {
+    const here = pointer && [(pointer[0] + scrollX - place[3]) * place[2] + place[0], (pointer[1] + scrollY - place[4]) * place[2] + place[1]];
+    const from = before ?? here, steps = Math.ceil(passed * 120), dt = passed / steps;
+    const wind = here && passed ? Math.max(-1, Math.min(1, (here[0] - from[0]) / passed / 1600)) : 0;
+    let moving = false, any = false;
+    for (let layer = WOODS; layer < LAYERS; layer++) {
+      const near = layer / (LAYERS - 1), reach = 46 + TALL[layer] * 0.9, dx = lean * (4 + 26 * near), dy = scroll * 0.46 * (1 - near);
+      const pull = (2 * Math.PI * (3.1 - 1.5 * near ** 3)) ** 2, drag = 0.36 * Math.sqrt(pull);
+      for (let n = 0; n < SPRINGS; n++) {
+        const k = (layer - WOODS) * SPRINGS + n, x = (n / (SPRINGS - 1)) * W;
+        let wish = 0;
+        if (here) {
+          // The nearest point of the way the pointer has come since the last picture.
+          const way = here[0] - from[0], t = way ? Math.max(0, Math.min(1, (x + dx - from[0]) / way)) : 1;
+          const off = (x + dx - from[0] - way * t) / reach;
+          if (Math.abs(off) < 2.5) {
+            const ground = now.edges[(layer * COLUMNS + Math.round(x) + EDGE) * 2 + 1], y = from[1] + (here[1] - from[1]) * t - dy;
+            const over = (y - ground + TALL[layer] * 0.5) / (TALL[layer] * 0.8 + 22);
+            wish = Math.exp(-off * off - over * over) * (off * 0.5 + wind * 0.42);
+          }
+        }
+        if (!wish && !bends[k] && !speeds[k]) continue;
+        for (let i = 0; i < steps; i++) { speeds[k] += (pull * (wish - bends[k]) - drag * speeds[k]) * dt; bends[k] += speeds[k] * dt; }
+        bends[k] = Math.max(-0.5, Math.min(0.5, bends[k]));
+        if (Math.abs(wish - bends[k]) < 0.002 && Math.abs(speeds[k]) < 0.01) { bends[k] = Math.abs(wish) < 0.002 ? 0 : wish; speeds[k] = 0; } else moving = true;
+        any ||= bends[k] !== 0;
+      }
+    }
+    before = here; bent = any;
+    if (any || moving) { gl.activeTexture(gl.TEXTURE4); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, SPRINGS, LAYERS - WOODS, gl.RED, gl.FLOAT, bends); }
+    return moving;
   }
 
   function visit() {                                    // a meteor, or birds
@@ -248,7 +302,7 @@ function landscape(canvas) {
   function step(stamp) {
     frame = 0;
     if (!now || !visible || document.hidden) return;
-    const passed = Math.min((stamp - last) / 1000, 0.1), busy = moved || next || meteor || Math.abs(leaning - lean) > 0.002;
+    const passed = Math.min((stamp - last) / 1000, 0.1), busy = moved || swaying || next || meteor || Math.abs(leaning - lean) > 0.002;
     // The clouds are slow: 30 pictures a second are enough for them. Everything else gets all there are.
     if (busy || passed >= 0.031) {
       last = stamp; moved = false;
@@ -256,6 +310,7 @@ function landscape(canvas) {
       slow = passed > 0.055 ? slow + 1 : Math.max(0, slow - 0.5);
       if (slow > 20) { slow = 0; quality *= 0.7; if (quality < 0.4) return stop(); size(); }
       lean += (leaning - lean) * Math.min(1, passed * 5);
+      swaying = sway(passed);
       if (!paused) {
         time += passed; life = Math.min(1, life + passed / 3);
         if ((wait -= passed) < 0) { wait = 11 + 12 * Math.random(); visit(); }
@@ -284,7 +339,10 @@ function landscape(canvas) {
   document.addEventListener("visibilitychange", () => { last = performance.now(); wake(); });
   new ResizeObserver(() => { size(); if (now) draw(); }).observe(canvas);
   addEventListener("scroll", () => { scroll = Math.max(0, scrollY) * (W / canvas.clientWidth) * 0.55; moved = true; wake(); }, { passive: true });
-  if (matchMedia("(hover: hover)").matches) addEventListener("pointermove", (e) => { leaning = (e.clientX / innerWidth - 0.5) * -2; wake(); }, { passive: true });
+  if (matchMedia("(hover: hover)").matches) {
+    addEventListener("pointermove", (e) => { leaning = (e.clientX / innerWidth - 0.5) * -2; pointer = [e.clientX, e.clientY]; moved = true; wake(); }, { passive: true });
+    document.documentElement.addEventListener("pointerleave", () => { pointer = null; moved = true; wake(); });
+  }
   canvas.addEventListener("webglcontextlost", stop);
 
   return {
