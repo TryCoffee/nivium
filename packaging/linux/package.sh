@@ -26,8 +26,8 @@ deb)
     # The packages with the libraries the programs need, as Debian's own tools see it.
     mkdir -p "$work/debian"; printf 'Source: the-browser\n\nPackage: the-browser\nArchitecture: amd64\n' > "$work/debian/control"
     deps=$(cd "$work" && dpkg-shlibdeps -O --ignore-missing-info -l"$d/usr/lib/the-browser" -l"$d/usr/lib/the-browser/ladybird/lib" \
-        $(find "$d/usr/lib/the-browser" -type f \( -name 'browser*' -o -name '*.so*' -o -name chrome-sandbox -o -path '*/ladybird/libexec/*' \) -printf '-e%p ') 2>/dev/null \
-        | sed -n 's/^shlibs:Depends=//p')
+        $(find "$d/usr/lib/the-browser" -type f \( -name 'browser*' -o -name '*.so*' -o -name chrome-sandbox -o -path '*/ladybird/libexec/*' \) -printf '-e%p ') 2>"$work/shlibdeps.log" \
+        | sed -n 's/^shlibs:Depends=//p') || { grep -v ': warning:' "$work/shlibdeps.log" >&2; exit 1; }
     cat > "$d/DEBIAN/control" <<EOF
 Package: the-browser
 Version: $v
