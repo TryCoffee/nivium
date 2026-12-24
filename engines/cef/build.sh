@@ -52,7 +52,7 @@ compile() {
     say "configure"; (cd chromium/src/cef && python3 tools/gclient_hook.py) > configure.log 2>&1
   fi
   say "compile start: $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2), $(nproc) threads"
-  code=0; autoninja -C $OUT cefsimple chrome_sandbox > compile.log 2>&1 || code=$?
+  code=0; autoninja ${JOBS:+-j "$JOBS"} -C $OUT cefsimple chrome_sandbox > compile.log 2>&1 || code=$?
   say "compile exit $code, free $(df -h --output=avail . | tail -1)"
   return $code
 }
@@ -78,7 +78,7 @@ compile_mac() {
   fi
   say "compile for macOS start"
   # On past failures: one run shows them all.
-  autoninja -k 0 -C chromium/src/$out cef_framework > compile-mac.log 2>&1 || code=$?
+  autoninja ${JOBS:+-j "$JOBS"} -k 0 -C chromium/src/$out cef_framework > compile-mac.log 2>&1 || code=$?
   say "compile for macOS exit $code, free $(df -h --output=avail . | tail -1)"
   return $code
 }
