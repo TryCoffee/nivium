@@ -1,5 +1,5 @@
 #!/bin/sh
-# Lays out "The Browser.app" from a release build: the program, Chromium's framework and the helper
+# Lays out "Nivium.app" from a release build: the program, Chromium's framework and the helper
 # apps CEF starts it as. Not signed for other computers (an ad-hoc signature).
 #   usage: packaging/macos/bundle.sh [OUTPUT_FOLDER]     (after cargo build --release -p browser)
 set -e
@@ -12,7 +12,7 @@ fw="$repo/cef/own/Chromium Embedded Framework.framework"
 [ -d "$fw" ] || fw=$(find "$repo/cef" "$repo/ui/cef" "$repo/target" -type d -name "Chromium Embedded Framework.framework" 2>/dev/null | head -1)
 [ -x "$bin" ] && [ -n "$fw" ] || { echo "build first: cargo build --release -p browser" >&2; exit 1; }
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$repo/ui/Cargo.toml" | head -1)
-app="$out/The Browser.app"
+app="$out/Nivium.app"
 rm -rf "$app"
 plist() {   # FOLDER EXECUTABLE IDENTIFIER MORE
     cat > "$1/Contents/Info.plist" <<P
@@ -31,17 +31,17 @@ $4
 P
 }
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/Resources"
-cp "$bin" "$app/Contents/MacOS/The Browser"
+cp "$bin" "$app/Contents/MacOS/Nivium"
 # docs/images/icon.svg on Apple's grid (824 of 1024 pixels), made with iconutil from 128 pixels up: macOS puts
 # smaller pictures of its own on a grey plate, and scales these well.
 cp "$repo/packaging/macos/icon.icns" "$app/Contents/Resources/icon.icns"
-plist "$app" "The Browser" io.github.trycoffee.TheBrowser "<key>CFBundleIconFile</key><string>icon</string>"
+plist "$app" "Nivium" org.nivium.Nivium "<key>CFBundleIconFile</key><string>icon</string>"
 cp -R "$fw" "$app/Contents/Frameworks/"
 for h in "Helper" "Helper (GPU)" "Helper (Renderer)" "Helper (Plugin)" "Helper (Alerts)"; do
-    helper="$app/Contents/Frameworks/The Browser $h.app"
+    helper="$app/Contents/Frameworks/Nivium $h.app"
     mkdir -p "$helper/Contents/MacOS"
-    cp "$bin" "$helper/Contents/MacOS/The Browser $h"
-    plist "$helper" "The Browser $h" io.github.trycoffee.TheBrowser.helper "<key>LSUIElement</key><string>1</string>"
+    cp "$bin" "$helper/Contents/MacOS/Nivium $h"
+    plist "$helper" "Nivium $h" org.nivium.Nivium.helper "<key>LSUIElement</key><string>1</string>"
 done
 codesign -s - --force --deep "$app"
 echo "$app"

@@ -16,7 +16,7 @@ thread_local! {
 
 define_class!(
     #[unsafe(super(NSApplication))]
-    #[name = "TheBrowserApplication"]
+    #[name = "NiviumApplication"]
     #[ivars = Cell<bool>]
     struct Application;
 
