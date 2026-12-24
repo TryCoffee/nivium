@@ -46,7 +46,7 @@ use std::time::{Duration, Instant};
 use style::Look;
 
 /// The name people see.
-pub const NAME: &str = "The Browser";
+pub const NAME: &str = "Nivium";
 /// The name of its folders and of its key in the keyring. It must stay as it is: settings, passwords and
 /// history are found by it.
 pub const ID: &str = "browser";

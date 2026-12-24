@@ -1,24 +1,24 @@
 <p align="center">
-  <img src="docs/images/icon.svg" width="128" height="128" alt="The Browser's icon">
+  <img src="docs/images/icon.svg" width="128" height="128" alt="Nivium's icon">
 </p>
 
-<h1 align="center">The Browser</h1>
+<h1 align="center">Nivium</h1>
 
 <p align="center">
   <b>A fast, private web browser where you choose the engine, site by site.</b>
 </p>
 
 <p align="center">
-  <a href="https://trycoffee.github.io/the-browser/"><b>Website</b></a> ·
-  <a href="https://github.com/TryCoffee/the-browser/releases/latest">Download</a> ·
+  <a href="https://nivium.org/"><b>Website</b></a> ·
+  <a href="https://github.com/TryCoffee/nivium/releases/latest">Download</a> ·
   <a href="docs/DEVELOPMENT.md">How it works</a>
 </p>
 
 <p align="center">
-  <img src="docs/images/hero.png" alt="The Browser's start page, its tabs opening at the side, the engine menu and the filter lists" width="100%">
+  <img src="docs/images/hero.png" alt="Nivium's start page, its tabs opening at the side, the engine menu and the filter lists" width="100%">
 </p>
 
-- **Your engine, per site.** Chromium, Ladybird or Servo, switched from the address bar. The Browser remembers
+- **Your engine, per site.** Chromium, Ladybird or Servo, switched from the address bar. Nivium remembers
   your choice.
 - **Private by default.** Ads and trackers are blocked with uBlock Origin's lists, and nothing calls Google behind
   your back. Other sites' cookies are refused and pages load over HTTPS only (not in Ladybird tabs yet).
@@ -30,7 +30,7 @@
 ## Install
 
 ```sh
-curl -fsSL https://trycoffee.github.io/the-browser/install.sh | sh
+curl -fsSL https://nivium.org/install.sh | sh
 ```
 
 For x86_64 Linux with a Wayland desktop. It adds a signed package source on Arch, Debian 13, Ubuntu 26.04 and Fedora,

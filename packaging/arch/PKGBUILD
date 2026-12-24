@@ -1,25 +1,29 @@
 # Maintainer: TryCoffee <108859537+TryCoffee@users.noreply.github.com>
-# The Browser, from the files packaging/linux/build.sh laid out (the-browser-VERSION-root.tar): its own CEF
+# Nivium, from the files packaging/linux/build.sh laid out (nivium-VERSION-root.tar): its own CEF
 # build takes hours, so the package repacks the one build all of them share. build.sh fills in pkgver and
 # depends (the packages that have the libraries the programs need, from pacman's file lists).
-pkgname=the-browser
+pkgname=nivium
 pkgver=0.1.1
 pkgrel=1
 pkgdesc='A fast, private web browser where you choose the engine, site by site'
 arch=(x86_64)
-url='https://github.com/TryCoffee/the-browser'
+url='https://nivium.org'
 license=('GPL-3.0-only' 'BSD-3-Clause' 'BSD-2-Clause' 'MPL-2.0' 'LGPL-3.0-only')
 depends=()
+# Its name until 0.1.2.
+replaces=(the-browser)
+conflicts=(the-browser)
+provides=("the-browser=$pkgver")
 optdepends=('gst-plugins-base: audio and video in Servo tabs'
             'gst-plugins-good: more audio and video formats in Servo tabs'
             'xdg-utils: making it the default browser')
 options=(!strip !debug)
-source=("the-browser-$pkgver-root.tar")
+source=("nivium-$pkgver-root.tar")
 sha256sums=('SKIP')
 
 package() {
   cp -a root/. "$pkgdir/"
   # Chromium's sandbox helper, setuid root as Chrome's packages have it: used where user namespaces are not allowed.
-  chmod 4755 "$pkgdir/usr/lib/the-browser/chrome-sandbox"
+  chmod 4755 "$pkgdir/usr/lib/nivium/chrome-sandbox"
   install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" licenses/*
 }

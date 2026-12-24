@@ -2,7 +2,7 @@
 //! use, checks that it is ours, and puts it in its place. The browser that runs keeps the file it was started
 //! from; the next start is the new version. Packages are the system's to update, never touched from here.
 //!
-//! Ours: the release's `SHA256SUMS` is signed with the key in `website/the-browser.asc`, and the new file has the
+//! Ours: the release's `SHA256SUMS` is signed with the key in `website/nivium.asc`, and the new file has the
 //! checksum it gives for that name. The version is in the name, so an older release, which is signed just as
 //! well, cannot be passed off as a new one.
 
@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// What the releases are signed with; the installer (website/install.sh) checks it by its fingerprint.
-const KEY: &str = include_str!("../../website/the-browser.asc");
+const KEY: &str = include_str!("../../website/nivium.asc");
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum State {
@@ -29,7 +29,7 @@ pub enum State {
 }
 
 const CUT: &str = "The download did not finish.";
-const NOT_OURS: &str = "What came is not signed by The Browser, so it was thrown away.";
+const NOT_OURS: &str = "What came is not signed by Nivium, so it was thrown away.";
 const NO_ROOM: &str = "There is not enough room on the disk.";
 const NOT_PUT: &str = "The new version could not be put in the place of the old one.";
 
@@ -63,7 +63,7 @@ fn update(release: &Release, tell: &UnboundedSender<State>) -> Result<(), &'stat
 
 /// What the release calls its AppImage (packaging/linux/package.sh).
 fn file_name(version: &str) -> String {
-    format!("The_Browser-{version}-x86_64.AppImage")
+    format!("Nivium-{version}-x86_64.AppImage")
 }
 
 /// Next to its place, so that putting it there is one step. Each try has its own: one that was stopped may not have
@@ -159,10 +159,10 @@ fn key() -> String {
     KEY.to_owned()
 }
 
-/// For testing: a build with this feature takes the key in the file `THE_BROWSER_KEY`.
+/// For testing: a build with this feature takes the key in the file `NIVIUM_KEY`.
 #[cfg(feature = "fake-updates")]
 fn key() -> String {
-    std::env::var_os("THE_BROWSER_KEY").and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_else(|| KEY.to_owned())
+    std::env::var_os("NIVIUM_KEY").and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_else(|| KEY.to_owned())
 }
 
 // ---------------------------------------------------------------- the signature
@@ -261,15 +261,16 @@ mod tests {
     #[test]
     fn takes_what_we_signed_and_nothing_else() {
         let get = |sums: &str, signature: &str, name: &str| checksum(KEY, sums.as_bytes(), signature.as_bytes(), name);
-        let name = file_name("0.1.1");
-        assert_eq!(get(SUMS, SIGNATURE, &name).as_deref(), Some("cc4b467adb2b7facb3d32e8e7b6c064f4c10fa2170d3bacc0c3bce89faf416f4"));
+        // Its name until 0.1.2.
+        let name = "The_Browser-0.1.1-x86_64.AppImage";
+        assert_eq!(get(SUMS, SIGNATURE, name).as_deref(), Some("cc4b467adb2b7facb3d32e8e7b6c064f4c10fa2170d3bacc0c3bce89faf416f4"));
         // An old release that says it is a new one: its list, signed as it is, does not have that name.
-        assert_eq!(get(SUMS, SIGNATURE, &file_name("0.1.2")), None);
+        assert_eq!(get(SUMS, SIGNATURE, &name.replace("0.1.1", "0.1.2")), None);
         // One digit of a checksum, one more line, no list, no signature.
-        assert_eq!(get(&SUMS.replacen("cc4b", "cc4c", 1), SIGNATURE, &name), None);
-        assert_eq!(get(&format!("{SUMS}\n"), SIGNATURE, &name), None);
-        assert_eq!(get("", SIGNATURE, &name), None);
-        assert_eq!(get(SUMS, "", &name), None);
+        assert_eq!(get(&SUMS.replacen("cc4b", "cc4c", 1), SIGNATURE, name), None);
+        assert_eq!(get(&format!("{SUMS}\n"), SIGNATURE, name), None);
+        assert_eq!(get("", SIGNATURE, name), None);
+        assert_eq!(get(SUMS, "", name), None);
         // Every byte of the signature counts, but for the part that says of itself that it is not signed.
         use base64::prelude::*;
         let raw = unarmored(SIGNATURE).unwrap();
@@ -278,7 +279,7 @@ mod tests {
             let mut bad = raw.clone();
             bad[at] ^= 1;
             let armor = format!("-----BEGIN PGP SIGNATURE-----\n\n{}\n-----END PGP SIGNATURE-----\n", BASE64_STANDARD.encode(&bad));
-            if get(SUMS, &armor, &name).is_some() {
+            if get(SUMS, &armor, name).is_some() {
                 taken.push(at);
             }
         }
@@ -288,16 +289,16 @@ mod tests {
         // Cut short anywhere: no, and no crash.
         for end in 0..raw.len() {
             let armor = format!("-----BEGIN PGP SIGNATURE-----\n\n{}\n", BASE64_STANDARD.encode(&raw[..end]));
-            assert_eq!(get(SUMS, &armor, &name), None);
+            assert_eq!(get(SUMS, &armor, name), None);
         }
     }
 
     #[test]
     fn puts_it_in_place() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("the-browser-updating-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("nivium-updating-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let (place, part) = (dir.join("The Browser.AppImage"), dir.join("part"));
+        let (place, part) = (dir.join("Nivium.AppImage"), dir.join("part"));
         let sum = hex(&Sha256::digest(b"new"));
         std::fs::write(&place, "old").unwrap();
         std::fs::set_permissions(&place, PermissionsExt::from_mode(0o755)).unwrap();

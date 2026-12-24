@@ -1,13 +1,13 @@
 [Desktop Entry]
 Type=Application
-Name=The Browser
+Name=Nivium
 GenericName=Web Browser
 Comment=A fast, private web browser where you choose the engine, site by site
-Exec=the-browser %u
-Icon=io.github.trycoffee.TheBrowser
+Exec=nivium %u
+Icon=org.nivium.Nivium
 Terminal=false
 Categories=Network;WebBrowser;
 Keywords=web;internet;browser;chromium;servo;
 MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
 StartupNotify=true
-StartupWMClass=io.github.trycoffee.TheBrowser
+StartupWMClass=org.nivium.Nivium

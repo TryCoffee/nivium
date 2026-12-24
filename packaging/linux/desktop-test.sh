@@ -9,8 +9,8 @@ pkg=$(realpath "$1"); root=$(cd "$(dirname "$0")/../.." && pwd)
 export WORK=${2:-$(mktemp -d)} JOBS=1
 mkdir -p "$WORK"; files=$WORK/files; rm -rf "$files"; mkdir -p "$files"
 case $pkg in
-*.deb) bsdtar -xOf "$pkg" 'data.tar.*' | bsdtar -xf - -C "$files"; B=$files/usr/lib/the-browser/browser ;;
-*.rpm|*.pkg.tar.zst) bsdtar -xf "$pkg" -C "$files"; B=$files/usr/lib/the-browser/browser ;;
+*.deb) bsdtar -xOf "$pkg" 'data.tar.*' | bsdtar -xf - -C "$files"; B=$files/usr/lib/nivium/browser ;;
+*.rpm|*.pkg.tar.zst) bsdtar -xf "$pkg" -C "$files"; B=$files/usr/lib/nivium/browser ;;
 *.AppImage) B=$pkg ;;   # as it is: mounted by its own runtime (FUSE)
 *) echo "usage: $0 PACKAGE|APPIMAGE [work]" >&2; exit 64 ;;
 esac
@@ -21,7 +21,7 @@ serve; trap unserve EXIT
 # Chromium's page processes (forked from its zygote, they keep its command line): in a sandbox of their own, a
 # seccomp filter and namespaces of their own (from user namespaces or the setuid helper).
 cat > "$WORK/sandbox" <<'EOF'
-for p in $(pgrep -f -- '/the-browser/browser --type='); do
+for p in $(pgrep -f -- '/nivium/browser --type='); do
   seccomp=$(awk '/^Seccomp:/ {print $2}' /proc/$p/status)
   pidns=$(awk '/^NSpid:/ {print (NF > 2) ? "own" : "same"}' /proc/$p/status)
   echo "seccomp=$seccomp pidns=$pidns"

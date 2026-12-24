@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// The running version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-const LATEST: &str = "https://api.github.com/repos/TryCoffee/the-browser/releases/latest";
+const LATEST: &str = "https://api.github.com/repos/TryCoffee/nivium/releases/latest";
 const DAY: u64 = 24 * 60 * 60;
 /// Not while the first page loads.
 const FIRST: Duration = Duration::from_secs(60);
@@ -48,7 +48,7 @@ pub enum Installed {
 }
 
 /// Adds our package source, and installs the latest version from it (website/install.sh).
-pub const INSTALL: &str = "curl -fsSL https://trycoffee.github.io/the-browser/install.sh | sh";
+pub const INSTALL: &str = "curl -fsSL https://nivium.org/install.sh | sh";
 
 pub fn installed() -> &'static Installed {
     static INSTALLED: LazyLock<Installed> = LazyLock::new(|| {
@@ -78,22 +78,23 @@ pub fn appimage() -> Option<PathBuf> {
 /// The system whose package this is.
 fn system() -> Option<PathBuf> {
     #[cfg(feature = "fake-updates")]
-    if let Some(root) = std::env::var_os("THE_BROWSER_SYSTEM") {
+    if let Some(root) = std::env::var_os("NIVIUM_SYSTEM") {
         return Some(root.into());
     }
-    std::env::current_exe().is_ok_and(|e| e.starts_with("/usr/lib/the-browser")).then(|| "/".into())
+    std::env::current_exe().is_ok_and(|e| e.starts_with("/usr/lib/nivium")).then(|| "/".into())
 }
 
 /// The command that gets the new version from our package source, if the system has it (as website/install.sh
-/// writes it).
+/// writes it). Until 0.1.2 the source had another name, and may still have it.
 fn source(root: &Path) -> Option<&'static str> {
-    if std::fs::read_to_string(root.join("etc/pacman.conf")).is_ok_and(|c| c.lines().any(|l| l.trim() == "[the-browser]")) {
+    let there = |folder: &str, end: &str| ["nivium", "the-browser"].iter().any(|n| root.join(folder).join(format!("{n}.{end}")).exists());
+    if std::fs::read_to_string(root.join("etc/pacman.conf")).is_ok_and(|c| c.lines().any(|l| matches!(l.trim(), "[nivium]" | "[the-browser]"))) {
         // Arch updates as a whole or not at all.
         Some("sudo pacman -Syu")
-    } else if root.join("etc/yum.repos.d/the-browser.repo").exists() {
-        Some("sudo dnf upgrade --refresh the-browser")
-    } else if root.join("etc/apt/sources.list.d/the-browser.sources").exists() {
-        Some("sudo apt update && sudo apt install the-browser")
+    } else if there("etc/yum.repos.d", "repo") {
+        Some("sudo dnf upgrade --refresh nivium")
+    } else if there("etc/apt/sources.list.d", "sources") {
+        Some("sudo apt update && sudo apt install nivium")
     } else {
         None
     }
@@ -191,7 +192,7 @@ fn due(checked: Option<u64>, now: u64) -> bool {
 /// The latest release, off the UI thread: drafts and prereleases do not count.
 async fn ask() -> Option<Release> {
     let (done, answer) = iced::futures::channel::oneshot::channel();
-    std::thread::spawn(move || drop(done.send(crate::chromium::fetch_public_as(&latest_url(), &format!("The-Browser/{VERSION}")))));
+    std::thread::spawn(move || drop(done.send(crate::chromium::fetch_public_as(&latest_url(), &format!("Nivium/{VERSION}")))));
     let body = answer.await.ok()??;
     release(&serde_json::from_slice(&body).ok()?)
 }
@@ -212,10 +213,10 @@ fn latest_url() -> String {
     LATEST.to_owned()
 }
 
-/// For testing without GitHub: a build with this feature asks where `THE_BROWSER_RELEASES` says.
+/// For testing without GitHub: a build with this feature asks where `NIVIUM_RELEASES` says.
 #[cfg(feature = "fake-updates")]
 fn latest_url() -> String {
-    std::env::var("THE_BROWSER_RELEASES").unwrap_or_else(|_| LATEST.to_owned())
+    std::env::var("NIVIUM_RELEASES").unwrap_or_else(|_| LATEST.to_owned())
 }
 
 /// "1.2.3"; anything after a "-" or "+" makes it a prerelease or a build, which is not compared.
@@ -254,8 +255,8 @@ mod tests {
     #[test]
     fn releases() {
         let answer = serde_json::json!({ "tag_name": "v0.2.0", "html_url": "https://example.com/r", "draft": false, "prerelease": false,
-            "assets": [{ "browser_download_url": "https://example.com/the-browser.deb" }, { "browser_download_url": "https://example.com/The_Browser.AppImage", "size": 308_000_000 }] });
-        assert_eq!(release(&answer), Some(Release { version: "0.2.0".into(), page: "https://example.com/r".into(), appimage: Some("https://example.com/The_Browser.AppImage".into()), size: Some(308_000_000) }));
+            "assets": [{ "browser_download_url": "https://example.com/nivium.deb" }, { "browser_download_url": "https://example.com/Nivium.AppImage", "size": 308_000_000 }] });
+        assert_eq!(release(&answer), Some(Release { version: "0.2.0".into(), page: "https://example.com/r".into(), appimage: Some("https://example.com/Nivium.AppImage".into()), size: Some(308_000_000) }));
         let mut pre = answer.clone();
         pre["prerelease"] = true.into();
         assert_eq!(release(&pre), None);
@@ -282,20 +283,21 @@ mod tests {
 
     #[test]
     fn the_command_of_each_system() {
-        let root = std::env::temp_dir().join(format!("the-browser-updates-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("nivium-updates-{}", std::process::id()));
         let made = |file: &str, text: &str| {
             let _ = std::fs::remove_dir_all(&root);
             std::fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
             std::fs::write(root.join(file), text).unwrap();
             source(&root)
         };
-        assert_eq!(made("etc/pacman.conf", "[options]\n[core]\n#[the-browser]\n"), None);
-        assert_eq!(made("etc/pacman.conf", "[options]\n\n[the-browser]\nSigLevel = Required\n"), Some("sudo pacman -Syu"));
-        assert!(made("etc/yum.repos.d/the-browser.repo", "").unwrap().contains("dnf upgrade"));
-        assert!(made("etc/apt/sources.list.d/the-browser.sources", "").unwrap().contains("apt install"));
+        assert_eq!(made("etc/pacman.conf", "[options]\n[core]\n#[nivium]\n"), None);
+        assert_eq!(made("etc/pacman.conf", "[options]\n\n[nivium]\nSigLevel = Required\n"), Some("sudo pacman -Syu"));
+        assert!(made("etc/yum.repos.d/nivium.repo", "").unwrap().contains("dnf upgrade"));
+        assert!(made("etc/yum.repos.d/the-browser.repo", "").unwrap().ends_with(" nivium"));
+        assert!(made("etc/apt/sources.list.d/nivium.sources", "").unwrap().contains("apt install"));
         // The installer writes just these.
         let installer = include_str!("../../website/install.sh");
-        for l in ["PACMAN_CONF=/etc/pacman.conf", "DNF_REPO=/etc/yum.repos.d/the-browser.repo", "APT_SOURCE=/etc/apt/sources.list.d/the-browser.sources", "'[the-browser]\\nSigLevel"] {
+        for l in ["PACMAN_CONF=/etc/pacman.conf", "DNF_REPO=/etc/yum.repos.d/nivium.repo", "APT_SOURCE=/etc/apt/sources.list.d/nivium.sources", "'[nivium]\\nSigLevel"] {
             assert!(installer.contains(l), "{l}");
         }
         std::fs::remove_dir_all(&root).unwrap();

@@ -1,4 +1,4 @@
-The packages bring the Qt libraries (version 6.10.3) in usr/lib/the-browser/ladybird, unchanged, as The Qt
+The packages bring the Qt libraries (version 6.10.3) in usr/lib/nivium/ladybird, unchanged, as The Qt
 Company builds them. They are used under the GNU Lesser General Public License, version 3:
 https://www.gnu.org/licenses/lgpl-3.0.html
 

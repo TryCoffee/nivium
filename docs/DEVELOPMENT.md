@@ -1,6 +1,6 @@
 # Development notes
 
-How The Browser is built, why it is built that way, and how to test it. For what it is and does, see the
+How Nivium is built, why it is built that way, and how to test it. For what it is and does, see the
 [README](../README.md).
 
 ## Layout
@@ -170,14 +170,14 @@ How The Browser is built, why it is built that way, and how to test it. For what
   for a terminal, by the package source that `install.sh` left on the system (none: `install.sh` itself), an
   AppImage a button. Kept in `updates.json` in the data folder.
 - `ui/src/updating.rs`: that button. The new AppImage is written next to the old one, checked (the release's
-  `SHA256SUMS`, signed with `website/the-browser.asc`; the version is in the file's name there, so an old release cannot pass for
+  `SHA256SUMS`, signed with `website/nivium.asc`; the version is in the file's name there, so an old release cannot pass for
   a new one) and renamed over it: the running browser keeps its own file, the path stays (Ubuntu's AppArmor
   profile and menu entries name it), and the next start is the new version. "Restart now" brings the tabs back whatever
   the settings say. Only the AppImage the browser really runs from: `APPIMAGE` alone may be that of the program that
   started it. The signature must be RSA with SHA-512 (`publish.sh` asks gpg for that); a new signing key needs a release
   signed with the old one first.
-- A build with the feature `fake-updates` asks where `THE_BROWSER_RELEASES` says, takes the key in
-  `THE_BROWSER_KEY`, and is the package of the system under `THE_BROWSER_SYSTEM`; the kit's server has
+- A build with the feature `fake-updates` asks where `NIVIUM_RELEASES` says, takes the key in
+  `NIVIUM_KEY`, and is the package of the system under `NIVIUM_SYSTEM`; the kit's server has
   `/release?VERSION` and `/files/`, and its configs switch the check off unless a test switches it on
   (`testing/kit/update.sh`).
 - `ui/src/places.rs`: history and bookmarks for every engine, `$XDG_DATA_HOME/browser/places.json`,
@@ -247,12 +247,18 @@ the oldest of the systems; they need 2.39), against our own CEF (`CEF=DIR`, defa
 `libcef.so` needs only glibc 2.25: it is built with Chromium's own sysroot). The same files then go into
 each package, made in a container of its system, whose own tools say what the package needs: `dpkg-shlibdeps`,
 rpm's automatic requirements, pacman's file lists (`packaging/arch/PKGBUILD` gets them filled in). Debug data
-(the programs' and libcef's function names) goes into `the-browser-VERSION-debug.tar.zst`; it is found by
+(the programs' and libcef's function names) goes into `nivium-VERSION-debug.tar.zst`; it is found by
 build id (`gdb` with `debug-file-directory`). cargo's downloads and the build folders stay in `target-pkg/`.
 
-Layout: everything in `/usr/lib/the-browser` (the programs are found next to each other, libcef by
-`$ORIGIN`), `/usr/bin/the-browser` a link to it, the desktop entry and AppStream data under the id
-`io.github.trycoffee.TheBrowser`, which is also the windows' app id (`desktop_file::APP_ID`). Chromium's
+Until 0.1.2 it was called The Browser (package `the-browser`, id `io.github.trycoffee.TheBrowser`, repository
+`TryCoffee/the-browser`, which GitHub leads on to the new one as long as nothing else gets that name). What brings
+old installs over: `replaces` in the PKGBUILD, `Obsoletes` in the .spec, the empty `the-browser` .deb (`package.sh`),
+the pacman index under both names (`publish.sh`), and `OLD` in `website/install.sh`. The programs, the data folder
+and the settings folder were never called that: they are `browser`.
+
+Layout: everything in `/usr/lib/nivium` (the programs are found next to each other, libcef by
+`$ORIGIN`), `/usr/bin/nivium` a link to it, the desktop entry and AppStream data under the id
+`org.nivium.Nivium`, which is also the windows' app id (`desktop_file::APP_ID`). Chromium's
 sandbox helper `chrome-sandbox` is setuid root, as in Chrome's packages: Chromium uses it where user namespaces
 are not allowed (in docker, for one), else it uses those. The AppImage has no helper (it cannot be setuid)
 and needs user namespaces. appimagetool and its runtime are fetched from their GitHub releases, pinned by
@@ -276,7 +282,7 @@ everything else.
    publishes the release, and points the package sources for pacman, dnf and apt at it. There is no server; they are
    the files of the release tagged `repodata` (the script says how). Then it has the website built again.
 3. `packaging/repository/test-install.sh IMAGE` for debian:trixie, ubuntu:26.04, ubuntu:24.04, fedora:45, fedora:44,
-   archlinux:latest and opensuse/tumbleweed, with `SITE=https://trycoffee.github.io/the-browser`: the command from the
+   archlinux:latest and opensuse/tumbleweed, with `SITE=https://nivium.org`: the command from the
    website, in a fresh container.
 
 `website/` is the page, `install.sh` and the public key; `.github/workflows/website.yml` puts it on GitHub Pages at every
