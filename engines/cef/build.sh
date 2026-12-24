@@ -1,7 +1,9 @@
 #!/bin/bash
 # Our own CEF build (branch 8195 = Chromium 160), with H.264/AAC, Chrome's PGO profiles, our protection
 # from fingerprinting (fingerprint.patch) and function names kept. usage: build.sh fetch | compile | all. Run it through start.sh, which puts it in a
-# background service. Finished parts are kept: after a stop, `start.sh compile` goes on.
+# background service. For macOS (Apple's chips), after `fetch`, also on Linux: build.sh fetch-mac | compile-mac; the
+# macOS SDK must be in chromium/src/build/mac_files/xcode_binaries, laid out as in Xcode.app (Contents/version.plist
+# and Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs), in the version build/config/mac/mac_sdk.gni names. Finished parts are kept: after a stop, `start.sh compile` goes on.
 set -euo pipefail
 here=$(dirname "$(realpath "$0")")
 # The source and the result, 130 GB: needs CEF's automate-git.py and depot_tools in it.
@@ -54,4 +56,30 @@ compile() {
   say "compile exit $code, free $(df -h --output=avail . | tail -1)"
   return $code
 }
-case "${1:-all}" in fetch) fetch;; compile) compile;; all) fetch; compile;; esac
+fetch_mac() {
+  export DEPOT_TOOLS_UPDATE=0
+  say "fetch for macOS"
+  grep -q target_os chromium/.gclient || echo "target_os = ['linux', 'mac']" >> chromium/.gclient
+  (cd chromium && gclient sync --nohooks --no-history --shallow
+   cd src && python3 tools/update_pgo_profiles.py --target=mac-arm update --gs-url-base=chromium-optimization-profiles/pgo_profiles) > fetch-mac.log 2>&1
+  # What CEF's build files do not expect: macOS as the target of another system.
+  patch -p1 -R -s -f --dry-run -d chromium/src/cef < "$here/mac-cross.patch" > /dev/null || patch -p1 -d chromium/src/cef < "$here/mac-cross.patch"
+  say "fetch for macOS done"
+}
+compile_mac() {
+  export DEPOT_TOOLS_UPDATE=0 GN_OUT_CONFIGS=Release_GN_arm64 GN_DEFINES="${GN_DEFINES/use_sysroot=true/use_system_xcode=false enable_dsyms=false}"
+  local out=out/Release_GN_arm64_mac code=0
+  mkdir -p chromium/src/$out
+  # Widevine's checks: the tools that run here would have to have them, too, and cannot.
+  { python3 "$here/mac-args.py" chromium/src/cef
+    printf '%s\n' 'target_os="mac"' 'enable_cdm_host_verification=false' 'enable_cdm_storage_id=false' 'alternate_cdm_storage_id_key=""'; } > args-mac.gn
+  if ! cmp -s args-mac.gn chromium/src/$out/args.gn; then
+    say "configure for macOS"; cp args-mac.gn chromium/src/$out/args.gn; (cd chromium/src && gn gen $out) > configure-mac.log 2>&1
+  fi
+  say "compile for macOS start"
+  # On past failures: one run shows them all.
+  autoninja -k 0 -C chromium/src/$out cef_framework > compile-mac.log 2>&1 || code=$?
+  say "compile for macOS exit $code, free $(df -h --output=avail . | tail -1)"
+  return $code
+}
+case "${1:-all}" in fetch) fetch;; compile) compile;; all) fetch; compile;; fetch-mac) fetch_mac;; compile-mac) compile_mac;; esac
