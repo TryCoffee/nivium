@@ -13,21 +13,25 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+const MAC: bool = cfg!(target_os = "macos");
+
 /// Their folders in the config folder, their names, and who they are to the desktop's keyring.
 const BROWSERS: [(&str, &str, Owner); 7] = [
     ("BraveSoftware/Brave-Browser", "Brave", BRAVE),
     ("BraveSoftware/Brave-Origin", "Brave Origin", BRAVE),
     ("BraveSoftware/Brave-Origin-Nightly", "Brave Origin Nightly", BRAVE),
-    ("google-chrome", "Google Chrome", Owner { application: "chrome", wallet: &["Chrome"] }),
-    ("chromium", "Chromium", Owner { application: "chromium", wallet: &["Chromium"] }),
-    ("vivaldi", "Vivaldi", Owner { application: "vivaldi", wallet: &["Vivaldi", "Chrome"] }),
-    ("microsoft-edge", "Microsoft Edge", Owner { application: "microsoft-edge", wallet: &["Microsoft Edge", "Chromium"] }),
+    (if MAC { "Google/Chrome" } else { "google-chrome" }, "Google Chrome", Owner { application: "chrome", wallet: &["Chrome"] }),
+    (if MAC { "Chromium" } else { "chromium" }, "Chromium", Owner { application: "chromium", wallet: &["Chromium"] }),
+    (if MAC { "Vivaldi" } else { "vivaldi" }, "Vivaldi", Owner { application: "vivaldi", wallet: &["Vivaldi", "Chrome"] }),
+    (if MAC { "Microsoft Edge" } else { "microsoft-edge" }, "Microsoft Edge", Owner { application: "microsoft-edge", wallet: &["Microsoft Edge", "Chromium"] }),
 ];
 
 const BRAVE: Owner = Owner { application: "brave", wallet: &["Brave"] };
 
-/// Whose key it is: in the Secret Service, and in KWallet (some use the name of the browser they come from).
+/// Whose key it is: in the Secret Service, and in KWallet (some use the name of the browser they come from);
+/// in macOS's Keychain it is under the first of those names.
 #[derive(Debug, Clone, Copy)]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 struct Owner {
     application: &'static str,
     wallet: &'static [&'static str],
@@ -69,6 +73,9 @@ fn counted(n: usize, one: &str, many: &str) -> Option<String> {
 }
 
 fn config_dir() -> PathBuf {
+    if MAC {
+        return std::env::home_dir().unwrap_or_default().join("Library/Application Support");
+    }
     std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(".config"))
 }
 
@@ -279,7 +286,8 @@ fn rows<T>(file: &Path, sql: &str, parameters: &[i64], mut read: impl FnMut(&Con
     Ok(found)
 }
 
-/// A folder only we may enter, in memory, with a copy of a database. Gone with this value.
+/// A folder only we may enter, in memory (on macOS there is no such place: among the user's temporary
+/// files), with a copy of a database. Gone with this value.
 struct Copied(PathBuf);
 
 /// The folders' names begin with this, then comes our process number.
@@ -287,12 +295,15 @@ fn copies() -> String {
     format!("{}-import-", crate::ID)
 }
 
+fn temporary() -> Option<PathBuf> {
+    if MAC { Some(std::env::temp_dir()) } else { std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) }
+}
+
 impl Copied {
     fn of(file: &Path) -> Result<Self, Box<dyn Error>> {
         use std::os::unix::fs::DirBuilderExt;
         static NEXT: AtomicU32 = AtomicU32::new(0);
-        let runtime = std::env::var_os("XDG_RUNTIME_DIR").ok_or("no folder for temporary files")?;
-        let folder = Path::new(&runtime).join(format!("{}{}-{}", copies(), std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let folder = temporary().ok_or("no folder for temporary files")?.join(format!("{}{}-{}", copies(), std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         std::fs::DirBuilder::new().mode(0o700).create(&folder)?;
         let copy = Self(folder);
         // The changes not yet in the file itself lie next to it.
@@ -330,11 +341,12 @@ impl Drop for Copied {
 
 /// Deletes copies left by a browser that ended in the middle of reading them.
 fn clean_up() {
-    let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") else { return };
-    for entry in std::fs::read_dir(runtime).into_iter().flatten().flatten() {
+    let Some(folder) = temporary() else { return };
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let name = entry.file_name();
-        let Some(process) = name.to_str().and_then(|n| n.strip_prefix(&copies())?.split('-').next()) else { continue };
-        if !Path::new("/proc").join(process).exists() {
+        let Some(process) = name.to_str().and_then(|n| n.strip_prefix(&copies())?.split('-').next()?.parse().ok()) else { continue };
+        // SAFETY: no signal is sent, only asked whether one could be.
+        if unsafe { libc::kill(process, 0) } != 0 {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
@@ -345,11 +357,22 @@ fn clean_up() {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Keyring {
     /// KDE's own, by its version.
+    #[cfg(target_os = "linux")]
     KWallet(u8),
     /// The one common to all desktops.
+    #[cfg(target_os = "linux")]
     SecretService,
+    #[cfg(target_os = "macos")]
+    Keychain,
 }
 
+/// How passwords begin whose key is there, and how many rounds make that key of the secret.
+const KEPT: &[u8] = if MAC { b"v10" } else { b"v11" };
+const ROUNDS: u32 = if MAC { 1003 } else { 1 };
+
+#[cfg(target_os = "macos")]
+const KEYRINGS: [Keyring; 1] = [Keyring::Keychain];
+#[cfg(target_os = "linux")]
 const KEYRINGS: [Keyring; 3] = [Keyring::KWallet(6), Keyring::KWallet(5), Keyring::SecretService];
 
 /// Why passwords stay closed; the last one says the most.
@@ -363,12 +386,13 @@ enum Refusal {
 
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Refusal::Missing => "your desktop's keyring does not have their key",
-            Refusal::Unfit => "their key does not fit",
-            Refusal::Unusable => "your desktop's keyring cannot be used",
-            Refusal::Locked => "your desktop's keyring was not unlocked",
-        })
+        let keyring = passwords::KEYRING;
+        match self {
+            Refusal::Missing => write!(f, "{keyring} does not have their key"),
+            Refusal::Unfit => f.write_str("their key does not fit"),
+            Refusal::Unusable => write!(f, "{keyring} cannot be used"),
+            Refusal::Locked => write!(f, "{keyring} was not unlocked"),
+        }
     }
 }
 
@@ -382,7 +406,7 @@ impl Refusal {
 /// Asks one keyring after the other, only as long as there are passwords that need another key: each may
 /// have a question for the user. What they gave, and why none of it opens anything, if so.
 fn secrets(sealed: &[Sealed], mut ask: impl FnMut(Keyring) -> Result<Vec<Vec<u8>>, Refusal>) -> (Vec<Vec<u8>>, Option<Refusal>) {
-    let kept: Vec<&[u8]> = sealed.iter().filter_map(|l| l.password.strip_prefix(b"v11")).collect();
+    let kept: Vec<&[u8]> = sealed.iter().filter_map(|l| l.password.strip_prefix(KEPT)).collect();
     let closed = |secrets: &[Vec<u8>]| {
         let keys = kept_keys(secrets);
         kept.iter().filter(|p| unseal(p, &keys).is_none()).count()
@@ -408,15 +432,21 @@ fn secrets(sealed: &[Sealed], mut ask: impl FnMut(Keyring) -> Result<Vec<Vec<u8>
 impl Keyring {
     /// The secrets it has for this browser, or why we cannot have them.
     async fn secrets(self, owner: Owner) -> Result<Vec<Vec<u8>>, Refusal> {
-        // macOS keeps these keys in its Keychain: not read yet.
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = owner;
-            Err(Refusal::Missing)
-        }
-        #[cfg(target_os = "linux")]
         match self {
+            #[cfg(target_os = "macos")]
+            Keyring::Keychain => {
+                /// `errSecUserCanceled`, `errSecAuthFailed`: the user said no.
+                const NO: [i32; 2] = [-128, -25293];
+                let name = owner.wallet[0];
+                match crate::macos::secret(&format!("{name} Safe Storage"), name) {
+                    Ok(secret) => Ok(vec![secret.ok_or(Refusal::Missing)?]),
+                    Err(e) if NO.contains(&e.code()) => Err(Refusal::Locked),
+                    Err(e) => Err(Refusal::unusable(e)),
+                }
+            }
+            #[cfg(target_os = "linux")]
             Keyring::KWallet(version) => kwallet(version, owner.wallet).await.unwrap_or_else(|e| Err(Refusal::unusable(e))),
+            #[cfg(target_os = "linux")]
             Keyring::SecretService => secret_service(owner.application).await.map_err(|e| match e {
                 oo7::dbus::Error::Dismissed => Refusal::Locked,
                 e => Refusal::unusable(e),
@@ -508,8 +538,8 @@ fn unseal_all(sealed: Vec<Sealed>, secrets: &[Vec<u8>]) -> (Vec<Login>, usize) {
     for l in sealed {
         let id = (l.origin.clone(), l.username.clone());
         let password = match l.password.split_at_checked(3) {
+            Some((KEPT, rest)) => unseal(rest, &kept),
             Some((b"v10", rest)) => unseal(rest, &fixed),
-            Some((b"v11", rest)) => unseal(rest, &kept),
             _ => None,
         };
         match password {
@@ -533,7 +563,7 @@ fn kept_keys(secrets: &[Vec<u8>]) -> Vec<[u8; 16]> {
 
 fn key(secret: &[u8]) -> [u8; 16] {
     let mut key = [0; 16];
-    pbkdf2::pbkdf2_hmac::<sha1::Sha1>(secret, b"saltysalt", 1, &mut key);
+    pbkdf2::pbkdf2_hmac::<sha1::Sha1>(secret, b"saltysalt", ROUNDS, &mut key);
     key
 }
 
@@ -580,10 +610,22 @@ mod tests {
     // Made with openssl, K being the key of the secret ("peanuts", and the one in `decrypts`):
     //   K=$(openssl kdf -binary -keylen 16 -kdfopt digest:SHA1 -kdfopt pass:SECRET -kdfopt salt:saltysalt -kdfopt iter:1 PBKDF2 | xxd -p)
     //   printf %s TEXT | openssl enc -aes-128-cbc -K $K -iv 20202020202020202020202020202020 | base64
+    #[cfg(target_os = "linux")]
     const V10: &str = "5zbdQqMeUxHUUa3wlnFVwg==";
+    #[cfg(target_os = "linux")]
     const V11: &str = "AT/9oeyvak1fOioyxpwCu0vX2hZtZTnj1FTFG7gaLB8=";
+    #[cfg(target_os = "linux")]
     const SECRET: &[u8] = b"c2VjcmV0IG9mIGEgdGVzdA==";
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn decrypts_macos() {
+        // As below, with iter:1003, of the secret "SECRET".
+        let (open, failed) = unseal_all(vec![sealed("https://a.com", "me", "v10", "w5UIS8jW6feI9pTyoG1aFA==")], &[b"SECRET".to_vec()]);
+        assert_eq!((open[0].password.as_str(), failed), ("pass word", 0));
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn decrypts() {
         let all = || vec![sealed("https://a.com", "me", "v10", V10), sealed("https://b.org", "me", "v11", V11), sealed("https://c.net", "me", "v99", V10)];
@@ -597,6 +639,7 @@ mod tests {
         assert_eq!(key(b""), [0xd0, 0xd0, 0xec, 0x9c, 0x7d, 0x77, 0xd4, 0x3a, 0xc5, 0x41, 0x87, 0xfa, 0x48, 0x18, 0xd1, 0x7f]);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn asks_until_a_key_fits() {
         let all = || vec![sealed("https://a.com", "me", "v10", V10), sealed("https://b.org", "me", "v11", V11)];
@@ -622,6 +665,7 @@ mod tests {
         assert_eq!(import(vec![sealed("https://a.com", "me", "v10", V10)], [Err(Locked); 3]), (0, None, 1));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn one_login_per_site_and_name() {
         // A copy that does not open is no loss if another one does.

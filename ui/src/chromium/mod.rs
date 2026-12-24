@@ -423,6 +423,11 @@ pub fn start(clear: bool) -> Result<Started, String> {
 /// stay on the run loop after it has ended, and panic when CEF's last work runs it.
 #[cfg(target_os = "macos")]
 pub fn quit(clear: bool) {
+    // Asked again meanwhile: the first one ends the program.
+    static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if ASKED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
     mac_app::soon(move || {
         shutdown(clear);
         std::process::exit(0);

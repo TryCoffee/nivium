@@ -28,6 +28,10 @@ wrap_dialog_handler! {
             accept_descriptions: Option<&mut CefStringList>,
             callback: Option<&mut FileDialogCallback>,
         ) -> ::std::os::raw::c_int {
+            // On macOS Chromium shows the system's dialog itself.
+            if cfg!(target_os = "macos") {
+                return 0;
+            }
             let Some(callback) = callback.map(|c| c.clone()) else { return 0 };
             let strings = |l: Option<&mut CefStringList>| -> Vec<String> {
                 l.map(|l| std::mem::take(l).into_iter().filter(|s| !s.is_empty()).collect()).unwrap_or_default()

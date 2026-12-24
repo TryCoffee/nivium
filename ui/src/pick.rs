@@ -38,11 +38,8 @@ pub fn set_window(handle: Option<String>) {
     *WINDOW.lock().unwrap() = handle;
 }
 
-#[cfg(not(target_os = "linux"))]
-pub fn pick(_wanted: Wanted, done: impl FnOnce(Vec<PathBuf>) + Send + 'static) {
-    // No file dialog on macOS yet: as if the user cancelled.
-    std::thread::spawn(move || done(vec![]));
-}
+#[cfg(target_os = "macos")]
+pub use crate::macos::pick;
 
 /// Shows the dialog; `done` gets what was picked, nothing if it was cancelled, on another thread.
 #[cfg(target_os = "linux")]

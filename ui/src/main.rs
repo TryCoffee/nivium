@@ -18,6 +18,8 @@ mod import;
 mod desktop_file;
 mod keys;
 mod lists;
+#[cfg(target_os = "macos")]
+mod macos;
 mod motion;
 mod scene;
 mod scriptlets;
@@ -854,6 +856,13 @@ impl App {
                 return self.open_window(size, move |w, shared| w.fill(shared, vec![], url));
             }
             Message::Engine(_, EngineEvent::Extensions(list)) => self.shared.extensions = list,
+            #[cfg(target_os = "macos")]
+            Message::Engine(_, EngineEvent::Quit) => {
+                return match self.used() {
+                    Some(id) => self.quit(id),
+                    None => self.quit_now(),
+                };
+            }
             // Only to draw the windows again: the lists' page shows them.
             Message::Engine(_, EngineEvent::Rules) => {}
             Message::Engine(_, EngineEvent::WouldAsk(pages)) => {
@@ -2021,6 +2030,8 @@ impl Browser {
                     EngineEvent::Recording(on) => tab.recording = on,
                     EngineEvent::Permissions(list) => tab.permissions = list,
                     EngineEvent::Download(_) | EngineEvent::OpenedAgain(_) | EngineEvent::Extensions(_) | EngineEvent::Rules | EngineEvent::WouldAsk(_) | EngineEvent::NewWindow(_) => {}
+                    #[cfg(target_os = "macos")]
+                    EngineEvent::Quit => {}
                     EngineEvent::NothingToShow => {
                         // Back to the tab it was opened from, which is the one before.
                         tab.page = Page::NewTab;
@@ -2868,15 +2879,8 @@ fn toggle_site(list: &mut Vec<String>, site: String, on: bool) {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
-fn less_motion() -> impl iced::futures::Stream<Item = bool> {
-    iced::futures::stream::pending()
-}
-
-#[cfg(not(target_os = "linux"))]
-fn system_dark() -> impl iced::futures::Stream<Item = bool> {
-    iced::futures::stream::pending()
-}
+#[cfg(target_os = "macos")]
+use macos::{dark as system_dark, less_motion};
 
 /// Whether the desktop asks programs to move less, now and whenever that changes.
 #[cfg(target_os = "linux")]

@@ -653,7 +653,7 @@ impl Browser {
         let body = column![
             row![container(text(title).size(14)).width(Fill), icon_button(look, Icon::Close, 14.0).on_press(Message::SaveLogin(Some(false)))].align_y(Alignment::Center),
             row![icon(Icon::Key, look.muted, 14.0), text(name).size(13)].spacing(8).align_y(Alignment::Center),
-            text("Kept on this computer only, locked with your desktop's keyring.").size(11).color(look.muted),
+            text(format!("Kept on this computer only, locked with {}.", passwords::KEYRING)).size(11).color(look.muted),
             row![choice("Never for this site", None).style(look.row(false)), space().width(Fill), choice("Not now", Some(false)).style(look.row(false)), choice(if save.update { "Update" } else { "Save" }, Some(true)).style(look.primary())].spacing(8),
         ]
         .spacing(10);
@@ -664,7 +664,7 @@ impl Browser {
         let query = self.passwords_query.to_lowercase();
         let all: Vec<_> = passwords::all().into_iter().filter(|l| query.is_empty() || l.origin.to_lowercase().contains(&query) || l.username.to_lowercase().contains(&query)).collect();
         let status: Element<'_, Message> = match passwords::status() {
-            Ok(()) => text("Kept on this computer only, encrypted. The key is in your desktop's keyring.").size(12).color(look.muted).boxed(),
+            Ok(()) => text(format!("Kept on this computer only, encrypted. The key is in {}.", passwords::KEYRING)).size(12).color(look.muted).boxed(),
             Err(why) => text(format!("Passwords cannot be saved: {why}.")).size(12).color(look.danger).boxed(),
         };
         let search = text_input("Search passwords", &self.passwords_query).on_input(Message::PasswordsQuery).size(14).padding(10).style(look.input());

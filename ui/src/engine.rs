@@ -315,6 +315,9 @@ pub enum Event {
     Rules,
     /// The browser was started once more, with this address (not from a view).
     OpenedAgain(Option<String>),
+    /// The system asks the browser to quit: Cmd+Q, the Dock, logging out (not from a view).
+    #[cfg(target_os = "macos")]
+    Quit,
     /// The page uses the camera, the microphone or the screen right now, or has stopped.
     Recording(bool),
     /// What the page's site has been given (`true`) or refused.

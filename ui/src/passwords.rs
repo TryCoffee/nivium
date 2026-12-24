@@ -1,5 +1,5 @@
 //! Saved passwords, on this computer only: one file, encrypted with a key that the desktop's keyring
-//! (Secret Service: KWallet, GNOME Keyring) keeps. Without the keyring nothing is saved: a key next
+//! (Secret Service: KWallet, GNOME Keyring; on macOS the Keychain) keeps. Without the keyring nothing is saved: a key next
 //! to the file would protect nothing.
 
 use chacha20poly1305::aead::{Aead, KeyInit};
@@ -75,9 +75,24 @@ pub fn open(done: impl FnOnce() + Send + 'static) {
         .expect("passwords thread");
 }
 
-#[cfg(not(target_os = "linux"))]
-async fn key(_create: bool) -> Result<[u8; 32], String> {
-    Err("saved passwords do not work on macOS yet".into())
+/// The keyring, as the user knows it.
+pub const KEYRING: &str = if cfg!(target_os = "macos") { "your Keychain" } else { "your desktop's keyring" };
+
+#[cfg(target_os = "macos")]
+async fn key(create: bool) -> Result<[u8; 32], String> {
+    const NAME: &str = "saved passwords";
+    let no = |e: security_framework::base::Error| format!("the Keychain cannot be used ({e})");
+    if let Some(key) = crate::macos::secret(crate::ID, NAME).map_err(no)? {
+        return key.as_slice().try_into().map_err(|_| "the key in the Keychain is damaged".to_owned());
+    }
+    // A new key, only if there is no file it would have to open.
+    if !create || file().exists() {
+        return Err("the key to the saved passwords is no longer in the Keychain".into());
+    }
+    let mut key = [0; 32];
+    getrandom::fill(&mut key).map_err(|e| e.to_string())?;
+    crate::macos::keep_secret(crate::ID, NAME, &key).map_err(no)?;
+    Ok(key)
 }
 
 #[cfg(target_os = "linux")]

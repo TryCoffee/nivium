@@ -58,3 +58,5 @@ objc2 = "0.6"
 objc2-app-kit = "0.3"
 objc2-foundation = { version = "0.3", features = ["NSTimer", "NSRunLoop", "NSDate", "block2"] }
 block2 = "0.6"
+# The key to the saved passwords, in the Keychain.
+security-framework = "3.7"

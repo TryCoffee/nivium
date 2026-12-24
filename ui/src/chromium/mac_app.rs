@@ -1,9 +1,10 @@
 //! What CEF needs of the application on macOS: an `NSApplication` that says when it is handling an
 //! event, and its work done from a timer on the main run loop.
 
+use crate::engine::{Event, ViewId};
 use cef::application_mac::{CefAppProtocol, CrAppControlProtocol, CrAppProtocol};
 use objc2::rc::Retained;
-use objc2::runtime::Bool;
+use objc2::runtime::{AnyObject, Bool};
 use objc2::{ClassType, DefinedClass, define_class, msg_send};
 use objc2_app_kit::{NSApplication, NSEvent, NSEventType};
 use objc2_foundation::{NSRunLoop, NSRunLoopCommonModes, NSTimer};
@@ -29,6 +30,16 @@ define_class!(
             let was = self.ivars().replace(true);
             let _: () = unsafe { msg_send![super(self), sendEvent: event] };
             self.ivars().set(was);
+        }
+
+        /// Cmd+Q, the Dock's Quit, logging out: the windows close first, as they do when the browser
+        /// itself is asked to quit. Pages may have unsaved changes, and the tabs are kept.
+        #[unsafe(method(terminate:))]
+        fn terminate(&self, sender: Option<&AnyObject>) {
+            match super::get() {
+                Some(c) => c.shared.send(ViewId(0), Event::Quit),
+                None => unsafe { msg_send![super(self), terminate: sender] },
+            }
         }
     }
 
