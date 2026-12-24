@@ -17,4 +17,7 @@ The AppImage uses the libraries of your desktop (GTK's, NSS, GStreamer) and FUSE
 sandbox needs user namespaces, which Ubuntu 24.04 and newer forbid to programs without an AppArmor profile: there
 the AppImage starts only with the profile that `install.sh` adds.
 
+The browser tells you when there is a new version. The AppImage then updates itself when you press Update; for a package it
+shows the command to run.
+
 Video and sound in Servo tabs need GStreamer's base and good plugins, which most desktops have already.

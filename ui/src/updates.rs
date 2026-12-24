@@ -1,9 +1,13 @@
 //! Whether a newer version is out, from the project's releases on GitHub (Settings > General, "Check for
-//! updates"). At most once a day, the first time a minute after the start; nothing is installed, the user
-//! is only told, and where to get it. What was learnt is kept in `updates.json` in the data folder, so that
-//! a known release shows at once after a restart, and one put off stays put off.
+//! updates"). At most once a day, the first time a minute after the start; nothing is installed by itself: the
+//! user is told, once with a message and from then on by a dot on the menu button, and how to get it: an
+//! AppImage at the press of a button (`updating.rs`), a package with a command for a terminal. What was learnt is
+//! kept in `updates.json` in the data folder, so that a known release shows at once after a restart, and one
+//! put off stays put off.
 
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The running version.
@@ -23,25 +27,75 @@ pub struct Release {
     pub page: String,
     /// The AppImage among them, if there is one.
     pub appimage: Option<String>,
+    /// How many bytes that is.
+    #[serde(default)]
+    pub size: Option<u64>,
 }
 
 /// How this copy was installed, which decides how it is updated.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Installed {
-    AppImage,
-    /// From a package of the system's (Arch, Fedora, Debian).
-    Package,
+    /// This file, which the browser can put a new one in the place of.
+    AppImage(PathBuf),
+    /// An AppImage in a folder the user may not write in.
+    Elsewhere,
+    /// From a package of the system's (Arch, Fedora, Debian), with our package source.
+    Package(&'static str),
+    /// From a package got by hand: nothing brings it new versions yet.
+    Loose,
     /// Built from the source.
     Source,
 }
 
-pub fn installed() -> Installed {
-    if std::env::var_os("APPIMAGE").is_some() {
-        Installed::AppImage
-    } else if std::env::current_exe().is_ok_and(|e| e.starts_with("/usr/lib/the-browser")) {
-        Installed::Package
+/// Adds our package source, and installs the latest version from it (website/install.sh).
+pub const INSTALL: &str = "curl -fsSL https://trycoffee.github.io/the-browser/install.sh | sh";
+
+pub fn installed() -> &'static Installed {
+    static INSTALLED: LazyLock<Installed> = LazyLock::new(|| {
+        if let Some(file) = appimage() {
+            let folder = file.parent().and_then(|p| std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).ok());
+            // SAFETY: a call with a string that ends in 0.
+            let ours = folder.is_some_and(|f| unsafe { libc::access(f.as_ptr(), libc::W_OK) } == 0);
+            return if ours { Installed::AppImage(file) } else { Installed::Elsewhere };
+        }
+        match system() {
+            Some(root) => source(&root).map_or(Installed::Loose, Installed::Package),
+            None => Installed::Source,
+        }
+    });
+    &INSTALLED
+}
+
+/// The AppImage the browser runs from. `APPIMAGE` alone does not say that: a browser started by another program that
+/// is one (a chat's link) has that program's.
+pub fn appimage() -> Option<PathBuf> {
+    let mount = std::env::var_os("APPDIR").and_then(|d| std::fs::canonicalize(d).ok())?;
+    std::env::current_exe().ok().filter(|e| e.starts_with(mount))?;
+    // Behind a link, the file itself: the link stays.
+    std::env::var_os("APPIMAGE").and_then(|f| std::fs::canonicalize(f).ok()).filter(|f| f.is_file())
+}
+
+/// The system whose package this is.
+fn system() -> Option<PathBuf> {
+    #[cfg(feature = "fake-updates")]
+    if let Some(root) = std::env::var_os("THE_BROWSER_SYSTEM") {
+        return Some(root.into());
+    }
+    std::env::current_exe().is_ok_and(|e| e.starts_with("/usr/lib/the-browser")).then(|| "/".into())
+}
+
+/// The command that gets the new version from our package source, if the system has it (as website/install.sh
+/// writes it).
+fn source(root: &Path) -> Option<&'static str> {
+    if std::fs::read_to_string(root.join("etc/pacman.conf")).is_ok_and(|c| c.lines().any(|l| l.trim() == "[the-browser]")) {
+        // Arch updates as a whole or not at all.
+        Some("sudo pacman -Syu")
+    } else if root.join("etc/yum.repos.d/the-browser.repo").exists() {
+        Some("sudo dnf upgrade --refresh the-browser")
+    } else if root.join("etc/apt/sources.list.d/the-browser.sources").exists() {
+        Some("sudo apt update && sudo apt install --only-upgrade the-browser")
     } else {
-        Installed::Source
+        None
     }
 }
 
@@ -52,6 +106,9 @@ struct Kept {
     latest: Option<Release>,
     /// The version the user put off ("Not now").
     put_off: Option<String>,
+    /// The last version there was a message about.
+    #[serde(default)]
+    told: Option<String>,
 }
 
 impl Kept {
@@ -85,6 +142,17 @@ pub fn put_off(version: &str) {
     let mut kept = Kept::load();
     kept.put_off = Some(version.to_owned());
     kept.save();
+}
+
+/// Whether to show the message about this version: only the first time this is asked.
+pub fn tell(version: &str) -> bool {
+    let mut kept = Kept::load();
+    let first = kept.told.as_deref() != Some(version);
+    if first {
+        kept.told = Some(version.to_owned());
+        kept.save();
+    }
+    first
 }
 
 /// Asks once a day, while it runs; tells about a newer release whenever there is news.
@@ -134,8 +202,9 @@ fn release(answer: &serde_json::Value) -> Option<Release> {
     }
     let version = answer["tag_name"].as_str()?.trim_start_matches('v').to_owned();
     parse(&version)?;
-    let appimage = answer["assets"].as_array().into_iter().flatten().filter_map(|a| a["browser_download_url"].as_str()).find(|u| u.ends_with(".AppImage")).map(str::to_owned);
-    Some(Release { version, page: answer["html_url"].as_str()?.to_owned(), appimage })
+    let assets = answer["assets"].as_array().into_iter().flatten();
+    let (appimage, size) = assets.filter_map(|a| Some((a["browser_download_url"].as_str()?, a["size"].as_u64()))).find(|(u, _)| u.ends_with(".AppImage")).unzip();
+    Some(Release { version, page: answer["html_url"].as_str()?.to_owned(), appimage: appimage.map(str::to_owned), size: size.flatten() })
 }
 
 #[cfg(not(feature = "fake-updates"))]
@@ -185,8 +254,8 @@ mod tests {
     #[test]
     fn releases() {
         let answer = serde_json::json!({ "tag_name": "v0.2.0", "html_url": "https://example.com/r", "draft": false, "prerelease": false,
-            "assets": [{ "browser_download_url": "https://example.com/the-browser.deb" }, { "browser_download_url": "https://example.com/The_Browser.AppImage" }] });
-        assert_eq!(release(&answer), Some(Release { version: "0.2.0".into(), page: "https://example.com/r".into(), appimage: Some("https://example.com/The_Browser.AppImage".into()) }));
+            "assets": [{ "browser_download_url": "https://example.com/the-browser.deb" }, { "browser_download_url": "https://example.com/The_Browser.AppImage", "size": 308_000_000 }] });
+        assert_eq!(release(&answer), Some(Release { version: "0.2.0".into(), page: "https://example.com/r".into(), appimage: Some("https://example.com/The_Browser.AppImage".into()), size: Some(308_000_000) }));
         let mut pre = answer.clone();
         pre["prerelease"] = true.into();
         assert_eq!(release(&pre), None);
@@ -196,12 +265,39 @@ mod tests {
 
     #[test]
     fn put_off_until_a_newer_one() {
-        let release = |v: &str| Some(Release { version: v.into(), page: String::new(), appimage: None });
-        let kept = Kept { checked: None, latest: release("9.0.0"), put_off: Some("9.0.0".into()) };
+        let release = |v: &str| Some(Release { version: v.into(), page: String::new(), appimage: None, size: None });
+        let kept = Kept { latest: release("9.0.0"), put_off: Some("9.0.0".into()), ..Default::default() };
         assert_eq!(kept.news(), None);
         let kept = Kept { latest: release("9.0.1"), ..kept };
         assert_eq!(kept.news(), release("9.0.1"));
         let kept = Kept { latest: release(VERSION), put_off: None, ..kept };
         assert_eq!(kept.news(), None);
+    }
+
+    #[test]
+    fn what_0_1_1_kept() {
+        let kept: Kept = serde_json::from_str(r#"{"checked":5,"latest":{"version":"9.0.0","page":"p","appimage":"a"},"put_off":null}"#).unwrap();
+        assert_eq!((kept.told.as_deref(), kept.news().map(|r| r.version)), (None, Some("9.0.0".into())));
+    }
+
+    #[test]
+    fn the_command_of_each_system() {
+        let root = std::env::temp_dir().join(format!("the-browser-updates-{}", std::process::id()));
+        let made = |file: &str, text: &str| {
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+            std::fs::write(root.join(file), text).unwrap();
+            source(&root)
+        };
+        assert_eq!(made("etc/pacman.conf", "[options]\n[core]\n#[the-browser]\n"), None);
+        assert_eq!(made("etc/pacman.conf", "[options]\n\n[the-browser]\nSigLevel = Required\n"), Some("sudo pacman -Syu"));
+        assert!(made("etc/yum.repos.d/the-browser.repo", "").unwrap().contains("dnf upgrade"));
+        assert!(made("etc/apt/sources.list.d/the-browser.sources", "").unwrap().contains("apt install"));
+        // The installer writes just these.
+        let installer = include_str!("../../website/install.sh");
+        for l in ["PACMAN_CONF=/etc/pacman.conf", "DNF_REPO=/etc/yum.repos.d/the-browser.repo", "APT_SOURCE=/etc/apt/sources.list.d/the-browser.sources", "'[the-browser]\\nSigLevel"] {
+            assert!(installer.contains(l), "{l}");
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

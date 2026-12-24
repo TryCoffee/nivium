@@ -6,6 +6,8 @@ use crate::engine::{Answer, Ask, DialogKind, EngineKind, Extension, MenuItem, Pe
 use crate::icons::Icon;
 use crate::settings::{self, Drm, SearchEngine, StartPicture, ThemeChoice, WebsiteTheme};
 use crate::style::Look;
+use crate::updates::{INSTALL, Installed, Release, installed};
+use crate::updating::State as Updating;
 use crate::{ImportState, LoginMenu, Offer, SaveLogin, TabAction, TabMenu, passwords, places};
 use crate::{ADDRESS, Browser, Shared, Category, DIALOG, FIND, Message, NEW_TAB_SEARCH, Page, PageDialog, PageMenu, Popup, SETTINGS, SettingChange, Tab, address, blocker, certificate, clock, lists, motion, scene};
 use iced::widget::{
@@ -30,7 +32,12 @@ impl Browser {
         let look = app.look();
         // True glass: the page floats inside the frame.
         let inset = if look.glass && !self.fullscreen { Padding { top: 2.0, right: 8.0, bottom: 8.0, left: if app.settings.side_tabs { 2.0 } else { 8.0 } } } else { Padding::ZERO };
-        let page = container(self.page(app, look)).width(Fill).height(Fill).padding(inset).style(look.page());
+        let page = self.page(app, look);
+        let page = match self.update_box(app, look).filter(|_| !self.fullscreen) {
+            Some(update) => stack![page, update].boxed(),
+            None => page,
+        };
+        let page = container(page).width(Fill).height(Fill).padding(inset).style(look.page());
         let body: Element<'_, Message> = if self.fullscreen {
             page.boxed()
         } else if app.settings.side_tabs {
@@ -1132,8 +1139,13 @@ impl Browser {
             look,
             column![
                 app.update.as_ref().map(|u| {
-                    let label = text(format!("Update to {}", u.version)).size(13).color(look.accent).width(Fill);
-                    button(label).padding(Padding { top: 7.0, right: 10.0, bottom: 7.0, left: 10.0 }).width(Fill).style(look.row(false)).on_press(Message::OpenRelease(u.page.clone()))
+                    let label = match app.updating {
+                        Some(Updating::Getting(done)) => format!("Getting {}: {:.0}%", u.version, done * 100.0),
+                        Some(Updating::Ready) => format!("Restart to use {}", u.version),
+                        _ => format!("Update to {}", u.version),
+                    };
+                    let label = text(label).size(13).color(look.accent).width(Fill);
+                    button(label).padding(Padding { top: 7.0, right: 10.0, bottom: 7.0, left: 10.0 }).width(Fill).style(look.row(false)).on_press(Message::ShowUpdate(true))
                 }),
                 item("New tab", "Ctrl+T", Message::NewTab { private: false }),
                 item("New window", "Ctrl+N", Message::NewWindow),
@@ -1379,27 +1391,95 @@ impl Browser {
 impl Browser {
     /// The running version, whether to check for newer ones, and a newer one if it is out.
     fn update_lines<'a>(&'a self, app: &'a Shared, look: Look) -> Vec<Part<'a>> {
-        use crate::updates::{Installed, VERSION, installed};
-        let small = |label: &'static str, message: Message| button(text(label).size(13)).padding(Padding::from([6, 12])).style(look.row(false)).on_press(message);
         let mut lines = vec![
-            setting(look, format!("Version {VERSION}"), "", space().boxed()),
+            setting(look, format!("Version {}", crate::updates::VERSION), "", space().boxed()),
             setting(look, "Check for updates", "Once a day, the browser asks GitHub whether a newer version is out. GitHub sees your address, nothing else.",
                 motion::switch(look, app.settings.check_updates).on_toggle(|on| Message::Set(SettingChange::CheckUpdates(on))).boxed()),
         ];
         if let Some(u) = &app.update {
-            let (hint, download) = match installed() {
-                Installed::AppImage => ("Your AppImage can update itself (AppImageUpdate), or download the new one.", Some(u.appimage.clone().unwrap_or_else(|| u.page.clone()))),
-                Installed::Package => ("It comes with your system's updates if you installed the browser with its command. Its packages are on its page, too.", Some(u.page.clone())),
-                Installed::Source => ("Its source and what changed are on its page.", None),
-            };
-            let mut buttons = row![].spacing(8);
-            if let Some(url) = download {
-                buttons = buttons.push(small("Download", Message::OpenRelease(url)));
+            let offer = update_offer(app, u);
+            let command = offer.command;
+            lines.push(setting(look, update_title(app, u), offer.text.clone(), offer.buttons(look, false)));
+            if let Some(command) = command {
+                lines.push(Part::Other(self.update_command(look, command)));
             }
-            buttons = buttons.push(small("What's new", Message::OpenRelease(u.page.clone()))).push(small("Not now", Message::PutOffUpdate));
-            lines.push(setting(look, format!("{} {} is out", crate::NAME, u.version), hint, buttons.boxed()));
         }
         lines
+    }
+
+    /// The message about a newer version, on the page's corner below the menu button.
+    fn update_box<'a>(&'a self, app: &'a Shared, look: Look) -> Option<Element<'a, Message>> {
+        let u = app.update.as_ref().filter(|_| self.update_open)?;
+        let offer = update_offer(app, u);
+        let done = if let Some(Updating::Getting(done)) = app.updating { Some(done) } else { None };
+        let body = column![
+            row![container(text(update_title(app, u)).size(14)).width(Fill), icon_button(look, Icon::Close, 14.0).on_press(Message::ShowUpdate(false))].align_y(Alignment::Center),
+            text(offer.text.clone()).size(12).color(look.muted),
+            offer.command.map(|c| self.update_command(look, c)),
+            done.map(|d| motion::progress(Some(d), look.accent, 0).boxed()),
+            offer.buttons(look, true),
+        ]
+        .spacing(10);
+        // Below the search on the page, which has the same corner.
+        let top = if self.find.is_some() { 70.0 } else { 12.0 };
+        Some(container(popup_box(look, body, 400.0)).align_right(Fill).padding(Padding { top, right: 12.0, bottom: 12.0, left: 12.0 }).boxed())
+    }
+
+    fn update_command<'a>(&self, look: Look, command: &'static str) -> Element<'a, Message> {
+        let copy = button(text(if self.update_copied { "Copied" } else { "Copy" }).size(12)).padding(Padding::from([4, 8])).style(look.row(false)).on_press(Message::CopyUpdateCommand(command));
+        container(row![text(command).size(12).font(iced::Font::MONOSPACE).width(Fill), copy].spacing(8).align_y(Alignment::Center)).padding(8).style(look.card()).boxed()
+    }
+}
+
+/// How this copy gets a newer version: in words, with a command for a terminal, with buttons (the last one is the
+/// one to press, if it says so).
+struct UpdateOffer {
+    text: String,
+    command: Option<&'static str>,
+    buttons: Vec<(&'static str, Message)>,
+    main: bool,
+}
+
+fn update_title(app: &Shared, u: &Release) -> String {
+    format!("{} {} is {}", crate::NAME, u.version, if app.updating == Some(Updating::Ready) { "ready" } else { "out" })
+}
+
+fn update_offer(app: &Shared, u: &Release) -> UpdateOffer {
+    let new = ("What's new", Message::OpenRelease(u.page.clone()));
+    let later = ("Not now", Message::PutOffUpdate);
+    let (text, command, buttons, main) = match (installed(), &app.updating) {
+        (Installed::AppImage(_), Some(Updating::Getting(done))) => (format!("Downloading: {:.0}%. You can go on browsing.", done * 100.0), None, vec![("Cancel", Message::StopUpdate)], false),
+        (Installed::AppImage(_), Some(Updating::Ready)) => ("The next time you open the browser, it is the new version.".into(), None, vec![("Restart now", Message::RestartUpdated)], true),
+        (Installed::AppImage(_), Some(Updating::Failed(why))) => ((*why).into(), None, vec![new, later, ("Try again", Message::GetUpdate)], true),
+        (Installed::AppImage(_), None) => {
+            let size = u.size.map(|s| format!(" {} MB", s / 1_000_000)).unwrap_or_default();
+            (format!("Downloads{size} while you go on browsing. The next time you open the browser, it is the new version."), None, vec![new, later, ("Update", Message::GetUpdate)], true)
+        }
+        (Installed::Elsewhere, _) => {
+            let file = u.appimage.clone().unwrap_or_else(|| u.page.clone());
+            ("The browser may not change the file it runs from. Download the new one and put it in its place.".into(), None, vec![new, later, ("Download", Message::OpenRelease(file))], true)
+        }
+        (Installed::Package(command), _) => ("It comes with your system's updates. To have it now, run this in a terminal, then restart the browser:".into(), Some(*command), vec![new, later], false),
+        (Installed::Loose, _) => ("Run this in a terminal, then restart the browser. Later versions come with your system's updates:".into(), Some(INSTALL), vec![new, later], false),
+        (Installed::Source, _) => ("Its source and what changed are on its page.".into(), None, vec![new, later], false),
+    };
+    UpdateOffer { text, command, buttons, main }
+}
+
+impl UpdateOffer {
+    /// `wide`: over the whole width, the main one at its end. "Cancel" is at the other: "Restart now" takes its place
+    /// at any moment, and must not be under a pointer that was about to press it.
+    fn buttons<'a>(self, look: Look, wide: bool) -> Element<'a, Message> {
+        let last = self.buttons.len() - 1;
+        let mut line = row![].spacing(8);
+        for (i, (label, message)) in self.buttons.into_iter().enumerate() {
+            if wide && (i == 1 || last == 0 && self.main) {
+                line = line.push(space().width(Fill).boxed());
+            }
+            let label = button(text(label).size(13)).padding(Padding::from([6, 14])).on_press(message);
+            line = line.push(if self.main && i == last { label.style(look.primary()).boxed() } else { label.style(look.row(false)).boxed() });
+        }
+        line.boxed()
     }
 }
 

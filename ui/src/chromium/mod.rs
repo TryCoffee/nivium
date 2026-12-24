@@ -11,6 +11,7 @@ mod desktop;
 mod devtools;
 mod download;
 mod extensions;
+pub mod fetch;
 mod hide;
 mod leave;
 pub mod label;

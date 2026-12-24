@@ -31,6 +31,7 @@ mod settings;
 mod site;
 mod style;
 mod updates;
+mod updating;
 mod view;
 
 use engine::{Command, EngineKind, Engines, Event as EngineEvent, ViewId};
@@ -382,6 +383,12 @@ pub struct Shared {
     pub quit_asked: bool,
     /// A newer version that is out, the user not having put it off.
     pub update: Option<updates::Release>,
+    /// How far the browser is with getting it, once asked to (an AppImage).
+    pub updating: Option<updating::State>,
+    /// Stops that.
+    updating_stop: Option<iced::task::Handle>,
+    /// Quitting is for starting again, as the new version.
+    restart: bool,
     engines: Engines,
     /// Recently closed (not private) tabs and windows, newest last.
     closed: Vec<Closed>,
@@ -456,6 +463,9 @@ pub struct Browser {
     /// The address bar's text while the user edits it.
     pub editing: Option<String>,
     pub popup: Option<Popup>,
+    /// The message about a newer version is on the page; its command was copied.
+    pub update_open: bool,
+    pub update_copied: bool,
     pub find: Option<Find>,
     pub maximized: bool,
     /// The pointer over the title bar's empty part, and, while the button is held there, where
@@ -610,6 +620,15 @@ pub enum Message {
     OpenRelease(String),
     /// "Not now": this version is not shown again.
     PutOffUpdate,
+    /// The message about it, from the menu; closing it leaves the dot.
+    ShowUpdate(bool),
+    CopyUpdateCommand(&'static str),
+    /// Gets the new AppImage and puts it in place of this one.
+    GetUpdate,
+    StopUpdate,
+    Updating(updating::State),
+    /// Quits and starts the new version, with the same tabs.
+    RestartUpdated,
 
     /// Opens the settings, or brings them to the front, at this category.
     OpenSettings(Category),
@@ -742,7 +761,8 @@ impl App {
             places::forget_history();
         }
         let mut url = std::env::args().nth(1).map(|a| address::resolve(&a, shared.settings.search));
-        let kept = if shared.settings.restore_tabs && !shared.settings.clear_on_exit { session::take() } else { session::forget(); Default::default() };
+        let kept = if shared.settings.clear_on_exit { session::forget(); Default::default() } else { session::take(shared.settings.restore_tabs) };
+        updating::tidy();
         shared.closed = kept.closed.into_iter().map(Closed::Window).collect();
         let mut windows = kept.windows;
         if windows.is_empty() {
@@ -757,7 +777,18 @@ impl App {
             let url = url.take_if(|_| i == last);
             tasks.push(app.open_window(FIRST_SIZE, move |w, shared| w.fill(shared, tabs, url)));
         }
+        app.tell_update();
         (app, Task::batch(tasks))
+    }
+
+    /// The message about a newer version, once for each, in the window used last.
+    fn tell_update(&mut self) {
+        if let Some(update) = &self.shared.update
+            && let Some(w) = self.used().and_then(|id| self.windows.get_mut(&id))
+            && updates::tell(&update.version)
+        {
+            w.update_open = true;
+        }
     }
 
     /// Opens a window of this size; `fill` gives it its first tabs.
@@ -909,7 +940,16 @@ impl App {
                 }
             }
             Message::SceneShown => self.shared.scene_before = None,
-            Message::UpdateFound(release) => self.shared.update = Some(release).filter(|_| self.shared.settings.check_updates),
+            Message::UpdateFound(release) => {
+                let s = &mut self.shared;
+                // Not while one is on its way: what was said about that one would then be about this.
+                if s.settings.check_updates && !matches!(s.updating, Some(updating::State::Getting(_) | updating::State::Ready)) {
+                    (s.update, s.updating) = (Some(release), None);
+                    self.tell_update();
+                }
+            }
+            // A last word may come after it was stopped.
+            Message::Updating(state) if self.shared.updating.is_some() => self.shared.updating = Some(state),
             _ => {}
         }
         Task::none()
@@ -935,9 +975,22 @@ impl App {
             Message::Stayed => {
                 // Ctrl+Q stops; the windows it closed already come back with Ctrl+Shift+T.
                 self.quitting = None;
+                self.shared.restart = false;
                 Task::none()
             }
             Message::Quit => self.quit(id),
+            Message::RestartUpdated => {
+                self.shared.restart = true;
+                self.quit(id)
+            }
+            // The browser's, not this window's, which may close meanwhile.
+            Message::GetUpdate => {
+                let s = &mut self.shared;
+                let Some(update) = s.update.clone().filter(|_| !matches!(s.updating, Some(updating::State::Getting(_) | updating::State::Ready))) else { return Task::none() };
+                let (get, stop) = Task::run(updating::get(update), Message::Updating).abortable();
+                (s.updating, s.updating_stop) = (Some(updating::State::Getting(0.0)), Some(stop));
+                get
+            }
             // Let go over another window, perhaps: the drag is the window's where it began.
             Message::TabDragEnd => {
                 let id = self.windows.iter().find(|(_, w)| w.dragging.is_some()).map_or(id, |(id, _)| *id);
@@ -1032,6 +1085,7 @@ impl App {
         let s = &mut self.shared;
         if !s.quit_asked && s.downloads.iter().any(|d| d.state == downloads::State::Running) {
             s.quit_asked = true;
+            s.restart = false;
             if let Some(w) = self.windows.get_mut(&from) {
                 w.popup = Some(Popup::Downloads);
             }
@@ -1074,15 +1128,19 @@ impl App {
         }
         places::flush();
         let s = &mut self.shared;
-        if s.settings.restore_tabs && !s.settings.clear_on_exit {
+        if (s.settings.restore_tabs || s.restart) && !s.settings.clear_on_exit {
             let closed: Vec<_> = s.closed.iter().filter_map(|c| if let Closed::Window(tabs) = c { Some(tabs.clone()) } else { None }).collect();
-            session::save(&windows, &closed);
+            session::save(&windows, &closed, s.restart);
         } else {
             session::forget();
         }
         if s.settings.clear_on_exit {
             places::forget_history();
             places::flush();
+        }
+        updating::tidy();
+        if s.restart {
+            updating::start_after_this();
         }
         s.engines.close_all();
         if let Some(c) = chromium::get() {
@@ -1135,6 +1193,9 @@ impl Shared {
             downloads_news: false,
             quit_asked: false,
             update: None,
+            updating: None,
+            updating_stop: None,
+            restart: false,
             engines,
             closed: vec![],
             settings,
@@ -1142,6 +1203,13 @@ impl Shared {
             page_clipboard: None,
             next_tab: 1,
         }
+    }
+
+    fn stop_update(&mut self) {
+        if let Some(stop) = self.updating_stop.take() {
+            stop.abort();
+        }
+        self.updating = None;
     }
 
     pub fn look(&self) -> Look {
@@ -1269,6 +1337,8 @@ impl Browser {
             quitting: None,
             editing: None,
             popup: None,
+            update_open: false,
+            update_copied: false,
             find: None,
             maximized: false,
             grip_at: None,
@@ -1839,7 +1909,7 @@ impl Browser {
         // The page lies on top of our window only while it is there and nothing of ours is over it.
         // Fullscreen: a page over all of our window would leave it unseen, and the desktop then stops
         // giving it frames (seen with sway): beneath it, the page still shows through the hole.
-        let covered = page.is_none_or(|_| tab.painted.is_none()) || drawn || offering || self.tab_menu.is_some() || self.fullscreen || tab.login_menu.is_some() || tab.save_login.is_some() || self.popup.is_some() || self.find.is_some() || !tab.asks.is_empty() || self.side_over;
+        let covered = page.is_none_or(|_| tab.painted.is_none()) || drawn || offering || self.tab_menu.is_some() || self.fullscreen || self.update_open && app.update.is_some() || tab.login_menu.is_some() || tab.save_login.is_some() || self.popup.is_some() || self.find.is_some() || !tab.asks.is_empty() || self.side_over;
         let front = tab.asks.first().map(|a| a.id).filter(|_| tab.page == Page::Web);
         if self.asking.map(|a| a.0) != front {
             self.asking = front.map(|id| (id, std::time::Instant::now()));
@@ -2393,6 +2463,8 @@ impl Browser {
             Message::Toggle(popup) => {
                 self.popup = if self.popup == Some(popup) { None } else { Some(popup) };
                 app.quit_asked = false;
+                // The menu says it, too, and in the same place.
+                self.update_open &= popup != Popup::Menu;
                 if popup == Popup::Downloads {
                     app.downloads_news = false;
                 }
@@ -2578,10 +2650,21 @@ impl Browser {
                 return self.open_like(app, url, false, None);
             }
             Message::PutOffUpdate => {
+                self.update_open = false;
+                app.stop_update();
                 if let Some(update) = app.update.take() {
                     updates::put_off(&update.version);
                 }
             }
+            Message::ShowUpdate(on) => {
+                self.popup = None;
+                (self.update_open, self.update_copied) = (on, false);
+            }
+            Message::CopyUpdateCommand(command) => {
+                self.update_copied = true;
+                return iced::clipboard::write(command.to_owned()).discard();
+            }
+            Message::StopUpdate => app.stop_update(),
             Message::OpenNew(url) => {
                 if let Some(i) = self.tabs.iter().position(|t| t.page == Page::Web && t.url == url) {
                     self.select(app, i);
@@ -2663,6 +2746,9 @@ impl Browser {
                         s.check_updates = on;
                         // Off: no word of it any more, either.
                         app.update = app.update.take().filter(|_| on);
+                        if !on {
+                            app.stop_update();
+                        }
                     }
                     SettingChange::StartPicture(settings::StartPicture::Own) => {
                         let wanted = pick::Wanted { kind: pick::Kind::File, title: "Picture for the start page".into(), name: String::new(), accept: vec!["image/*".into()], label: "Pictures".into() };
@@ -2693,7 +2779,7 @@ impl Browser {
                 app.save();
             }
             // The App's.
-            Message::In(..) | Message::NewWindow | Message::CloseWindow | Message::PagesGone | Message::Stayed | Message::Quit | Message::LessMotion(_) | Message::SystemDark(_) | Message::Minute | Message::Scene(..) | Message::SceneShown | Message::UpdateFound(_) => {}
+            Message::In(..) | Message::NewWindow | Message::CloseWindow | Message::PagesGone | Message::Stayed | Message::Quit | Message::LessMotion(_) | Message::SystemDark(_) | Message::Minute | Message::Scene(..) | Message::SceneShown | Message::UpdateFound(_) | Message::GetUpdate | Message::Updating(_) | Message::RestartUpdated => {}
             Message::GripPress => self.grip_held = Some(self.grip_at),
             Message::GripRelease => self.grip_held = None,
             Message::GripMove(at) => {

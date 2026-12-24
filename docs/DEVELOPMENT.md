@@ -156,11 +156,22 @@ How The Browser is built, why it is built that way, and how to test it. For what
   is told before one comes (`ToCompositor::DevTools`). "Leave this page?" is a question of ours.
 - `ui/src/updates.rs`: whether a newer version is out, from the GitHub releases (Settings > General, on by default):
   once a day, the first time a minute after the start, over Chromium's network stack without cookies; drafts,
-  prereleases and a 404 (the project still private) say nothing. Nothing is installed: a dot on the menu button,
-  "Update to VERSION" in the menu, and a line in the settings with what fits how it was installed (AppImage,
-  package, source). Kept in `updates.json` in the data folder. A build with the feature `fake-updates` asks where
-  `THE_BROWSER_RELEASES` says; the kit's server has `/release?VERSION`, and its configs switch the check off
-  unless a test switches it on.
+  prereleases and a 404 (the project still private) say nothing. Nothing is installed by itself: a message on the
+  page, once for each version, a dot on the menu button, "Update to VERSION" in the menu, which brings the message
+  back, and a line in the settings. What they offer fits how the browser was installed: a package gets the command
+  for a terminal, by the package source that `install.sh` left on the system (none: `install.sh` itself), an
+  AppImage a button. Kept in `updates.json` in the data folder.
+- `ui/src/updating.rs`: that button. The new AppImage is written next to the old one, checked (the release's
+  `SHA256SUMS`, signed with `website/the-browser.asc`; the version is in the file's name there, so an old release cannot pass for
+  a new one) and renamed over it: the running browser keeps its own file, the path stays (Ubuntu's AppArmor
+  profile and menu entries name it), and the next start is the new version. "Restart now" brings the tabs back whatever
+  the settings say. Only the AppImage the browser really runs from: `APPIMAGE` alone may be that of the program that
+  started it. The signature must be RSA with SHA-512 (`publish.sh` asks gpg for that); a new signing key needs a release
+  signed with the old one first.
+- A build with the feature `fake-updates` asks where `THE_BROWSER_RELEASES` says, takes the key in
+  `THE_BROWSER_KEY`, and is the package of the system under `THE_BROWSER_SYSTEM`; the kit's server has
+  `/release?VERSION` and `/files/`, and its configs switch the check off unless a test switches it on
+  (`testing/kit/update.sh`).
 - `ui/src/places.rs`: history and bookmarks for every engine, `$XDG_DATA_HOME/browser/places.json`,
   written every few seconds off the UI thread. Private tabs record nothing; "clear data on exit" clears
   history (not bookmarks) on quit and again at the next start. The address bar's list (`Offer`): open

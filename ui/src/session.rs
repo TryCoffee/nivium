@@ -20,6 +20,9 @@ enum File {
         windows: Vec<Vec<Saved>>,
         #[serde(default)]
         closed: Vec<Vec<Saved>>,
+        /// The browser restarts for an update: they come back whatever the settings say.
+        #[serde(default)]
+        again: bool,
     },
     Tabs(Vec<Saved>),
 }
@@ -40,26 +43,27 @@ pub struct Kept {
 const CLOSED: usize = 10;
 
 /// The tabs of each window, in the order of the windows; closed ones, the last closed last.
-pub fn save(windows: &[Vec<Saved>], closed: &[Vec<Saved>]) {
+pub fn save(windows: &[Vec<Saved>], closed: &[Vec<Saved>], again: bool) {
     let closed = &closed[closed.len().saturating_sub(CLOSED)..];
-    let data = serde_json::to_vec(&serde_json::json!({ "windows": windows, "closed": closed })).unwrap_or_default();
+    let data = serde_json::to_vec(&serde_json::json!({ "windows": windows, "closed": closed, "again": again })).unwrap_or_default();
     if let Err(e) = std::fs::write(file(), data) {
         eprintln!("the open tabs were not kept: {e}");
     }
 }
 
-/// What was kept last time, once: the file goes.
-pub fn take() -> Kept {
-    let windows = std::fs::read(file()).map(|d| read(&d)).unwrap_or_default();
+/// What was kept last time, once: the file goes. Not `wanted` (by the settings), only after a restart for an update.
+pub fn take(wanted: bool) -> Kept {
+    let kept = std::fs::read(file()).map(|d| read(&d, wanted)).unwrap_or_default();
     forget();
-    windows
+    kept
 }
 
-fn read(data: &[u8]) -> Kept {
+fn read(data: &[u8], wanted: bool) -> Kept {
     let full = |all: Vec<Vec<Saved>>| all.into_iter().filter(|w| !w.is_empty()).collect();
     match serde_json::from_slice(data) {
-        Ok(File::Windows { windows, closed }) => Kept { windows: full(windows), closed: full(closed) },
-        Ok(File::Tabs(tabs)) if !tabs.is_empty() => Kept { windows: vec![tabs], closed: vec![] },
+        Ok(File::Windows { again, .. }) if !wanted && !again => Kept::default(),
+        Ok(File::Windows { windows, closed, .. }) => Kept { windows: full(windows), closed: full(closed) },
+        Ok(File::Tabs(tabs)) if wanted && !tabs.is_empty() => Kept { windows: vec![tabs], closed: vec![] },
         _ => Kept::default(),
     }
 }
@@ -80,16 +84,19 @@ mod tests {
     fn windows_and_the_old_format() {
         let windows = vec![vec![tab("https://a.example/"), tab("https://b.example/")], vec![tab("https://c.example/")]];
         let data = serde_json::to_vec(&serde_json::json!({ "windows": windows })).unwrap();
-        assert_eq!(read(&data).windows, windows);
+        assert_eq!(read(&data, true).windows, windows);
         // With windows closed before; the last ones closed only.
         let many: Vec<_> = (0..12).map(|i| vec![tab(&format!("https://{i}.example/"))]).collect();
         let data = serde_json::to_vec(&serde_json::json!({ "windows": Vec::<Vec<Saved>>::new(), "closed": &many[2..] })).unwrap();
-        assert_eq!(read(&data), Kept { windows: vec![], closed: many[2..].to_vec() });
+        assert_eq!(read(&data, true), Kept { windows: vec![], closed: many[2..].to_vec() });
         // Written by a version with one window.
         let old = br#"[{"url":"https://a.example/","engine":"Servo","pinned":true}]"#;
-        assert_eq!(read(old).windows, vec![vec![Saved { url: "https://a.example/".into(), engine: EngineKind::Servo, pinned: true }]]);
-        assert_eq!(read(b"[]"), Kept::default());
-        assert_eq!(read(br#"{"windows":[[],[]]}"#), Kept::default());
-        assert_eq!(read(b"nonsense"), Kept::default());
+        assert_eq!(read(old, true).windows, vec![vec![Saved { url: "https://a.example/".into(), engine: EngineKind::Servo, pinned: true }]]);
+        assert_eq!(read(b"[]", true), Kept::default());
+        assert_eq!(read(br#"{"windows":[[],[]]}"#, true), Kept::default());
+        assert_eq!(read(b"nonsense", true), Kept::default());
+        // Not wanted by the settings: only after a restart for an update.
+        let kept = |again: bool| read(&serde_json::to_vec(&serde_json::json!({ "windows": windows, "closed": [], "again": again })).unwrap(), false).windows;
+        assert_eq!((kept(false), kept(true)), (vec![], windows.clone()));
     }
 }

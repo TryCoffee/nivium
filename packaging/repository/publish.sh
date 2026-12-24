@@ -31,7 +31,8 @@ if ! rpm -qp --qf '%{RSAHEADER:pgpsig}%{SIGPGP:pgpsig}\n' "$rpm" 2>/dev/null | g
     sha256sum --quiet -c --ignore-missing SHA256SUMS
     gh release upload "$tag" --repo "$repo" --clobber "$rpm" SHA256SUMS
 fi
-sign --armor --detach-sign --output SHA256SUMS.asc SHA256SUMS
+# SHA-512: the browser takes no other (ui/src/updating.rs).
+sign --digest-algo SHA512 --armor --detach-sign --output SHA256SUMS.asc SHA256SUMS
 gh release upload "$tag" --repo "$repo" --clobber SHA256SUMS.asc
 if [ "$(gh release view "$tag" --repo "$repo" --json isDraft --jq .isDraft)" = true ]; then
     gh release edit "$tag" --repo "$repo" --draft=false > /dev/null; echo "   published"

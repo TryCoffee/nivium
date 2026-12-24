@@ -701,6 +701,7 @@ dependencies = [
  "image",
  "landlock",
  "libc",
+ "num-bigint-dig",
  "oo7",
  "pbkdf2",
  "raw-window-handle",
