@@ -3,6 +3,7 @@
 # and lays out what every package installs.
 #   /src   the source tree (read-only; engines/servo/patched laid out by patch.sh beforehand)
 #   /cef   our CEF build: Release/, Resources/, include/ ... (read-only)
+#   /ladybird  Ladybird's engine as packaging/ladybird/build.sh lays it out (read-only)
 #   /cargo cargo's downloads, kept between builds
 #   /target the build folders, kept between builds
 #   /out   gets root/ (the installed tree, under /usr), debug/ and needed.txt (the libraries it needs)
@@ -36,6 +37,10 @@ chmod 755 "$lib"/browser "$lib"/browser-servo "$lib"/*.so* "$lib"/chrome-sandbox
 chmod 644 "$lib"/*.json "$lib"/*.bin "$lib"/*.dat "$lib"/*.pak "$lib"/locales/*.pak
 ln -s ../lib/the-browser/browser "$root/usr/bin/the-browser"
 
+# Ladybird, with the libraries of its own; the browser looks for its helper beside itself.
+cp -a /ladybird "$lib/ladybird"
+ln -s ladybird/bin/browser-ladybird "$lib/browser-ladybird"
+
 # Desktop entry, icons, AppStream metadata.
 share=$root/usr/share; id=io.github.trycoffee.TheBrowser
 install -Dm644 packaging/linux/$id.desktop "$share/applications/$id.desktop"
@@ -53,12 +58,18 @@ mkdir -p /out/licenses
 cp LICENSE /out/licenses/LICENSE
 cp /cef/LICENSE.txt /out/licenses/CEF-LICENSE.txt
 cp /cef/CREDITS.html /out/licenses/CHROMIUM-CREDITS.html
+# Ladybird's (BSD-2-Clause) with those of what it is built of, and Qt's (LGPL-3.0), which comes with it.
+cp /src/packaging/ladybird/LICENSES-Qt.txt /out/licenses/QT-LICENSE.txt
+cp "$lib/ladybird/LICENSES.txt" /out/licenses/LADYBIRD-CREDITS.txt
 
 # The libraries the programs need from the system: all but our own and the C library's loader.
 find "$lib" -type f \( -name '*.so*' -o -perm -u+x \) -exec sh -c 'file -b "$1" | grep -q ELF && readelf -d "$1"' _ {} \; \
-    | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | sort -u | grep -vxE 'libcef\.so|libvulkan\.so\.1' > /out/needed.txt
+    | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | sort -u | grep -vxFf <(find "$lib" -name '*.so*' -printf '%f\n') > /out/needed.txt
+# Those we bring ourselves.
+find "$lib" -name '*.so*' -printf '%f\n' | sort -u > /out/bundled.txt
 # The oldest C library the programs run on.
-for f in "$lib"/browser "$lib"/browser-servo "$lib"/*.so*; do
+for f in "$lib"/browser "$lib"/browser-servo "$lib"/*.so* "$lib"/ladybird/{bin,libexec}/* "$lib"/ladybird/lib/*.so*; do
+    [ -f "$f" ] || continue
     echo "$(basename "$f") $(objdump -T "$f" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)"
 done > /out/glibc.txt
 cat /out/glibc.txt

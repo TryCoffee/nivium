@@ -1,6 +1,6 @@
 [package]
 name = "browser"
-version = "0.1.0"
+version = "0.1.1"
 edition.workspace = true
 license.workspace = true
 publish = false
@@ -41,6 +41,8 @@ raw-window-handle = "0.6"
 
 # Our Wayland compositor and the desktop.
 [target.'cfg(target_os = "linux")'.dependencies]
+# Locking Ladybird's helper into the files it needs.
+landlock = "0.4.8"
 smithay = { git = "https://github.com/Smithay/smithay", rev = "385347e83565e46de0379283e0e8209a4b6bcd55", default-features = false, features = ["wayland_frontend", "backend_drm"] }
 # Passing pages on to the desktop, over the UI's own (libwayland) connection.
 wayland-client = { version = "0.31", features = ["system"] }

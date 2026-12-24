@@ -38,6 +38,8 @@ pub enum ToHelper {
     Picked { view: u64, id: u64, item: Option<usize> },
     /// A [`FromHelper::Dialog`] was closed: with OK (and the text typed), or cancelled.
     Answered { view: u64, id: u64, text: Option<String> },
+    /// Stop a [`FromHelper::Download`].
+    CancelDownload(u64),
     /// Files for a [`FromHelper::Files`]; none: cancelled.
     Files { view: u64, id: u64, paths: Vec<std::path::PathBuf> },
 }
@@ -61,6 +63,10 @@ pub enum FromHelper {
     /// The page opened a dropdown or a menu, which the browser draws: at this box on the page, in
     /// pixels.
     Menu { view: u64, id: u64, at: [i32; 4], items: Vec<Item> },
+    /// The site's icon: a PNG, hexadecimal.
+    Icon(u64, String),
+    /// A download began, got further or ended. `state`: "running", "done", "cancelled" or "failed".
+    Download { id: u64, path: std::path::PathBuf, received: u64, total: Option<u64>, state: String },
     /// alert(), confirm() or prompt().
     Dialog { view: u64, id: u64, kind: DialogKind, message: String },
     Files { view: u64, id: u64, many: bool, folder: bool, extensions: Vec<String> },

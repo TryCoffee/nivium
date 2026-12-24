@@ -57,6 +57,8 @@ impl File {
 const CHOSEN_PREFIX: &str = "list-";
 /// Which of the files here are in use, and the user's own rules: for engine helpers, too.
 const INDEX: &str = "in-use.json";
+/// All the rules in use as one list, for Ladybird, which blocks with its own copy of the same library.
+const COMBINED: &str = "combined.txt";
 
 /// The chosen lists, and the user's own rules.
 static CHOSEN: Mutex<(Vec<File>, Vec<String>)> = Mutex::new((vec![], vec![]));
@@ -381,6 +383,7 @@ fn load(dir: &Path) {
             trusted.push(for_us(&text));
         }
     }
+    let _ = save(&dir.join(COMBINED), [lists.join("\n"), trusted.join("\n")].join("\n").as_bytes());
     let mut engine = build(lists, trusted);
     if let Some(scripts) = read(SCRIPTS).and_then(|s| serde_json::from_str::<Vec<Resource>>(&s).ok()) {
         engine.use_resources(scripts);

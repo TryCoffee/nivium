@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>A fast, private web browser where you choose the engine, site by site.</b><br>
-  Chromium for the sites that need it, Servo for the ones that don't, and no trackers in either.
+  Chromium for the sites that need it, Servo or Ladybird where you prefer them, and no trackers in any.
 </p>
 
 <p align="center">
@@ -22,15 +22,15 @@
 </p>
 
 Most browsers pick an engine for you and keep it. The Browser lets you pick, and remembers it per site:
-Chromium where a site only works there, Servo where you would rather not use Google's engine at all.
-Either way, ads and trackers are blocked before they load, and nothing about you leaves your computer
+Chromium where a site only works there, Servo or Ladybird (experimental) where you would rather not use
+Google's engine at all. Either way, ads and trackers are blocked before they load, and nothing about you leaves your computer
 unless a page you opened asks for it.
 
 <table>
   <tr>
     <td width="33%" valign="top">
       <h3>Your engine, per site</h3>
-      Chromium or Servo, switched from the address bar. Choose once for a site and it opens there every time.
+      Chromium, Ladybird or Servo, switched from the address bar. Choose once for a site and it opens there every time.
     </td>
     <td width="33%" valign="top">
       <h3>Private by default</h3>
@@ -98,7 +98,7 @@ unless a page you opened asks for it.
 ## Install
 
 Every [release](https://github.com/TryCoffee/the-browser/releases/latest) carries packages for x86_64 Linux and
-a `SHA256SUMS` file. All of them hold the same build: the browser, its Servo engine and its own Chromium engine.
+a `SHA256SUMS` file. All of them hold the same build: the browser, its own Chromium engine, Servo and Ladybird.
 You need a Wayland desktop (KDE Plasma, GNOME, sway and the like).
 
 <details>
@@ -158,7 +158,7 @@ Everything else, from our own Chromium build to how the tests run in an invisibl
 - Windows and macOS versions
 - Updates for the Chromium engine
 - Syncing between your computers
-- Ladybird as a third engine, later
+- Ladybird tabs: HTTPS only, cookie blocking and extensions
 
 ## License
 

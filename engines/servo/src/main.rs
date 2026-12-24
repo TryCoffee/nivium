@@ -197,6 +197,8 @@ impl Helper {
             ToHelper::Picked { view, id, item } => self.with(view, |v| v.picked(id, item)),
             ToHelper::Answered { view, id, text } => self.with(view, |v| v.answered(id, text)),
             ToHelper::Files { view, id, paths } => self.with(view, |v| v.files(id, paths)),
+            // Its pages start none: the browser has nothing of Servo's to cancel.
+            ToHelper::CancelDownload(_) => {}
         }
     }
 

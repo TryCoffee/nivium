@@ -18,7 +18,7 @@ pub enum EngineKind {
 }
 
 impl EngineKind {
-    pub const ALL: [EngineKind; 3] = [EngineKind::Chromium, EngineKind::Servo, EngineKind::Ladybird];
+    pub const ALL: [EngineKind; 3] = [EngineKind::Chromium, EngineKind::Ladybird, EngineKind::Servo];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -36,7 +36,7 @@ impl EngineKind {
     /// Whether tracker blocking really acts on this engine's pages. The UI must never claim
     /// protection that is not there.
     pub fn blocks_trackers(self) -> bool {
-        matches!(self, EngineKind::Chromium | EngineKind::Servo)
+        matches!(self, EngineKind::Chromium | EngineKind::Ladybird | EngineKind::Servo)
     }
 
     /// Whether its pages can be protected from fingerprinting. Of the builds of CEF only our own can.
@@ -408,6 +408,14 @@ impl Engines {
             self.send(view, Command::Close);
         }
         self.remotes.quit();
+    }
+
+    pub fn cancel_download(&mut self, id: u64) {
+        if !self.remotes.cancel_download(id) {
+            if let Some(chromium) = &self.chromium {
+                chromium.cancel_download(id);
+            }
+        }
     }
 
     /// Passes settings on to the engines in helper processes.

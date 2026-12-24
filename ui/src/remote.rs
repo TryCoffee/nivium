@@ -8,6 +8,7 @@
 #[path = "../../engines/protocol.rs"]
 pub mod protocol;
 
+use crate::downloads::{Download, State};
 use crate::engine::{Command, DialogKind, EngineKind, Event, MenuItem, ViewId};
 use crate::pick::{self, Kind, Wanted};
 use iced::futures::channel::mpsc;
@@ -131,6 +132,13 @@ impl Helper {
         let lists = crate::chromium::data_dir().with_file_name("filters");
         let folders = Folders::new(engine, private).map_err(|e| e.to_string())?;
         let mut command = crate::downloads::program(program);
+        // Servo locks itself in; Ladybird is locked in on the way (`confined.rs`).
+        #[cfg(target_os = "linux")]
+        if engine == EngineKind::Ladybird {
+            let program = command.get_program().to_owned();
+            command = crate::downloads::program(std::env::current_exe().map_err(|e| e.to_string())?);
+            command.arg(crate::confined::FLAG).arg(program);
+        }
         if private {
             command.arg("--private");
         } else {
@@ -162,7 +170,7 @@ impl Helper {
                 move || {
                     for line in from.lines().map_while(Result::ok) {
                         match serde_json::from_str(&line) {
-                            Ok(message) => receive(message, &to, &events, &uploads),
+                            Ok(message) => receive(message, private, &to, &events, &uploads),
                             Err(e) => eprintln!("{}: not understood ({e})", engine.name()),
                         }
                     }
@@ -197,17 +205,36 @@ fn send(to: &Mutex<ChildStdin>, message: &ToHelper) {
     }
 }
 
-fn receive(message: FromHelper, to: &Arc<Mutex<ChildStdin>>, events: &mpsc::UnboundedSender<(ViewId, Event)>, uploads: &Path) {
+/// A helper's downloads are numbered for themselves; the browser's list also holds Chromium's.
+const REMOTE: u64 = 1 << 63;
+const PRIVATE: u64 = 1 << 62;
+
+fn hex(text: &str) -> Vec<u8> {
+    (0..text.len() / 2).filter_map(|i| u8::from_str_radix(text.get(2 * i..2 * i + 2)?, 16).ok()).collect()
+}
+
+fn receive(message: FromHelper, private: bool, to: &Arc<Mutex<ChildStdin>>, events: &mpsc::UnboundedSender<(ViewId, Event)>, uploads: &Path) {
     let (view, event) = match message {
         FromHelper::Url(v, url) => (v, Event::Url(url)),
         FromHelper::Title(v, title) => (v, Event::Title(title)),
         FromHelper::Progress(v, p) => (v, Event::Progress(p)),
         FromHelper::History { view, back, forward } => (view, Event::History { back, forward }),
         FromHelper::NewTab { view, url, behind } => (view, Event::NewTab { url, behind }),
+        FromHelper::Icon(v, png) => (v, Event::Icon(hex(&png))),
+        FromHelper::Download { id, path, received, total, state } => {
+            let state = match state.as_str() {
+                "running" => State::Running,
+                "done" => State::Done,
+                "cancelled" => State::Cancelled,
+                _ => State::Failed("the download did not finish"),
+            };
+            let id = REMOTE | if private { PRIVATE } else { 0 } | id;
+            // Of no tab: it also goes on after its tab is closed.
+            (0, Event::Download(Download { id, path, received, total, state }))
+        }
         FromHelper::Connection { view, protocol, chain } => {
-            let bytes = |hex: String| (0..hex.len() / 2).filter_map(|i| u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok()).collect();
             // Servo opens no page whose certificate is not in order, nor unencrypted parts of one.
-            let connection = crate::certificate::Connection::new(protocol, None, false, chain.into_iter().map(bytes));
+            let connection = crate::certificate::Connection::new(protocol, None, false, chain.iter().map(|c| hex(c)));
             (view, Event::Connection(Some(Box::new(connection))))
         }
         FromHelper::Link(v, address) => return crate::chromium::label::hover(ViewId(v), address),
@@ -253,6 +280,19 @@ fn receive(message: FromHelper, to: &Arc<Mutex<ChildStdin>>, events: &mpsc::Unbo
 impl Remotes {
     pub fn new(events: mpsc::UnboundedSender<(ViewId, Event)>) -> Self {
         Self { events, helpers: HashMap::new(), views: HashMap::new(), rules: Rules::default() }
+    }
+
+    /// Whether it was a helper's download.
+    pub fn cancel_download(&self, id: u64) -> bool {
+        if id & REMOTE == 0 {
+            return false;
+        }
+        let private = id & PRIVATE != 0;
+        let helper = self.helpers.iter().find(|((engine, p), _)| *engine == EngineKind::Ladybird && *p == private);
+        if let Some((_, helper)) = helper {
+            helper.send(&ToHelper::CancelDownload(id & !(REMOTE | PRIVATE)));
+        }
+        true
     }
 
     pub fn configure(&mut self, rules: Rules) {

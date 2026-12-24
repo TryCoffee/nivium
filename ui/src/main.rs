@@ -7,6 +7,8 @@ mod bookmarks;
 mod certificate;
 mod chromium;
 mod clock;
+#[cfg(target_os = "linux")]
+mod confined;
 mod content;
 mod direct;
 mod downloads;
@@ -37,7 +39,7 @@ use iced::futures::{SinkExt, StreamExt};
 use iced::keyboard::{self, Key, key::Named};
 use iced::advanced::widget::operation::{self, focusable, scrollable, text_input};
 use iced::{Size, Subscription, Task, Widget, window};
-use settings::{Drm, Settings, ThemeChoice};
+use settings::{Drm, Settings, ThemeChoice, WebsiteTheme};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use style::Look;
@@ -55,6 +57,11 @@ pub const DIALOG: &str = "dialog";
 pub const SETTINGS: &str = "settings";
 
 fn main() -> iced::Result {
+    #[cfg(target_os = "linux")]
+    if std::env::args_os().nth(1).is_some_and(|a| a == confined::FLAG) {
+        eprintln!("ladybird: {}", confined::run(std::env::args_os().skip(2).collect()));
+        std::process::exit(3);
+    }
     // CEF runs its helper processes (renderer, GPU, ...) from this same binary.
     if let Some(code) = chromium::subprocess() {
         std::process::exit(code);
@@ -668,6 +675,7 @@ pub enum SettingChange {
     Drm(bool),
     ClearOnExit(bool),
     Theme(ThemeChoice),
+    WebsiteTheme(WebsiteTheme),
     Compact(bool),
     Animations(bool),
     Glass(bool),
@@ -1156,6 +1164,14 @@ impl Shared {
         if dark { Look::DARK } else { Look::LIGHT }.glassed(self.settings.glass)
     }
 
+    fn pages_dark(&self) -> bool {
+        match self.settings.website_theme {
+            WebsiteTheme::Browser => self.look().dark,
+            WebsiteTheme::Light => false,
+            WebsiteTheme::Dark => true,
+        }
+    }
+
     fn configure_engines(&mut self) {
         motion::set_wanted(self.settings.animations);
         blocker::configure(self.settings.block_trackers, &self.settings.trackers_allowed);
@@ -1169,12 +1185,12 @@ impl Shared {
                 https_only: self.settings.https_only,
                 resist_fingerprinting: self.settings.resist_fingerprinting,
                 fingerprinting_allowed: self.settings.fingerprinting_allowed.clone(),
-                dark: self.look().dark,
+                dark: self.pages_dark(),
             });
         }
         let rules = remote::Rules {
             https_only: self.settings.https_only,
-            dark: self.look().dark,
+            dark: self.pages_dark(),
             block: self.settings.block_trackers,
             allowed: self.settings.trackers_allowed.clone(),
             block_cookies: self.settings.block_foreign_cookies,
@@ -2554,11 +2570,7 @@ impl Browser {
                     self.popup = None;
                 }
             }
-            Message::CancelDownload(id) => {
-                if let Some(c) = chromium::get() {
-                    c.cancel_download(id);
-                }
-            }
+            Message::CancelDownload(id) => app.engines.cancel_download(id),
             Message::ClearDownloads => app.downloads.retain(|d| d.state == downloads::State::Running),
 
             Message::FindOpen => {
@@ -2694,6 +2706,7 @@ impl Browser {
                     SettingChange::Drm(ask) => s.drm = if ask { Drm::Ask } else { Drm::Never },
                     SettingChange::ClearOnExit(on) => s.clear_on_exit = on,
                     SettingChange::Theme(t) => s.theme = t,
+                    SettingChange::WebsiteTheme(t) => s.website_theme = t,
                     SettingChange::Compact(on) => s.compact = on,
                     SettingChange::Animations(on) => s.animations = on,
                     SettingChange::Glass(on) => s.glass = on,

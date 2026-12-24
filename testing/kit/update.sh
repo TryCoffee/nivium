@@ -22,7 +22,7 @@ up_shown() {   # 9.9.9 is out: dot, menu, Settings; Not now; hidden after a rest
   check "a newer version: the dot on the menu button" "$(dot dot)" dot
   check "the menu's first entry" "$(S many "$WORK/menu.raw" 'Update to 9.9.9' $MENUBOX) $(S find "$WORK/menu.raw" 'Update to 9.9.9' $MENUBOX | cut -d' ' -f2)" "1 116"
   check "it opens the release page in a new tab" "$(times 'release page') $(S tabs "$WORK/tab.raw" | tr '|' '\n' | grep -c .)" "1 2"
-  check "Settings > General: version, the switch, the news and its buttons" "$(for w in 'Version 0.1.0' 'Check for updates' 'The Browser 9.9.9 is out' "What's new" 'Not now'; do S many "$WORK/general.raw" "$w" $GENERAL; done | tr '\n' ' ')" "1 1 1 1 1 "
+  check "Settings > General: version, the switch, the news and its buttons" "$(for w in 'Version 0.1.1' 'Check for updates' 'The Browser 9.9.9 is out' "What's new" 'Not now'; do S many "$WORK/general.raw" "$w" $GENERAL; done | tr '\n' ' ')" "1 1 1 1 1 "
   check "Not now: the line and the dot go" "$(S many "$WORK/after.raw" '9.9.9 is out' $GENERAL) $(dot after)" "0 none"
   day; fake 9.9.9 "shot @/again.raw; ctrl 51; wait 1500; shot @/again-general.raw; ctrl 16; gone 8"
   check "after a restart, asked again: the version put off stays hidden" "$(questions) $(dot again) $(S many "$WORK/again-general.raw" '9.9.9 is out' $GENERAL)" "1 none 0"

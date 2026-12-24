@@ -210,6 +210,43 @@ diff -urN a/cef/libcef/browser/prefs/pref_names.h b/cef/libcef/browser/prefs/pre
  }  // namespace cef::prefs
  
  #endif  // CEF_LIBCEF_BROWSER_PREFS_PREF_NAMES_H_
+diff -urN a/chrome/browser/extensions/browser_extension_window_controller.cc b/chrome/browser/extensions/browser_extension_window_controller.cc
+--- a/chrome/browser/extensions/browser_extension_window_controller.cc
++++ b/chrome/browser/extensions/browser_extension_window_controller.cc
+@@ -11,6 +11,7 @@
+ #include "base/feature_list.h"
+ #include "base/notimplemented.h"
+ #include "base/strings/stringprintf.h"
++#include "cef/libcef/features/features.h"
+ #include "chrome/browser/extensions/extension_tab_util.h"
+ #include "chrome/browser/extensions/window_controller_list.h"
+ #include "chrome/browser/profiles/profile.h"
+@@ -32,6 +33,10 @@
+ #include "ui/base/mojom/window_open_disposition.mojom.h"
+ #include "ui/base/page_transition_types.h"
+ 
++#if BUILDFLAG(ENABLE_CEF)
++#include "cef/libcef/browser/chrome/browser_delegate.h"
++#endif
++
+ // TODO(http://crbug.com/453008083): Stop including
+ // "android/chrome_feature_list.h".
+ #if BUILDFLAG(IS_ANDROID)
+@@ -137,6 +142,14 @@
+ }
+ 
+ std::string BrowserExtensionWindowController::GetWindowTypeText() const {
++#if BUILDFLAG(ENABLE_CEF)
++  // A window around a CEF browser view is technically a popup, but it is where
++  // the embedder shows its pages: extensions look for those in normal windows.
++  if (window_type_ == api::tabs::WindowType::kPopup && browser_->cef_delegate() &&
++      browser_->cef_delegate()->IsViewsHosted()) {
++    return api::tabs::ToString(api::tabs::WindowType::kNormal);
++  }
++#endif
+   return api::tabs::ToString(window_type_);
+ }
+ 
 diff -urN a/content/browser/renderer_host/navigation_request.cc b/content/browser/renderer_host/navigation_request.cc
 --- a/content/browser/renderer_host/navigation_request.cc
 +++ b/content/browser/renderer_host/navigation_request.cc

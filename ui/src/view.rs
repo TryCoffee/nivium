@@ -4,7 +4,7 @@ use crate::content::{Hole, Page as PageProgram};
 use crate::downloads::State;
 use crate::engine::{Answer, Ask, DialogKind, EngineKind, Extension, MenuItem, Permission};
 use crate::icons::Icon;
-use crate::settings::{self, Drm, SearchEngine, StartPicture, ThemeChoice};
+use crate::settings::{self, Drm, SearchEngine, StartPicture, ThemeChoice, WebsiteTheme};
 use crate::style::Look;
 use crate::{ImportState, LoginMenu, Offer, SaveLogin, TabAction, TabMenu, passwords, places};
 use crate::{ADDRESS, Browser, Shared, Category, DIALOG, FIND, Message, NEW_TAB_SEARCH, Page, PageDialog, PageMenu, Popup, SETTINGS, SettingChange, Tab, address, blocker, certificate, clock, lists, motion, scene};
@@ -281,6 +281,12 @@ impl Browser {
         let here = self.tab().page == Page::Web && self.tab().engine == EngineKind::Chromium;
         if app.extensions.is_empty() {
             return space().boxed();
+        }
+        // Extensions do nothing on another engine's page: say so instead of showing them.
+        let engine = self.tab().engine;
+        if self.tab().page == Page::Web && engine != EngineKind::Chromium {
+            let words = row![icon(Icon::Puzzle, look.muted, 18.0), text("not supported").size(12).color(look.muted)].spacing(6).align_y(Alignment::Center);
+            return motion::slide_in(look, container(words).center_y(30.0).padding([0, 6]).boxed(), engine as u64).boxed();
         }
         let mut buttons = row![].spacing(2).align_y(Alignment::Center);
         for e in app.extensions.iter().filter(|e| e.on && e.button && !app.settings.unpinned.contains(&e.id)) {
@@ -1055,7 +1061,9 @@ impl Browser {
             .size(14)
         };
         let blocks = app.settings.block_trackers;
-        let trackers = labelled(look, blocks && !allowed, "Block trackers and foreign cookies on this site".into(), blocks, |on| Message::AllowTrackers(!on));
+        // Never claim more than the tab's engine does: Ladybird's cookies are its own affair.
+        let what = if tab.engine == EngineKind::Ladybird { "Block trackers on this site" } else { "Block trackers and foreign cookies on this site" };
+        let trackers = labelled(look, blocks && !allowed, what.into(), blocks, |on| Message::AllowTrackers(!on));
         let mut switches = column![trackers].spacing(10);
         if tab.engine.resists_fingerprinting() {
             let s = &app.settings;
@@ -1341,6 +1349,8 @@ impl Browser {
                 (None, vec![
                     setting(look, "Theme", "",
                         pick_list(Some(s.theme), ThemeChoice::ALL, ThemeChoice::to_string).on_select(|t| Message::Set(SettingChange::Theme(t))).text_size(13).boxed()),
+                    setting(look, "Websites", "Light or dark, for sites that offer both.",
+                        pick_list(Some(s.website_theme), WebsiteTheme::ALL, WebsiteTheme::to_string).on_select(|t| Message::Set(SettingChange::WebsiteTheme(t))).text_size(13).boxed()),
                     setting(look, "Tabs on the side", "A column on the left. Drag its edge to make it wider, or narrow down to icons.",
                         motion::switch(look, s.side_tabs).on_toggle(|on| Message::Set(SettingChange::SideTabs(on))).boxed()),
                     setting(look, "Slim side tabs", "With tabs on the side: only their icons, until the pointer is on them.",

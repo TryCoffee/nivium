@@ -1,0 +1,73 @@
+--- a/chrome/browser/file_select_helper.cc
++++ b/chrome/browser/file_select_helper.cc
+@@ -697,7 +697,8 @@
+ void FileSelectHelper::RunFileChooser(
+     content::RenderFrameHost* render_frame_host,
+     scoped_refptr<content::FileSelectListener> listener,
+-    const FileChooserParams& params) {
++    const FileChooserParams& params,
++    bool run_from_cef) {
+   // An actor task acting on this tab may handle the chooser request (either
+   // answering it with staged files or suppressing it while controlling the
+   // tab), in which case no file picker is shown.
+--- a/chrome/browser/ui/toolbar/app_menu_model.cc
++++ b/chrome/browser/ui/toolbar/app_menu_model.cc
+@@ -831,22 +831,24 @@
+   AddItemWithStringIdAndVectorIcon(
+       this, IDC_FIND, IDS_FIND,
+       features::IsRoundedIconsEnabled() ? kFindInPageIcon : kSearchMenuOldIcon);
+-  AddSeparator(ui::NORMAL_SEPARATOR);
+-  AddItemWithStringIdAndVectorIcon(
+-      this, IDC_CUT, IDS_CUT,
+-      features::IsRoundedIconsEnabled() ? kContentCutIcon : kCutMenuOldIcon);
+-  AddItemWithStringIdAndVectorIcon(this, IDC_COPY, IDS_COPY,
+-                                   features::IsRoundedIconsEnabled()
+-                                       ? vector_icons::kContentCopyIcon
+-                                       : kCopyMenuOldIcon);
+-  AddItemWithStringIdAndVectorIcon(this, IDC_PASTE, IDS_PASTE,
+-                                   features::IsRoundedIconsEnabled()
+-                                       ? kContentPasteIcon
+-                                       : kPasteMenuOldIcon);
+-  SetElementIdentifierAt(GetIndexOfCommandId(IDC_CUT).value(),
+-                         AppMenuModel::kCutMenuItem);
+-  SetElementIdentifierAt(GetIndexOfCommandId(IDC_PASTE).value(),
+-                         AppMenuModel::kPasteMenuItem);
++  if (delegate->IsCommandIdVisible(AppMenuModel::kEditMenuPlaceholder)) {
++    AddSeparator(ui::NORMAL_SEPARATOR);
++    AddItemWithStringIdAndVectorIcon(
++        this, IDC_CUT, IDS_CUT,
++        features::IsRoundedIconsEnabled() ? kContentCutIcon : kCutMenuOldIcon);
++    AddItemWithStringIdAndVectorIcon(this, IDC_COPY, IDS_COPY,
++                                     features::IsRoundedIconsEnabled()
++                                         ? vector_icons::kContentCopyIcon
++                                         : kCopyMenuOldIcon);
++    AddItemWithStringIdAndVectorIcon(this, IDC_PASTE, IDS_PASTE,
++                                     features::IsRoundedIconsEnabled()
++                                         ? kContentPasteIcon
++                                         : kPasteMenuOldIcon);
++    SetElementIdentifierAt(GetIndexOfCommandId(IDC_CUT).value(),
++                           AppMenuModel::kCutMenuItem);
++    SetElementIdentifierAt(GetIndexOfCommandId(IDC_PASTE).value(),
++                           AppMenuModel::kPasteMenuItem);
++  }
+ }
+ 
+ class SaveAndShareSubMenuModel : public ui::SimpleMenuModel {
+--- a/ui/gtk/gtk_ui.cc
++++ b/ui/gtk/gtk_ui.cc
+@@ -282,10 +282,15 @@
+   };
+ 
+   GtkSettings* settings = gtk_settings_get_default();
++  // Disable GTK theme change notifications because they are extremely slow.
++  // Light/dark theme changes will still be detected via DarkModeManagerLinux.
++  // See https://issues.chromium.org/issues/40280130#comment7
++#if !BUILDFLAG(ENABLE_CEF)
+   for (const auto& signal : GetThemeChangedSignals(settings)) {
+     connect(settings, signal.c_str(), &GtkUi::OnThemeChanged);
+   }
+   connect(settings, "notify::gtk-icon-theme-name", &GtkUi::OnThemeChanged);
++#endif
+   connect(settings, "notify::gtk-cursor-theme-name",
+           &GtkUi::OnCursorThemeNameChanged);
+   connect(settings, "notify::gtk-cursor-theme-size",

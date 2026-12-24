@@ -8,7 +8,7 @@ set -euo pipefail
 cd "$(dirname "$(realpath "$0")")"
 VERSION=0.9.0; CRATES="servo-net-traits servo-net servo-fonts servo-script"
 released() {   # CRATE DIR: as published
-  local from; from=$(ls -d "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/"$1-$VERSION" 2>/dev/null | head -1)
+  local from; from=$(ls -d "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/"$1-$VERSION" 2>/dev/null | head -1 || true)
   mkdir -p "$2"
   if [ -n "$from" ]; then cp -r "$from/." "$2/"; else
     curl -fsSL "https://static.crates.io/crates/$1/$1-$VERSION.crate" | tar xz --strip-components=1 -C "$2"
