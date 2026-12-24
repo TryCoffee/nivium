@@ -13,15 +13,15 @@ GENERAL="1000 100 800 700"; ON='https_only = false\ncheck_updates = true\n'
 UPDATES() { echo "$WORK/data-a/browser/updates.json"; }
 # fake VERSION "commands": a run of the fake-updates build that asks the kit's server; it waits for the question first.
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' "$P/ui/Cargo.toml" | head -1)
-BOX="2140 95 410 260"   # the message, on the page's top right corner
+OFFERBOX="2140 95 410 260"   # the message, on the page's top right corner
 fake() { config up "$ON"; THE_BROWSER_RELEASES="$U/release?$1" B="$B_FAKE" go a up "until 15 cookie; served 80 /release; wait 2000; $2" "$U/cookie.html"; }
 # a day passed: the next run asks again
 day() { python3 -c "import json,sys; p=sys.argv[1]; d=json.load(open(p)); d['checked']=None; json.dump(d,open(p,'w'))" "$(UPDATES)"; }
 dot() { [ "$(S drawn "$WORK/$1.raw" $DOT)" -gt 8 ] && echo dot || echo none; }
 questions() { grep -c '^/release?' "$WORK/log.served"; }   # the question, not the release page (/release.html)
 up_shown() {   # 9.9.9 is out: the message, the dot, menu, Settings; Not now; hidden after a restart; 9.9.10 shows again
-  fake 9.9.9 "shot @/dot.raw; $MENU; shot @/menu.raw; tap $MENUBOX Update to 9.9.9; wait 700; shot @/box.raw; tap $BOX What's new; until 10 release page; wait 1000; shot @/tab.raw; ctrl 51; wait 1500; shot @/general.raw; tap $GENERAL Not now; wait 1000; shot @/after.raw; ctrl 16; gone 8"
-  check "the message comes by itself; with the menu it goes, and from there it comes back" "$(for f in dot menu box after; do S many "$WORK/$f.raw" '9.9.9 is out' $BOX; done | tr '\n' ' ')" "1 0 1 0 "
+  fake 9.9.9 "shot @/dot.raw; $MENU; shot @/menu.raw; tap $MENUBOX Update to 9.9.9; wait 700; shot @/box.raw; tap $OFFERBOX What's new; until 10 release page; wait 1000; shot @/tab.raw; ctrl 51; wait 1500; shot @/general.raw; tap $GENERAL Not now; wait 1000; shot @/after.raw; ctrl 16; gone 8"
+  check "the message comes by itself; with the menu it goes, and from there it comes back" "$(for f in dot menu box after; do S many "$WORK/$f.raw" '9.9.9 is out' $OFFERBOX; done | tr '\n' ' ')" "1 0 1 0 "
   check "asked once" "$(questions)" 1
   check "a newer version: the dot on the menu button" "$(dot dot)" dot
   check "the menu's first entry" "$(S many "$WORK/menu.raw" 'Update to 9.9.9' $MENUBOX) $(S find "$WORK/menu.raw" 'Update to 9.9.9' $MENUBOX | cut -d' ' -f2)" "1 116"
@@ -64,17 +64,17 @@ release() {
 }
 # app "commands": a run as that AppImage. KEY, AS, MOUNT: another key, file or place it is mounted at.
 app() { config up "$ON"; THE_BROWSER_KEY=${KEY:-$WORK/key.asc} THE_BROWSER_RELEASES="$U/release?404" APPIMAGE="${AS:-$WORK/app/The Browser.AppImage}" APPDIR=${MOUNT:-$(dirname "$(realpath "$B_FAKE")")} B="$B_FAKE" go a up "until 15 cookie; wait 1500; $1" "$U/cookie.html"; }
-UPDATE="tap $BOX Not now +85"            # the button right of it (white on blue: OCR does not read it)
+UPDATE="tap $OFFERBOX Not now +85"            # the button right of it (white on blue: OCR does not read it)
 RESTART="move 2480 193; click"            # "Restart now", below one line of text
-says() { S many "$WORK/$1.raw" "$2" $BOX; }
+shows() { S many "$WORK/$1.raw" "$2" $OFFERBOX; }
 old() { [ "$(cat "$WORK/app/file" | head -c 9)" = old ] && echo old || echo changed; }
 files() { ls -A "$WORK/app" | wc -l; }   # 2: the file and the link
 up_app() {   # the AppImage gets the new version, keeps its place, and starts it with the same tabs
   release "$NEW"; known 9.9.9; export AWAIT=$WORK/restarted
   app "shot @/offer.raw; $UPDATE; wait 1500; shot @/getting.raw; $MENU; shot @/getting-menu.raw; key 1; wait 500; do @/there; wait 1000; $MENU; shot @/ready-menu.raw; tap $MENUBOX Restart to use; wait 700; shot @/ready.raw; $RESTART; exists 15 @/restarted; gone 8"; unset AWAIT
-  check "the message: what will happen, how big it is" "$(says offer '9.9.9 is out') $(says offer '308 MB')" "1 1"
-  check "it says how far it is, in the menu too" "$(says getting 'Downloading') $(S many "$WORK/getting-menu.raw" 'Getting 9.9.9' $MENUBOX)" "1 1"
-  check "then it is there, and the menu says so" "$(says ready '9.9.9 is ready') $(S many "$WORK/ready-menu.raw" 'Restart to use 9.9.9' $MENUBOX)" "1 1"
+  check "the message: what will happen, how big it is" "$(shows offer '9.9.9 is out') $(shows offer '308 MB')" "1 1"
+  check "it says how far it is, in the menu too" "$(shows getting 'Downloading') $(S many "$WORK/getting-menu.raw" 'Getting 9.9.9' $MENUBOX)" "1 1"
+  check "then it is there, and the menu says so" "$(shows ready '9.9.9 is ready') $(S many "$WORK/ready-menu.raw" 'Restart to use 9.9.9' $MENUBOX)" "1 1"
   check "the new one is in the old one's place and may be started; the link still leads to it; nothing is left over" "$(cmp "$WORK/release/$NEW" "$WORK/app/file" && stat -c %a "$WORK/app/file") $(readlink "$WORK/app/The Browser.AppImage") $(files)" "755 file 2"
   check "Restart now starts it, without the old one's variables" "$(cat "$WORK/restarted")" "new: APPIMAGE= APPDIR="
   config up "${ON}restore_tabs = false\n"; B="$B_FAKE" go a up "until 15 cookie; wait 1000; shot @/tabs.raw; ctrl 16; gone 8"
@@ -82,7 +82,7 @@ up_app() {   # the AppImage gets the new version, keeps its place, and starts it
   B="$B_FAKE" go a up "wait 4000; shot @/later.raw; ctrl 16; gone 8"; check "only that once" "$(count 'cookie')" 0
 }
 # refused NAME WORDS [WAIT]: one try that must end with these words and leave the old one as it is
-refused() { rm -f "$(UPDATES)"; known 9.9.9; app "$UPDATE; wait ${3:-1500}; shot @/$1.raw; ctrl 16; gone 8"; echo "$(says "$1" "$2") $(old) $(files)"; }
+refused() { rm -f "$(UPDATES)"; known 9.9.9; app "$UPDATE; wait ${3:-1500}; shot @/$1.raw; ctrl 16; gone 8"; echo "$(shows "$1" "$2") $(old) $(files)"; }
 asked_big() { grep -c "^/files/$NEW" "$WORK/log.served"; }
 up_signed() {   # what is not signed by us, or not what was signed
   release "$NEW"
@@ -98,27 +98,27 @@ up_cut() {   # the network, Cancel, a second try
   rm "$WORK/release/$NEW.cut" "$WORK/release/SHA256SUMS.asc"
   check "no signature there" "$(refused unsigned 'did not finish') $(asked_big)" "1 old 2 0"
   release "$NEW"; rm -f "$(UPDATES)"; known 9.9.9; touch "$WORK/release/$NEW.slow"; echo "rm '$WORK/release/$NEW.slow'" > "$WORK/fast"
-  app "$UPDATE; wait 1500; tap $BOX Cancel; wait 1500; shot @/cancelled.raw; do @/fast; $UPDATE; do @/there; wait 800; shot @/second.raw; ctrl 16; gone 8"
-  check "Cancel: the offer is back, the download stopped" "$(says cancelled '308 MB') $(grep -c "^stopped /files/$NEW" "$WORK/log.served")" "1 1"
-  check "Update after that works, and nothing is left over" "$(says second '9.9.9 is ready') $(cmp "$WORK/release/$NEW" "$WORK/app/file" && files)" "1 2"
+  app "$UPDATE; wait 1500; tap $OFFERBOX Cancel; wait 1500; shot @/cancelled.raw; do @/fast; $UPDATE; do @/there; wait 800; shot @/second.raw; ctrl 16; gone 8"
+  check "Cancel: the offer is back, the download stopped" "$(shows cancelled '308 MB') $(grep -c "^stopped /files/$NEW" "$WORK/log.served")" "1 1"
+  check "Update after that works, and nothing is left over" "$(shows second '9.9.9 is ready') $(cmp "$WORK/release/$NEW" "$WORK/app/file" && files)" "1 2"
 }
 FULL="key 87"   # F11
 up_once() {   # the message comes once; not over a fullscreen page; other programs' AppImages are not ours
   release "$NEW"; known 9.9.9
   app "$FULL; wait 1500; shot @/full.raw; $FULL; wait 1500; shot @/back.raw; move 2523 128; click; wait 700; shot @/closed.raw; ctrl 16; gone 8"
-  check "not over a fullscreen page, but after it" "$(says full '9.9.9 is out') $(says back '9.9.9 is out')" "0 1"
-  check "closed with its X: the dot stays" "$(says closed '9.9.9 is out') $(dot closed)" "0 dot"
-  app "shot @/again.raw; ctrl 16; gone 8"; check "the next start has the dot, no message" "$(says again '9.9.9 is out') $(dot again)" "0 dot"
+  check "not over a fullscreen page, but after it" "$(shows full '9.9.9 is out') $(shows back '9.9.9 is out')" "0 1"
+  check "closed with its X: the dot stays" "$(shows closed '9.9.9 is out') $(dot closed)" "0 dot"
+  app "shot @/again.raw; ctrl 16; gone 8"; check "the next start has the dot, no message" "$(shows again '9.9.9 is out') $(dot again)" "0 dot"
   mkdir -p "$WORK/mount"; rm -f "$(UPDATES)"; known 9.9.9
   MOUNT=$WORK/mount app "shot @/foreign.raw; ctrl 16; gone 8"
-  check "started by another program that is an AppImage: that one is not offered an update" "$(says foreign 'Its source and what') $(says foreign '308 MB')" "1 0"
+  check "started by another program that is an AppImage: that one is not offered an update" "$(shows foreign 'Its source and what') $(shows foreign '308 MB')" "1 0"
 }
 # system NAME FILE TEXT WORDS: a run as the package of a system with this file; copies the command
 system() {
   rm -rf "${WORK:?}/root"; mkdir -p "$WORK/root/$(dirname "$2")"; printf "$3" > "$WORK/root/$2"; rm -f "$(UPDATES)"; known 9.9.9; config up "$ON"
   echo "timeout 3 wl-paste --no-newline > '$WORK/copied-$1'" > "$WORK/paste"
-  THE_BROWSER_SYSTEM="$WORK/root" THE_BROWSER_RELEASES="$U/release?404" B="$B_FAKE" go a up "until 15 cookie; wait 1500; tap $BOX Copy; wait 700; shot @/$1.raw; do @/paste; ctrl 16; gone 8" "$U/cookie.html"
-  echo "$(says "$1" "$4") $(says "$1" Copied) $(cat "$WORK/copied-$1")"
+  THE_BROWSER_SYSTEM="$WORK/root" THE_BROWSER_RELEASES="$U/release?404" B="$B_FAKE" go a up "until 15 cookie; wait 1500; tap $OFFERBOX Copy; wait 700; shot @/$1.raw; do @/paste; ctrl 16; gone 8" "$U/cookie.html"
+  echo "$(shows "$1" "$4") $(shows "$1" Copied) $(cat "$WORK/copied-$1")"
 }
 up_arch() {
   check "Arch: the command, copied" "$(system arch etc/pacman.conf '[options]\n[the-browser]\n' "system's updates")" "1 1 sudo pacman -Syu"
