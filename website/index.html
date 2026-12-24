@@ -23,6 +23,7 @@
 <body>
 
 <header class="start">
+  <canvas aria-hidden="true"></canvas>
   <p class="count"><b>0</b>trackers and ads on this page</p>
   <p class="clock" hidden><time></time><span></span></p>
 
@@ -36,6 +37,11 @@
     </div>
     <p class="needs">For 64-bit Linux with a Wayland desktop. <a href="install.sh">Read the script</a> or <a href="#install">see what it does</a>.</p>
   </div>
+
+  <p class="tools" hidden>
+    <button type="button" class="another">Another view</button>
+    <button type="button" class="pause" aria-pressed="false" aria-label="Pause the animation" hidden><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path class="bars" d="M4 3h3v10H4zM9 3h3v10H9z"/><path class="play" d="M5 3l8 5-8 5z"/></svg></button>
+  </p>
 </header>
 
 <main>
@@ -43,13 +49,17 @@
     <div class="words">
       <h2>One site breaks? Give it another engine.</h2>
       <p>Most browsers pick an engine for you and keep it. Here every tab has a switch in the address bar. Choose once for a site and it opens in that engine every time. Bookmarks and history are the same in all three.</p>
-      <dl>
-        <div class="chromium"><dt>Chromium</dt><dd>Opens everything, and runs Chrome's extensions. The one you start with.</dd></div>
-        <div class="ladybird"><dt>Ladybird</dt><dd>A new engine, written from scratch and independent. Experimental.</dd></div>
-        <div class="servo"><dt>Servo</dt><dd>Written in Rust. Experimental.</dd></div>
-      </dl>
+      <ul class="switch">
+        <li class="chromium"><button type="button" data-engine="chromium" aria-pressed="true"><b>Chromium</b><span>Opens everything, and runs Chrome's extensions. The one you start with.</span></button></li>
+        <li class="ladybird"><button type="button" data-engine="ladybird" aria-pressed="false"><b>Ladybird</b><span>A new engine, written from scratch and independent. Experimental.</span></button></li>
+        <li class="servo"><button type="button" data-engine="servo" aria-pressed="false"><b>Servo</b><span>Written in Rust. Experimental, and it shows: look at the icons.</span></button></li>
+      </ul>
     </div>
-    <img src="img/engine-menu.avif" width="1600" height="1000" loading="lazy" alt="A Wikipedia article in The Browser, with the engine menu open under the address bar: Chromium, Ladybird and Servo, and a switch to always use one of them for this site.">
+    <div class="window">
+      <img data-engine="chromium" class="on" src="img/engine-chromium.avif" width="1600" height="1000" loading="lazy" alt="The Wikipedia article on web browsers in The Browser, drawn by Chromium.">
+      <img data-engine="ladybird" src="img/engine-ladybird.avif" width="1600" height="1000" loading="lazy" alt="The same article drawn by Ladybird: nearly the same, in another font.">
+      <img data-engine="servo" src="img/engine-servo.avif" width="1600" height="1000" loading="lazy" alt="The same article drawn by Servo: some icons are black squares.">
+    </div>
   </section>
 
   <section class="private">
@@ -94,6 +104,7 @@
   <p>This page has no cookies and loads nothing from anybody else. GitHub hosts it.</p>
 </footer>
 
+<script src="landscape.js"></script>
 <script src="page.js"></script>
 </body>
 </html>
