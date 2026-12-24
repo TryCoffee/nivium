@@ -90,7 +90,7 @@ section img { border-radius: .8rem; box-shadow: 0 0 0 1px var(--line), 0 30px 80
 .chromium, [data-engine="chromium"] { --dot: #6f9ef8; } .ladybird, [data-engine="ladybird"] { --dot: #f07272; } .servo, [data-engine="servo"] { --dot: #3cc2b4; }
 /* The same page in each engine, one over the other. */
 .window { position: relative; overflow: hidden; border-radius: .8rem; box-shadow: 0 0 0 1px var(--line), 0 30px 80px rgb(0 0 0 / .35); }
-.window img { border-radius: 0; box-shadow: none; }
+.window img { position: relative; border-radius: 0; box-shadow: none; }
 .window img + img { position: absolute; inset: 0; }
 .window img { z-index: 0; } .window img.was { z-index: 1; } .window img.on { z-index: 2; }
 
