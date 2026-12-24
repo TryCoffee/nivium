@@ -93,7 +93,7 @@ fn source(root: &Path) -> Option<&'static str> {
     } else if root.join("etc/yum.repos.d/the-browser.repo").exists() {
         Some("sudo dnf upgrade --refresh the-browser")
     } else if root.join("etc/apt/sources.list.d/the-browser.sources").exists() {
-        Some("sudo apt update && sudo apt install --only-upgrade the-browser")
+        Some("sudo apt update && sudo apt install the-browser")
     } else {
         None
     }

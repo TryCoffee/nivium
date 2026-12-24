@@ -125,7 +125,7 @@ up_arch() {
   check "Fedora" "$(system fedora etc/yum.repos.d/the-browser.repo '' "system's updates")" "1 1 sudo dnf upgrade --refresh the-browser"
 }
 up_debian() {
-  check "Debian" "$(system debian etc/apt/sources.list.d/the-browser.sources '' "system's updates")" "1 1 sudo apt update && sudo apt install --only-upgrade the-browser"
+  check "Debian" "$(system debian etc/apt/sources.list.d/the-browser.sources '' "system's updates")" "1 1 sudo apt update && sudo apt install the-browser"
   check "a package got by hand: our installer" "$(system loose etc/pacman.conf '[options]\n' 'Later versions')" "1 1 curl -fsSL https://trycoffee.github.io/the-browser/install.sh | sh"
 }
 new="$new up_normal"; long="up_shown up_bad up_older up_off up_app up_cut up_signed $long"; update_jobs="up_normal up_shown up_older up_bad up_off up_app up_signed up_cut up_once up_arch up_debian"
