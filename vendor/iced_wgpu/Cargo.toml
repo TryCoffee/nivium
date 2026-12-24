@@ -1,0 +1,40 @@
+# iced's wgpu renderer at the revision that ui/Cargo.toml names, with one fix (marked "The Browser" in src/): uploading a
+# picture while a window got its surface ended the whole program ("Failed to wait for GPU to come idle"). wgpu 31 has
+# it fixed: to be deleted, with [patch] in the main Cargo.toml, once iced uses that. See docs/DEVELOPMENT.md.
+[package]
+name = "iced_wgpu"
+description = "A renderer for iced on top of wgpu"
+version = "0.15.0-dev"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/iced-rs/iced"
+
+[features]
+default = ["wgpu/default"]
+geometry = ["iced_graphics/geometry", "lyon"]
+image = ["iced_graphics/image", "guillotiere"]
+svg = ["iced_graphics/svg", "resvg", "guillotiere"]
+svg-text = ["svg", "resvg/text", "resvg/system-fonts", "resvg/memmap-fonts"]
+svg-raster-images = ["svg", "resvg/raster-images"]
+web-colors = ["iced_graphics/web-colors"]
+webgl = ["wgpu/webgl"]
+strict-assertions = []
+
+[dependencies]
+iced_debug = { git = "https://github.com/iced-rs/iced", rev = "1778a675d3183f40c2e7cc2ab3234fe03cdba734" }
+iced_graphics = { git = "https://github.com/iced-rs/iced", rev = "1778a675d3183f40c2e7cc2ab3234fe03cdba734" }
+
+bitflags = "2.0"
+bytemuck = { version = "1.0", features = ["derive"] }
+futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
+cryoglyph = { git = "https://github.com/iced-rs/cryoglyph.git", rev = "17d6afa0e38909f27e0188c62eb32713209fcb6a" }
+log = "0.4"
+rustc-hash = "2.0"
+thiserror = "2"
+wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
+
+lyon = { version = "1.0", optional = true }
+
+guillotiere = { version = "0.6", optional = true }
+
+resvg = { version = "0.48", default-features = false, optional = true }

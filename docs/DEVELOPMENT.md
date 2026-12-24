@@ -44,6 +44,14 @@ How The Browser is built, why it is built that way, and how to test it. For what
   On the first run requests wait for them, at most 5 s. Chromium asks through `Network` in
   `chromium/mod.rs`: CEF takes that handler only from a request context, so each tab has its own handle
   to the shared profile. The shield counts distinct hosts.
+- `ui/src/chromium/uncover.rs`: what only our own CEF tells. WebSockets of pages and workers come by the rules
+  before they open (`cef_set_socket_check`). And the real names of servers (`cef_find_host_names`): a tracker
+  may stand behind a name of the site itself, which DNS gives away with an alias (CNAME); each alias is checked
+  like an address of its own, as uBlock Origin does, unless a list lets the first name through. It is the same
+  lookup that the request needs anyway, by the same way (encrypted if Chromium's is), and its answer is kept for
+  an hour, in memory. Not looked up: the page's own server, local ones, anything behind a proxy (this computer
+  must not ask then). No answer within a second: the request goes out. Chromium's own DNS client tells all
+  aliases, the system's only the last one. Test: `sockets` in `testing/kit/regress.sh`.
 - `ui/src/scriptlets.rs`: scripts for sites where blocking is not enough. YouTube's ads come from the same
   servers as its videos; a script takes them out of what its player is told. uBlock Origin's lists
   (`blocker::UBLOCK`) say which script runs where, the scripts are uBlock Origin's, too: GPL-3.0, so not
@@ -156,11 +164,22 @@ How The Browser is built, why it is built that way, and how to test it. For what
   is told before one comes (`ToCompositor::DevTools`). "Leave this page?" is a question of ours.
 - `ui/src/updates.rs`: whether a newer version is out, from the GitHub releases (Settings > General, on by default):
   once a day, the first time a minute after the start, over Chromium's network stack without cookies; drafts,
-  prereleases and a 404 (the project still private) say nothing. Nothing is installed: a dot on the menu button,
-  "Update to VERSION" in the menu, and a line in the settings with what fits how it was installed (AppImage,
-  package, source). Kept in `updates.json` in the data folder. A build with the feature `fake-updates` asks where
-  `THE_BROWSER_RELEASES` says; the kit's server has `/release?VERSION`, and its configs switch the check off
-  unless a test switches it on.
+  prereleases and a 404 (the project still private) say nothing. Nothing is installed by itself: a message on the
+  page, once for each version, a dot on the menu button, "Update to VERSION" in the menu, which brings the message
+  back, and a line in the settings. What they offer fits how the browser was installed: a package gets the command
+  for a terminal, by the package source that `install.sh` left on the system (none: `install.sh` itself), an
+  AppImage a button. Kept in `updates.json` in the data folder.
+- `ui/src/updating.rs`: that button. The new AppImage is written next to the old one, checked (the release's
+  `SHA256SUMS`, signed with `website/the-browser.asc`; the version is in the file's name there, so an old release cannot pass for
+  a new one) and renamed over it: the running browser keeps its own file, the path stays (Ubuntu's AppArmor
+  profile and menu entries name it), and the next start is the new version. "Restart now" brings the tabs back whatever
+  the settings say. Only the AppImage the browser really runs from: `APPIMAGE` alone may be that of the program that
+  started it. The signature must be RSA with SHA-512 (`publish.sh` asks gpg for that); a new signing key needs a release
+  signed with the old one first.
+- A build with the feature `fake-updates` asks where `THE_BROWSER_RELEASES` says, takes the key in
+  `THE_BROWSER_KEY`, and is the package of the system under `THE_BROWSER_SYSTEM`; the kit's server has
+  `/release?VERSION` and `/files/`, and its configs switch the check off unless a test switches it on
+  (`testing/kit/update.sh`).
 - `ui/src/places.rs`: history and bookmarks for every engine, `$XDG_DATA_HOME/browser/places.json`,
   written every few seconds off the UI thread. Private tabs record nothing; "clear data on exit" clears
   history (not bookmarks) on quit and again at the next start. The address bar's list (`Offer`): open
@@ -191,6 +210,13 @@ How The Browser is built, why it is built that way, and how to test it. For what
   its page closes, so a closed tab's page stays, emptied, until its downloads end.
 - `ui/src/keys.rs`: physical keys as evdev codes for the page.
 - `ui/src/content.rs`: the page area: pointer input, its place in the window, the hole.
+- `vendor/iced_wgpu/`: iced's drawing part at the pinned revision, with one fix of ours. A large picture is uploaded by
+  a thread of its own; when that handed over work while a window got its surface (opened, resized), wgpu 30 ended the
+  whole browser ("Failed to wait for GPU to come idle before reconfiguring the Surface"). They now take turns
+  (`SUBMISSIONS`). To see it: a program that loads 8 MB pictures, eight at a time, in a window that is resized all the
+  time dies within seconds without the fix (iced-rs/iced#3562 has one). wgpu 31 is said to have it fixed: delete the
+  folder and `[patch]` in `Cargo.toml` once iced uses that, after trying the same again. A new iced revision needs the
+  folder made anew.
 - `ui/src/style.rs`, `ui/src/icons.rs` (icons drawn for this project), `ui/src/settings.rs`
   (`$XDG_CONFIG_HOME/browser/settings.toml`), `ui/src/address.rs` (what typed text becomes).
 
@@ -296,7 +322,7 @@ is: Macs have few, and nothing else fits them.
 
 ### Protection from fingerprinting
 
-`engines/cef/fingerprint.patch`, about 1,200 lines; the rules are in `platform/fingerprint.h` there. The
+`engines/cef/fingerprint.patch`, about 1,800 lines; the rules are in `platform/fingerprint.h` there. The
 browser process has a secret, new in each run, and hashes it with the top-level site (registrable domain)
 into a number. Each page, frame and worker under that site gets it (`ContentBrowserClient::GetFingerprintToken`,
 then `ExecutionContext::FingerprintToken`; Chromium already had a slot for such a number). With it:
@@ -319,6 +345,10 @@ Tracks says "randomized" if four of five values differ between two of its sites:
 sound and threads. About one time in six both sites get the same thread count and it says "unique". A script that works against this
 very protection can get past some of it; ones that only hash what they read cannot. Reading back a
 picture where every pixel differs takes 10 ms per million pixels, not 4.
+
+The same patch has what blocking needs (`uncover.rs`): `ContentBrowserClient::AllowWebSocket`, asked by
+`WebSocketConnectorImpl`, and a lookup of names in CEF's `request_context_impl.cc`; Chromium's lookups through the
+system now always ask for the real name, too (`AI_CANONNAME`).
 
 ## Testing without touching the desktop
 
@@ -369,7 +399,8 @@ In a real page, after that fix, runs interleaved:
 ## Not there yet
 
 - Protected media does nothing on real pages (the UI says so).
-- Trackers: WebSockets (CEF does not show them to us), trackers behind a site's own subdomain (CNAME).
+- Trackers in WebSockets and behind a site's own subdomain (CNAME) are blocked in Chromium tabs only, not in Servo's
+  and Ladybird's. WebTransport is not checked.
   Ad boxes with scrambled class names stay (wp.pl). The tab's own address is never blocked.
 - Location, clicks on a page's notifications (they show as "Chromium"), resuming downloads after a restart. Servo's pages are not asked about unsaved changes, nor do they drag to or from other programs. Clearing data without closing; folders for
   bookmarks (imported ones lose theirs); cursors that are a page's own picture (the arrow stands in).

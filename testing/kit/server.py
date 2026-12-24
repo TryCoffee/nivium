@@ -10,6 +10,18 @@ class H(http.server.SimpleHTTPRequestHandler):
             if v=='404': s.send_error(404); return
             b=b'<html>not what was asked</html>' if v=='garbage' else json.dumps({'tag_name':'v'+('9.9.9' if v in ('draft','pre') else v),'html_url':host+'/release.html','draft':v=='draft','prerelease':v=='pre','assets':[{'browser_download_url':host+'/The_Browser.AppImage'}]}).encode()
             s.send_response(200); s.send_header('Content-Type','application/json'); s.send_header('Content-Length',str(len(b))); s.end_headers(); s.wfile.write(b); return
+        if s.path.startswith('/files/'):   # a release's files (update.sh puts them in WORK/release), 10 MB a second, with a file NAME.slow 2; a file NAME.cut: half of it, then nothing more
+            import time; p=os.path.join(os.path.dirname(sys.argv[2]),'release',os.path.basename(s.path)); served.write(s.path+'\n')
+            if not os.path.exists(p): s.send_error(404); return
+            b=open(p,'rb').read(); s.send_response(200); s.send_header('Content-Type','application/octet-stream'); s.send_header('Content-Length',str(len(b))); s.end_headers(); s.close_connection=True
+            if os.path.exists(p+'.cut'): b=b[:len(b)//2]
+            try:
+                for i in range(0,len(b),1_000_000): s.wfile.write(b[i:i+1_000_000]); time.sleep(.5 if os.path.exists(p+'.slow') else .1)
+            except OSError: served.write('stopped '+s.path+'\n')
+            return
+        if s.path.startswith('/ws?'):   # a WebSocket, open for a moment
+            import base64,hashlib,time; log.write(f"server got socket {s.path[4:]}\n"); s.close_connection=True
+            s.wfile.write(b'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: '+base64.b64encode(hashlib.sha1((s.headers['Sec-WebSocket-Key']+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest())+b'\r\n\r\n'); time.sleep(1); return
         if s.path=='/redir': s.send_response(302); s.send_header('Location','https://www.google-analytics.com/analytics.js?r'); s.end_headers(); return
         if s.path.startswith('/ck'):   # what cookies come with a request, and one set by the server
             log.write(f"server got {s.path[3:]}={s.headers.get('Cookie') or 'none'}\n")

@@ -6,7 +6,8 @@ license.workspace = true
 publish = false
 
 [features]
-# For testing: the update check asks where THE_BROWSER_RELEASES says (`updates.rs`). Never in a release.
+# For testing: the update check asks where THE_BROWSER_RELEASES says, and more (`updates.rs`, `updating.rs`). Never in
+# a release.
 fake-updates = []
 
 [dependencies]
@@ -27,6 +28,8 @@ getrandom = "0.3"
 # Reading certificates, for the lock in the address bar.
 x509-parser = { version = "0.18", default-features = false }
 sha2 = "0.10"
+# Whether an update is signed with our key (RSA); already here for `oo7`.
+num-bigint-dig = { version = "0.9.1", default-features = false }
 base64 = "0.23"
 async-io = "2"
 # Other browsers' files, for importing: SQLite (the system's), and their passwords' encryption.

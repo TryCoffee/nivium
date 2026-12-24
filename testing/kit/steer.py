@@ -24,9 +24,11 @@ def left():
 def lines(file, count, what):
     with open(work + file, errors='replace') as f: return sum(bool(re.search(what, l)) for l in f) >= count
 def desktop():   # the test desktop's own variables; nothing if that is not certain: never the real one
-    env = dict(v.split('=', 1) for v in open('/proc/' + open(work + '/pid').read().strip() + '/environ', errors='replace').read().split('\0') if '=' in v)
+    try: own = open('/proc/' + open(work + '/pid').read().strip() + '/environ', errors='replace').read()
+    except OSError: return None   # the browser is gone: noted as late, or the probe would wait forever
+    env = dict(v.split('=', 1) for v in own.split('\0') if '=' in v)
     test = {k: env[k] for k in ('XDG_RUNTIME_DIR', 'LATENCY_BENCH', 'SWAYSOCK', 'WAYLAND_DISPLAY') if k in env}
-    safe = test.get('LATENCY_BENCH') == test['XDG_RUNTIME_DIR'] and test.get('SWAYSOCK', '').startswith(test['XDG_RUNTIME_DIR'] + '/')
+    safe = test.get('LATENCY_BENCH') == test.get('XDG_RUNTIME_DIR', '') and test.get('SWAYSOCK', '').startswith(test['XDG_RUNTIME_DIR'] + '/')
     return os.environ | test if safe else None
 def run(file):
     env = desktop(); return env is not None and subprocess.run(['bash', file], env=env).returncode == 0

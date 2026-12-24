@@ -702,6 +702,7 @@ dependencies = [
  "image",
  "landlock",
  "libc",
+ "num-bigint-dig",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
@@ -2335,7 +2336,6 @@ dependencies = [
 [[package]]
 name = "iced_wgpu"
 version = "0.15.0-dev"
-source = "git+https://github.com/iced-rs/iced?rev=1778a675d3183f40c2e7cc2ab3234fe03cdba734#1778a675d3183f40c2e7cc2ab3234fe03cdba734"
 dependencies = [
  "bitflags",
  "bytemuck",

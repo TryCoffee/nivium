@@ -25,11 +25,13 @@ mod mac_pointer;
 mod devtools;
 mod download;
 mod extensions;
+pub mod fetch;
 mod hide;
 mod leave;
 pub mod label;
 mod logins;
 pub mod privacy;
+mod uncover;
 
 use crate::engine::{Command, EngineKind, Event, Input, MouseButton, PageKey, ViewId};
 use crate::profile;
@@ -368,6 +370,7 @@ pub fn start(clear: bool) -> Result<Started, String> {
     run_glib();
     blocker::start(root.with_file_name("filters"), fetch, crate::scriptlets::renew);
     page_scripts();
+    uncover::watch_sockets();
     Ok(Started::Here)
 }
 
@@ -416,6 +419,7 @@ pub fn start(clear: bool) -> Result<Started, String> {
     mac_app::pump();
     blocker::start(root.with_file_name("filters"), fetch, crate::scriptlets::renew);
     page_scripts();
+    uncover::watch_sockets();
     Ok(Started::Here)
 }
 
@@ -624,8 +628,8 @@ wrap_request_context_handler! {
     struct Network;
 
     impl RequestContextHandler {
-        // Every request of every page and worker comes through here, except WebSockets: CEF does
-        // not show those.
+        // Every request of every page and worker comes through here, except WebSockets: those
+        // come through `uncover`.
         fn resource_request_handler(
             &self,
             browser: Option<&mut Browser>,
@@ -703,28 +707,19 @@ wrap_resource_request_handler! {
             };
             let source = if self.initiator.starts_with("http") { self.initiator.clone() } else { page.clone() };
             let tab = browser.map(|b| b.identifier());
-            match blocker::check(&url, &page, &source, kind, &method) {
+            let asked = uncover::Asked { tab, url, page, source, kind, method };
+            match asked.now() {
                 Verdict::Allow => ReturnValue::CONTINUE,
                 Verdict::Instead(address) => {
                     request.set_url(Some(&address.as_str().into()));
                     ReturnValue::CONTINUE
                 }
-                Verdict::Block => {
-                    count_blocked(tab, &page, &url);
-                    ReturnValue::CANCEL
-                }
+                Verdict::Block => ReturnValue::CANCEL,
                 // A page itself does not wait for the rules.
                 Verdict::Wait if kind == "document" => ReturnValue::CONTINUE,
                 Verdict::Wait => {
                     let Some(callback) = callback.map(|c| c.clone()) else { return ReturnValue::CONTINUE };
-                    blocker::when_ready(move || {
-                        if blocker::check(&url, &page, &source, kind, &method) == Verdict::Block {
-                            count_blocked(tab, &page, &url);
-                            callback.cancel();
-                        } else {
-                            callback.cont();
-                        }
-                    });
+                    asked.later(move |go| if go { callback.cont() } else { callback.cancel() });
                     ReturnValue::CONTINUE_ASYNC
                 }
             }

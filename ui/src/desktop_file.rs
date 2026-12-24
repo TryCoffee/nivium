@@ -35,7 +35,7 @@ pub fn make_default() -> Result<(), String> {
         }
     } else {
         // An AppImage is started by its file, not by the program inside it, which is mounted anew each time.
-        let program = std::env::var_os("APPIMAGE").map(PathBuf::from).map_or_else(std::env::current_exe, Ok).map_err(|e| e.to_string())?;
+        let program = crate::updates::appimage().map_or_else(std::env::current_exe, Ok).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
         // The installer's (website/install.sh), for this very file: it has our icon.
         let start = format!("Exec=\"{}\" %u", program.display());

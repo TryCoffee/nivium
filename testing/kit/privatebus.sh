@@ -5,6 +5,8 @@
 # BEFORE: a script to run first, on the same bus. PIDFILE: gets the program's process number.
 if [ "$1" = --after ]; then   # the part that stays: waits for the program to end, then cleans up
   while kill -0 "$2" 2>/dev/null; do sleep .05; done
+  # AWAIT: a file that something the program leaves behind is to write first (5 s at most).
+  [ -z "$AWAIT" ] || for _ in $(seq 100); do [ -e "$AWAIT" ] && break; sleep .05; done
   for e in /proc/[0-9]*/environ; do
     p=${e#/proc/}; p=${p%/environ}
     [ "$p" = "$$" ] && continue

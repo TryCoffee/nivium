@@ -166,6 +166,44 @@ pub fn check(url: &str, page: &str, source: &str, kind: &str, method: &str) -> V
     result.rewritten_url.filter(|new| new != url && method.eq_ignore_ascii_case("GET")).map_or(Verdict::Allow, Verdict::Instead)
 }
 
+/// Whether anything is to be blocked on this page.
+#[allow(dead_code)] // not in engine helpers
+pub fn applies(page: &str) -> bool {
+    STATE.read().unwrap().applies(page)
+}
+
+/// Whether a request that [`check`] allows goes to a tracker all the same: `names` are the other names
+/// its server has.
+#[allow(dead_code)] // not in engine helpers
+pub fn check_names(url: &str, names: &[String], page: &str, source: &str, kind: &str, method: &str) -> bool {
+    if names.is_empty() {
+        return false;
+    }
+    let engine = {
+        let s = STATE.read().unwrap();
+        match &s.engine {
+            Some(engine) if s.applies(page) => engine.clone(),
+            _ => return false,
+        }
+    };
+    behind(&engine, url, names, source, kind, method)
+}
+
+fn behind(engine: &Engine, url: &str, names: &[String], source: &str, kind: &str, method: &str) -> bool {
+    let Ok(address) = url::Url::parse(url) else { return false };
+    let blocked = names.iter().any(|name| {
+        let mut address = address.clone();
+        if address.set_host(Some(name)).is_err() {
+            return false;
+        }
+        // Another name of the same site says nothing new.
+        Request::new(address.as_str(), url, kind, method).is_ok_and(|r| r.is_third_party)
+            && Request::new(address.as_str(), source, kind, method).is_ok_and(|r| engine.check_network_request(&r).should_block())
+    });
+    // What the lists let through by its own name on purpose stays.
+    blocked && Request::new(url, source, kind, method).is_ok_and(|r| engine.check_network_request_subset(&r, false, true).exception.is_none())
+}
+
 /// The CSS selectors to hide in the document at `url`, inside the tab's `page`: those for its site
 /// if nothing was seen yet, else those for the class names (by spaces) and ids (by lines) seen. Also
 /// whether it is worth reporting more of those. `None`: nothing is hidden there.
@@ -499,6 +537,23 @@ mod tests {
         assert_eq!(check("https://tracker.test/t.js", page, "script"), Verdict::Allow);
         configure(false, &[]);
         assert_eq!(check("https://tracker.test/t.js", page, "script"), Verdict::Allow);
+    }
+
+    #[test]
+    fn finds_trackers_behind_other_names() {
+        let engine = build(vec!["||tracker.test^$third-party\n||sockets.test^$websocket\n@@||wanted.news.test^$script".into()], vec![]);
+        let page = "https://www.news.test/a";
+        let check = |url, names: &[&str], kind| behind(&engine, url, &names.iter().map(|n| n.to_string()).collect::<Vec<_>>(), page, kind, "GET");
+        assert!(check("https://metrics.news.test/t.js?x=1", &["news.tracker.test"], "script"));
+        assert!(check("https://metrics.news.test/t.js", &["cdn.test", "news.tracker.test"], "script"));
+        assert!(!check("https://metrics.news.test/t.js", &["cdn.test"], "script"));
+        assert!(!check("https://metrics.news.test/t.js", &["not a name"], "script"));
+        // An exception for the name the page uses.
+        assert!(!check("https://wanted.news.test/t.js", &["news.tracker.test"], "script"));
+        // The same site under another name.
+        assert!(!check("https://a.tracker.test/t.js", &["b.tracker.test"], "script"));
+        assert!(check("wss://live.news.test/", &["sockets.test"], "websocket"));
+        assert!(!check("https://live.news.test/", &["sockets.test"], "script"));
     }
 
     #[test]
