@@ -250,7 +250,7 @@ match the patch), `start.sh compile`, wait until `progress.log` says `compile ex
 ours that Chromium calls through a pointer need `NO_SANITIZE("cfi-icall")` at the call, else it stops with
 SIGILL.
 
-160.0.8195.19 with H.264/AAC, our protection from fingerprinting (below) and Chrome's own speed profiles
+160.0.8195.83 (CEF itself still names an older release; three of its patch hunks are redone for it) with H.264/AAC, our protection from fingerprinting (below) and Chrome's own speed profiles
 (PGO), which Arch leaves out. Together with the newer version that is worth 29 % in Speedometer 3.1: 12.7
 against 9.8 with Arch's 158 (2026-12-15, three runs each in turns).
 

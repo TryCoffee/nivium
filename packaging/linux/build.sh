@@ -27,8 +27,16 @@ compile() {
     "$root/engines/servo/patch.sh"
     image build
     mkdir -p "$root/target-pkg/cargo" "$root/target-pkg/build" "$out/build"
+    # Ladybird, unless a built one is named (LADYBIRD=DIR).
+    ladybird=${LADYBIRD:-}
+    if [ -z "$ladybird" ]; then
+        no_game
+        "$root/packaging/ladybird/build.sh" "$root/target-pkg/ladybird/out"
+        ladybird=$root/target-pkg/ladybird/out/ladybird
+    fi
+    [ -x "$ladybird/bin/browser-ladybird" ] || { echo "no Ladybird build at $ladybird" >&2; exit 1; }
     no_game
-    docker run --rm --network host --user "$user" -e HOME=/tmp \
+    docker run --rm --network host --user "$user" -e HOME=/tmp -v "$ladybird:/ladybird:ro" \
         -v "$root:/src:ro" -v "$cef:/cef:ro" -v "$root/target-pkg/cargo:/cargo" -v "$root/target-pkg/build:/target" -v "$out/build:/out" \
         the-browser-build bash /src/packaging/linux/build-in-container.sh
     tar -C "$out/build/debug" --zstd -cf "$out/the-browser-$version-debug.tar.zst" .

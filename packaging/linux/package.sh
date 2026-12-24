@@ -25,8 +25,8 @@ deb)
     chmod 4755 "$d/usr/lib/the-browser/chrome-sandbox"
     # The packages with the libraries the programs need, as Debian's own tools see it.
     mkdir -p "$work/debian"; printf 'Source: the-browser\n\nPackage: the-browser\nArchitecture: amd64\n' > "$work/debian/control"
-    deps=$(cd "$work" && dpkg-shlibdeps -O -l"$d/usr/lib/the-browser" \
-        $(find "$d/usr/lib/the-browser" -type f \( -name 'browser*' -o -name '*.so*' -o -name chrome-sandbox \) -printf '-e%p ') 2>/dev/null \
+    deps=$(cd "$work" && dpkg-shlibdeps -O --ignore-missing-info -l"$d/usr/lib/the-browser" -l"$d/usr/lib/the-browser/ladybird/lib" \
+        $(find "$d/usr/lib/the-browser" -type f \( -name 'browser*' -o -name '*.so*' -o -name chrome-sandbox -o -path '*/ladybird/libexec/*' \) -printf '-e%p ') 2>/dev/null \
         | sed -n 's/^shlibs:Depends=//p')
     cat > "$d/DEBIAN/control" <<EOF
 Package: the-browser
@@ -40,7 +40,7 @@ Section: web
 Priority: optional
 Homepage: $url
 Description: $summary
- Chromium for the sites that need it, Servo for the ones that don't, chosen per site;
+ Chromium for the sites that need it, Servo or Ladybird where you prefer them, chosen per site;
  ads and trackers blocked before they load. For Linux with a Wayland desktop.
 EOF
     dpkg-deb --root-owner-group -Zzstd -z19 --build "$d" "/out/the-browser_${v}_amd64.deb"
@@ -54,7 +54,8 @@ rpm)
     (cd "$tree" && find ./usr/lib/the-browser -type d | sed 's,^\.,%dir ,') >> "$top/files"
     for f in "$lic"/*; do echo "%license /usr/share/licenses/the-browser/$(basename "$f")" >> "$top/files"; done
     rpmbuild -bb --quiet --define "_topdir $top" --define "version_ $v" --define "tree $tree" --define "licenses $lic" \
-        --define "files_list $top/files" /src/packaging/linux/the-browser.spec
+        --define "files_list $top/files" \
+        --define "bundled ^($(sed 's/[.+]/\\&/g' /out/build/bundled.txt | paste -sd'|'))" /src/packaging/linux/the-browser.spec
     cp "$top"/RPMS/x86_64/*.rpm /out/
     ;;
 pkg)

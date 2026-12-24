@@ -3,12 +3,12 @@
 # build takes hours, so the package repacks the one build all of them share. build.sh fills in pkgver and
 # depends (the packages that have the libraries the programs need, from pacman's file lists).
 pkgname=the-browser
-pkgver=0.1.0
+pkgver=0.1.1
 pkgrel=1
 pkgdesc='A fast, private web browser where you choose the engine, site by site'
 arch=(x86_64)
 url='https://github.com/TryCoffee/the-browser'
-license=('GPL-3.0-only' 'BSD-3-Clause' 'MPL-2.0')
+license=('GPL-3.0-only' 'BSD-3-Clause' 'BSD-2-Clause' 'MPL-2.0' 'LGPL-3.0-only')
 depends=()
 optdepends=('gst-plugins-base: audio and video in Servo tabs'
             'gst-plugins-good: more audio and video formats in Servo tabs'
