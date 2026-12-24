@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0c1f2b"/><stop offset="0.55" stop-color="#1f5a5c"/><stop offset="1" stop-color="#4f9a86"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.68" cy="0.3" r="0.35">
+      <stop offset="0" stop-color="#eafff4" stop-opacity="0.55"/><stop offset="1" stop-color="#eafff4" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="r"><rect width="128" height="128" rx="28"/></clipPath>
+  </defs>
+  <g clip-path="url(#r)">
+    <rect width="128" height="128" fill="url(#sky)"/>
+    <rect width="128" height="128" fill="url(#glow)"/>
+    <circle cx="87" cy="38" r="10" fill="#f2fbf5"/>
+    <path d="M0 86 L22 62 L36 74 L58 46 L80 70 L96 58 L128 84 L128 128 L0 128 Z" fill="#2c6b62" opacity="0.85"/>
+    <path d="M0 100 L18 86 L34 96 L52 78 L74 98 L92 84 L114 98 L128 92 L128 128 L0 128 Z" fill="#163f3d"/>
+    <path d="M0 128 L0 112 L6 104 L10 112 L16 100 L22 112 L28 106 L34 114 L40 102 L46 114 L54 108 L60 116 L66 104 L72 116 L80 108 L86 116 L94 102 L100 114 L108 106 L114 116 L120 104 L128 114 L128 128 Z" fill="#0a2224"/>
+  </g>
+</svg>

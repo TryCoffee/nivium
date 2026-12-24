@@ -1389,7 +1389,7 @@ impl Browser {
         if let Some(u) = &app.update {
             let (hint, download) = match installed() {
                 Installed::AppImage => ("Your AppImage can update itself (AppImageUpdate), or download the new one.", Some(u.appimage.clone().unwrap_or_else(|| u.page.clone()))),
-                Installed::Package => ("Its packages for Arch, Fedora and Debian are on its page; your system's package manager installs them.", Some(u.page.clone())),
+                Installed::Package => ("It comes with your system's updates if you installed the browser with its command. Its packages are on its page, too.", Some(u.page.clone())),
                 Installed::Source => ("Its source and what changed are on its page.", None),
             };
             let mut buttons = row![].spacing(8);

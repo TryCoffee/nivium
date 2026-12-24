@@ -243,6 +243,22 @@ the DevTools pipe goes (`chromium/devtools.rs` moves it aside).
 asset of this repository (`cef-*.tar.zst`, a tar of the `dist-fp/cef_binary_*` folder) and builds and tests
 everything else.
 
+### Releases, the package source and the website
+
+1. Push the tag `vVERSION`: the workflow attaches the packages to a draft release.
+2. `packaging/repository/publish.sh vVERSION`, on the computer that has the signing key: signs the packages,
+   publishes the release, and points the package sources for pacman, dnf and apt at it. There is no server; they are
+   the files of the release tagged `repodata` (the script says how). Then it has the website built again.
+3. `packaging/repository/test-install.sh IMAGE` for debian:trixie, ubuntu:26.04, ubuntu:24.04, fedora:45, fedora:44,
+   archlinux:latest and opensuse/tumbleweed, with `SITE=https://trycoffee.github.io/the-browser`: the command from the
+   website, in a fresh container.
+
+`website/` is the page, `install.sh` and the public key; `.github/workflows/website.yml` puts it on GitHub Pages at every
+change. Its mountains are the browser's own (`ui/src/scene.rs`, views 0, 2, 9, 11, 12, 13, 15 and 19).
+What containers cannot show: they have this computer's kernel. Ubuntu's forbids Chromium's sandbox to programs without
+an AppArmor profile; that was tried in virtual machines (24.04 with the AppImage and the profile `install.sh` adds, 26.04
+with the package, whose setuid helper needs none).
+
 ### Our own CEF
 
 After a change in Chromium's source: `engines/cef/diff.sh` first (the build refuses a source that does not

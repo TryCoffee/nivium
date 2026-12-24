@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>The Browser: choose the engine, site by site</title>
+  <meta name="description" content="A fast, private web browser for Linux where you choose the engine, site by site: Chromium, Ladybird or Servo. Installed with one command.">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="dark light">
+  <link rel="canonical" href="https://trycoffee.github.io/the-browser/">
+  <meta property="og:title" content="The Browser">
+  <meta property="og:description" content="Choose the engine, site by site. Ads and trackers stay out. For Linux.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://trycoffee.github.io/the-browser/">
+  <meta property="og:image" content="https://trycoffee.github.io/the-browser/img/share.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="preload" href="font/mona-sans.woff2" as="font" type="font/woff2" crossorigin>
+  <script src="scene.js"></script>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="start">
+  <p class="count"><b>0</b>trackers and ads on this page</p>
+  <p class="clock" hidden><time></time><span></span></p>
+
+  <div class="middle">
+    <h1>The Browser</h1>
+    <p class="tagline">Choose the engine, site by site. Ads and trackers stay out.</p>
+
+    <div class="command">
+      <code tabindex="0" aria-label="Install command">curl -fsSL https://trycoffee.github.io/the-browser/install.sh | sh</code>
+      <button type="button" data-copy="curl -fsSL https://trycoffee.github.io/the-browser/install.sh | sh">Copy</button>
+    </div>
+    <p class="needs">For 64-bit Linux with a Wayland desktop. <a href="install.sh">Read the script</a> or <a href="#install">see what it does</a>.</p>
+  </div>
+</header>
+
+<main>
+  <section class="engines">
+    <div class="words">
+      <h2>One site breaks? Give it another engine.</h2>
+      <p>Most browsers pick an engine for you and keep it. Here every tab has a switch in the address bar. Choose once for a site and it opens in that engine every time. Bookmarks and history are the same in all three.</p>
+      <dl>
+        <div class="chromium"><dt>Chromium</dt><dd>Opens everything, and runs Chrome's extensions. The one you start with.</dd></div>
+        <div class="ladybird"><dt>Ladybird</dt><dd>A new engine, written from scratch and independent. Experimental.</dd></div>
+        <div class="servo"><dt>Servo</dt><dd>Written in Rust. Experimental.</dd></div>
+      </dl>
+    </div>
+    <img src="img/engine-menu.avif" width="1600" height="1000" loading="lazy" alt="A Wikipedia article in The Browser, with the engine menu open under the address bar: Chromium, Ladybird and Servo, and a switch to always use one of them for this site.">
+  </section>
+
+  <section class="private">
+    <h2>It minds its own business</h2>
+    <ul>
+      <li><h3>Ads never load</h3><p>uBlock Origin's lists, Brave's blocker. YouTube's ads are taken out before the player sees them, in Chromium tabs.</p></li>
+      <li><h3>A new face for every site</h3><p>Sites recognise a computer by its graphics, sound and fonts. In Chromium tabs each site sees slightly different ones, so two sites can't match you up.</p></li>
+      <li><h3>No calls home</h3><p>Chromium's own calls to Google are switched off. Once a day the browser asks GitHub whether there is a new version, and you can switch that off too.</p></li>
+      <li><h3>Passwords stay with you</h3><p>Encrypted on your computer, the key in your desktop's keyring. There is no account and no cloud.</p></li>
+    </ul>
+  </section>
+
+  <section class="views">
+    <div class="words">
+      <h2>A new view every day</h2>
+      <p>The start page has mountains, and the browser draws them itself: nothing is downloaded. These are some of its views. Pick one for this page.</p>
+      <div class="scenes" role="group" aria-label="The view on this page"></div>
+    </div>
+    <img src="img/start-page.avif" width="1600" height="900" loading="lazy" alt="The start page: green mountains at night with the moon above them, a search field, eight shortcuts, a clock and the number of blocked ads and trackers.">
+  </section>
+
+  <section class="install" id="install">
+    <h2>What the command does</h2>
+    <table>
+      <tr><th scope="row">Arch, Debian 13, Ubuntu 26.04, Fedora</th><td>Adds the browser's signed package source and installs it from there. New versions come with your system's updates.</td></tr>
+      <tr><th scope="row">Ubuntu 24.04, openSUSE and others</th><td>Installs the AppImage for you alone, with a menu entry. The browser tells you when there is a new version.</td></tr>
+      <tr><th scope="row">To remove it</th><td><code>curl -fsSL https://trycoffee.github.io/the-browser/install.sh | sh -s -- --remove</code></td></tr>
+    </table>
+    <p>Rather not run a script? <a href="https://github.com/TryCoffee/the-browser/releases/latest">Download version @VERSION@</a> as a package or AppImage. The packages and the checksums are signed with <a href="the-browser.asc">this key</a>:</p>
+    <p class="key">367E 3BD1 81C4 C10E 70FE 0392 DF73 2EEA F8FE 6122</p>
+  </section>
+
+  <section class="honest">
+    <h2>Before you install it</h2>
+    <p><b>It is early software.</b> Things break now and then, and <a href="https://github.com/TryCoffee/the-browser/issues">telling us</a> helps. Netflix and other protected video don't play yet. A macOS version is being worked on, Windows comes after it.</p>
+    <p><b>An AI wrote most of the code.</b> One human decided what it should do, tried every version and said "no, again" a lot. If the words "AI slop" are already forming in your head, this is not your browser, and that's fine: Firefox is lovely.</p>
+  </section>
+</main>
+
+<footer>
+  <p>Free software, <a href="https://github.com/TryCoffee/the-browser/blob/master/LICENSE">GPL-3.0</a>. <a href="https://github.com/TryCoffee/the-browser">Source on GitHub</a></p>
+  <p>This page has no cookies and loads nothing from anybody else. GitHub hosts it.</p>
+</footer>
+
+<script src="page.js"></script>
+</body>
+</html>
