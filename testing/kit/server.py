@@ -8,7 +8,7 @@ class H(http.server.SimpleHTTPRequestHandler):
             # ?VERSION (9.9.9 without), or what must count for nothing: ?draft, ?pre, ?404, ?garbage. Each request goes into the .served log.
             v=s.path.partition('?')[2] or '9.9.9'; host=f'http://sub.news.localhost:{server.server_port}'; served.write(s.path+'\n')
             if v=='404': s.send_error(404); return
-            b=b'<html>not what was asked</html>' if v=='garbage' else json.dumps({'tag_name':'v'+('9.9.9' if v in ('draft','pre') else v),'html_url':host+'/release.html','draft':v=='draft','prerelease':v=='pre','assets':[{'browser_download_url':host+'/The_Browser.AppImage'}]}).encode()
+            b=b'<html>not what was asked</html>' if v=='garbage' else json.dumps({'tag_name':'v'+('9.9.9' if v in ('draft','pre') else v),'html_url':host+'/release.html','draft':v=='draft','prerelease':v=='pre','assets':[{'browser_download_url':host+'/Nivium.AppImage'}]}).encode()
             s.send_response(200); s.send_header('Content-Type','application/json'); s.send_header('Content-Length',str(len(b))); s.end_headers(); s.wfile.write(b); return
         if s.path.startswith('/files/'):   # a release's files (update.sh puts them in WORK/release), 10 MB a second, with a file NAME.slow 2; a file NAME.cut: half of it, then nothing more
             import time; p=os.path.join(os.path.dirname(sys.argv[2]),'release',os.path.basename(s.path)); served.write(s.path+'\n')

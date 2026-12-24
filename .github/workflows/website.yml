@@ -1,4 +1,4 @@
-# Publishes website/ as https://trycoffee.github.io/the-browser/ (the page, install.sh and the signing key), with the
+# Publishes website/ as https://nivium.org/ (the page, install.sh and the signing key), with the
 # latest release's version filled in. packaging/repository/publish.sh runs it after each release.
 name: Website
 

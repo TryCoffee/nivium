@@ -1,21 +1,21 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>io.github.trycoffee.TheBrowser</id>
+  <id>org.nivium.Nivium</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-only</project_license>
-  <name>The Browser</name>
+  <name>Nivium</name>
   <summary>A fast, private web browser where you choose the engine</summary>
   <developer id="io.github.trycoffee">
     <name>TryCoffee</name>
   </developer>
   <description>
     <p>
-      The Browser lets you choose the engine for each site, and remembers it: Chromium where a site only works
-      there, Servo where you would rather not use Google's engine. Either way, ads and trackers are blocked
-      before they load.
+      Nivium lets you choose the engine for each site, and remembers it: Chromium where a site only works
+      there, Ladybird or Servo where you would rather not use Google's engine. Either way, ads and trackers
+      are blocked before they load.
     </p>
     <ul>
-      <li>Chromium or Servo per tab, remembered per site</li>
+      <li>Chromium, Ladybird or Servo per tab, remembered per site</li>
       <li>Ads and trackers blocked with uBlock Origin's lists; other sites' cookies refused; HTTPS only</li>
       <li>A fingerprint of its own for every site</li>
       <li>Passwords kept on your computer, encrypted, with the key in your desktop's keyring</li>
@@ -23,21 +23,25 @@
     </ul>
     <p>Early software, for Linux with a Wayland desktop.</p>
   </description>
-  <launchable type="desktop-id">io.github.trycoffee.TheBrowser.desktop</launchable>
-  <url type="homepage">https://github.com/TryCoffee/the-browser</url>
-  <url type="bugtracker">https://github.com/TryCoffee/the-browser/issues</url>
+  <launchable type="desktop-id">org.nivium.Nivium.desktop</launchable>
+  <url type="homepage">https://nivium.org</url>
+  <url type="vcs-browser">https://github.com/TryCoffee/nivium</url>
+  <url type="bugtracker">https://github.com/TryCoffee/nivium/issues</url>
   <screenshots>
     <screenshot type="default">
       <caption>The start page, tabs at the side, the engine menu and the filter lists</caption>
-      <image>https://raw.githubusercontent.com/TryCoffee/the-browser/master/docs/images/hero.png</image>
+      <image>https://raw.githubusercontent.com/TryCoffee/nivium/master/docs/images/hero.png</image>
     </screenshot>
   </screenshots>
   <categories>
     <category>Network</category>
     <category>WebBrowser</category>
   </categories>
+  <replaces>
+    <id>io.github.trycoffee.TheBrowser</id>
+  </replaces>
   <provides>
-    <binary>the-browser</binary>
+    <binary>nivium</binary>
     <mediatype>text/html</mediatype>
     <mediatype>application/xhtml+xml</mediatype>
     <mediatype>x-scheme-handler/http</mediatype>
@@ -49,6 +53,7 @@
   </recommends>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.1.3" date="2026-12-25"/>
     <release version="0.1.2" date="2026-12-24"/>
     <release version="0.1.1" date="2026-12-24"/>
     <release version="0.1.0" date="2026-12-19"/>

@@ -5,10 +5,10 @@ use std::path::PathBuf;
 
 /// What the desktop knows the browser by: its windows' app id and the name of its entry, which the packages
 /// install.
-pub const APP_ID: &str = "io.github.trycoffee.TheBrowser";
+pub const APP_ID: &str = "org.nivium.Nivium";
 
 /// Written into an entry of our own, so that it can be told from one the user wrote.
-const OURS: &str = "X-The-Browser-Written=true";
+const OURS: &str = "X-Nivium-Written=true";
 
 fn entry_name() -> String {
     format!("{APP_ID}.desktop")

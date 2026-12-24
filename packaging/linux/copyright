@@ -1,26 +1,26 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
-Upstream-Name: The Browser
+Upstream-Name: Nivium
 Upstream-Contact: TryCoffee <108859537+TryCoffee@users.noreply.github.com>
-Source: https://github.com/TryCoffee/the-browser
+Source: https://github.com/TryCoffee/nivium
 
 Files: *
 Copyright: @YEAR@ TryCoffee
 License: GPL-3.0-only
  On Debian systems, the full text of the GNU General Public License version 3 is in
- /usr/share/common-licenses/GPL-3; it is also in /usr/share/doc/the-browser/LICENSE.
+ /usr/share/common-licenses/GPL-3; it is also in /usr/share/doc/nivium/LICENSE.
 
-Files: usr/lib/the-browser/libcef.so usr/lib/the-browser/*.pak usr/lib/the-browser/locales/*
- usr/lib/the-browser/*.dat usr/lib/the-browser/*.bin usr/lib/the-browser/chrome-sandbox
- usr/lib/the-browser/libvk_swiftshader.so usr/lib/the-browser/libvulkan.so.1
- usr/lib/the-browser/vk_swiftshader_icd.json
+Files: usr/lib/nivium/libcef.so usr/lib/nivium/*.pak usr/lib/nivium/locales/*
+ usr/lib/nivium/*.dat usr/lib/nivium/*.bin usr/lib/nivium/chrome-sandbox
+ usr/lib/nivium/libvk_swiftshader.so usr/lib/nivium/libvulkan.so.1
+ usr/lib/nivium/vk_swiftshader_icd.json
 Copyright: The Chromium Embedded Framework Authors; The Chromium Authors; and others
 License: BSD-3-Clause and others
- The Chromium Embedded Framework, built from source with the changes in engines/cef of The Browser's
- source. Its licence: /usr/share/doc/the-browser/CEF-LICENSE.txt. The licences of Chromium and the
- projects it contains: /usr/share/doc/the-browser/CHROMIUM-CREDITS.html.
+ The Chromium Embedded Framework, built from source with the changes in engines/cef of Nivium's
+ source. Its licence: /usr/share/doc/nivium/CEF-LICENSE.txt. The licences of Chromium and the
+ projects it contains: /usr/share/doc/nivium/CHROMIUM-CREDITS.html.
 
-Files: usr/lib/the-browser/browser-servo
+Files: usr/lib/nivium/browser-servo
 Copyright: The Servo Project Developers; TryCoffee
 License: GPL-3.0-only and MPL-2.0
- The Servo engine (MPL-2.0), with the changes in engines/servo/servo.patch of The Browser's source
- (MPL-2.0, as Servo), in a helper program of The Browser (GPL-3.0-only).
+ The Servo engine (MPL-2.0), with the changes in engines/servo/servo.patch of Nivium's source
+ (MPL-2.0, as Servo), in a helper program of Nivium (GPL-3.0-only).

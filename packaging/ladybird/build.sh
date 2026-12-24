@@ -8,7 +8,7 @@ root=$here/../..
 commit=78b5f06562d4265497fe6e224ab940825fa70788
 work=$(mkdir -p "$root/target-pkg/ladybird/work" && cd "$root/target-pkg/ladybird/work" && pwd)
 out=$(mkdir -p "${1:-$root/target-pkg/ladybird/out}" && cd "${1:-$root/target-pkg/ladybird/out}" && pwd)
-docker build -q --network host -t the-browser-ladybird "$here" > /dev/null
+docker build -q --network host -t nivium-ladybird "$here" > /dev/null
 docker run --rm --network host --user "$(id -u):$(id -g)" -e CMAKE_BUILD_PARALLEL_LEVEL="${JOBS:-16}" \
     -v "$here:/scripts:ro" -v "$work:/work" -v "$out:/out" \
-    the-browser-ladybird bash /scripts/build-in-container.sh "$commit"
+    nivium-ladybird bash /scripts/build-in-container.sh "$commit"

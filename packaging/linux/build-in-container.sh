@@ -18,7 +18,7 @@ cd /src
 CARGO_TARGET_DIR=/target/ui nice cargo build --release --locked
 CARGO_TARGET_DIR=/target/servo nice cargo build --release --locked --manifest-path engines/servo/Cargo.toml
 
-root=/out/root; lib=$root/usr/lib/the-browser
+root=/out/root; lib=$root/usr/lib/nivium
 rm -rf /out/root /out/debug; mkdir -p "$lib/locales" /out/debug "$root/usr/bin"
 # The programs, without their debug information; that goes into debug/, found by its build id.
 for p in /target/ui/release/browser /target/servo/release/browser-servo; do
@@ -35,14 +35,14 @@ cp /cef/Resources/{icudtl.dat,resources.pak,chrome_100_percent.pak,chrome_200_pe
 cp /cef/Resources/locales/*.pak "$lib/locales/"
 chmod 755 "$lib"/browser "$lib"/browser-servo "$lib"/*.so* "$lib"/chrome-sandbox
 chmod 644 "$lib"/*.json "$lib"/*.bin "$lib"/*.dat "$lib"/*.pak "$lib"/locales/*.pak
-ln -s ../lib/the-browser/browser "$root/usr/bin/the-browser"
+ln -s ../lib/nivium/browser "$root/usr/bin/nivium"
 
 # Ladybird, with the libraries of its own; the browser looks for its helper beside itself.
 cp -a /ladybird "$lib/ladybird"
 ln -s ladybird/bin/browser-ladybird "$lib/browser-ladybird"
 
 # Desktop entry, icons, AppStream metadata.
-share=$root/usr/share; id=io.github.trycoffee.TheBrowser
+share=$root/usr/share; id=org.nivium.Nivium
 install -Dm644 packaging/linux/$id.desktop "$share/applications/$id.desktop"
 install -Dm644 packaging/linux/$id.metainfo.xml "$share/metainfo/$id.metainfo.xml"
 install -Dm644 docs/images/icon.svg "$share/icons/hicolor/scalable/apps/$id.svg"

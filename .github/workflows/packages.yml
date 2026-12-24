@@ -42,22 +42,22 @@ jobs:
         run: packaging/linux/build.sh all dist
       - name: Install and start on fresh containers
         run: |
-          packaging/linux/smoke-test.sh arch dist/the-browser-[0-9]*-x86_64.pkg.tar.zst dist/screenshots
-          packaging/linux/smoke-test.sh debian dist/the-browser_*_amd64.deb dist/screenshots
-          packaging/linux/smoke-test.sh fedora dist/the-browser-*.x86_64.rpm dist/screenshots
-          for d in arch:the-browser-[0-9]*-x86_64.pkg.tar.zst debian:the-browser_*_amd64.deb fedora:the-browser-*.x86_64.rpm; do
-            packaging/linux/smoke-test.sh "${d%%:*}" dist/The_Browser-*-x86_64.AppImage dist/${d#*:} dist/screenshots
+          packaging/linux/smoke-test.sh arch dist/nivium-[0-9]*-x86_64.pkg.tar.zst dist/screenshots
+          packaging/linux/smoke-test.sh debian dist/nivium_*_amd64.deb dist/screenshots
+          packaging/linux/smoke-test.sh fedora dist/nivium-*.x86_64.rpm dist/screenshots
+          for d in arch:nivium-[0-9]*-x86_64.pkg.tar.zst debian:nivium_*_amd64.deb fedora:nivium-*.x86_64.rpm; do
+            packaging/linux/smoke-test.sh "${d%%:*}" dist/Nivium-*-x86_64.AppImage dist/${d#*:} dist/screenshots
           done
       - uses: actions/upload-artifact@v4
         with:
-          name: the-browser-linux
+          name: nivium-linux
           path: |
             dist/*.pkg.tar.zst
             dist/*.deb
             dist/*.rpm
             dist/*.AppImage
             dist/*.AppImage.zsync
-            dist/the-browser-*-debug.tar.zst
+            dist/nivium-*-debug.tar.zst
             dist/screenshots/
 
   release:
@@ -69,7 +69,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: the-browser-linux
+          name: nivium-linux
           path: dist
       - name: Attach to the release
         env:
@@ -77,8 +77,8 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           cd dist
-          files=$(ls *.pkg.tar.zst *.deb *.rpm *.AppImage *.AppImage.zsync the-browser-*-debug.tar.zst)
+          files=$(ls *.pkg.tar.zst *.deb *.rpm *.AppImage *.AppImage.zsync nivium-*-debug.tar.zst)
           sha256sum $files > SHA256SUMS
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
-            || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --title "The Browser ${TAG#v}" --notes ""
+            || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --title "Nivium ${TAG#v}" --notes ""
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber $files SHA256SUMS

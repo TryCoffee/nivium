@@ -3,17 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>The Browser: choose the engine, site by site</title>
+  <title>Nivium: choose the engine, site by site</title>
   <meta name="description" content="A fast, private web browser for Linux where you choose the engine, site by site: Chromium, Ladybird or Servo. Installed with one command.">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <meta name="color-scheme" content="dark light">
-  <link rel="canonical" href="https://trycoffee.github.io/the-browser/">
-  <meta property="og:title" content="The Browser">
+  <link rel="canonical" href="https://nivium.org/">
+  <meta property="og:title" content="Nivium">
   <meta property="og:description" content="Choose the engine, site by site. Ads and trackers stay out. For Linux.">
   <meta property="og:type" content="website">
-  <meta property="og:url" content="https://trycoffee.github.io/the-browser/">
-  <meta property="og:image" content="https://trycoffee.github.io/the-browser/img/share.png">
+  <meta property="og:url" content="https://nivium.org/">
+  <meta property="og:image" content="https://nivium.org/img/share.png">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="preload" href="font/mona-sans.woff2" as="font" type="font/woff2" crossorigin>
@@ -28,12 +28,12 @@
   <p class="clock" hidden><time></time><span></span></p>
 
   <div class="middle">
-    <h1>The Browser</h1>
+    <h1>Nivium</h1>
     <p class="tagline">Choose the engine, site by site. Ads and trackers stay out.</p>
 
     <div class="command">
-      <code tabindex="0" aria-label="Install command">curl -fsSL https://trycoffee.github.io/the-browser/install.sh | sh</code>
-      <button type="button" data-copy="curl -fsSL https://trycoffee.github.io/the-browser/install.sh | sh">Copy</button>
+      <code tabindex="0" aria-label="Install command">curl -fsSL https://nivium.org/install.sh | sh</code>
+      <button type="button" data-copy="curl -fsSL https://nivium.org/install.sh | sh">Copy</button>
     </div>
     <p class="needs">For 64-bit Linux with a Wayland desktop. <a href="install.sh">Read the script</a> or <a href="#install">see what it does</a>.</p>
   </div>
@@ -56,7 +56,7 @@
       </ul>
     </div>
     <div class="window">
-      <img data-engine="chromium" class="on" src="img/engine-chromium.avif" width="1600" height="1000" loading="lazy" alt="The Wikipedia article on web browsers in The Browser, drawn by Chromium.">
+      <img data-engine="chromium" class="on" src="img/engine-chromium.avif" width="1600" height="1000" loading="lazy" alt="The Wikipedia article on web browsers in Nivium, drawn by Chromium.">
       <img data-engine="ladybird" src="img/engine-ladybird.avif" width="1600" height="1000" loading="lazy" alt="The same article drawn by Ladybird: nearly the same, in another font.">
       <img data-engine="servo" src="img/engine-servo.avif" width="1600" height="1000" loading="lazy" alt="The same article drawn by Servo: some icons are black squares.">
     </div>
@@ -86,21 +86,21 @@
     <table>
       <tr><th scope="row">Arch, Debian 13, Ubuntu 26.04, Fedora</th><td>Adds the browser's signed package source and installs it from there. New versions come with your system's updates.</td></tr>
       <tr><th scope="row">Ubuntu 24.04, openSUSE and others</th><td>Installs the AppImage for you alone, with a menu entry. The browser tells you when there is a new version, and gets it when you press Update.</td></tr>
-      <tr><th scope="row">To remove it</th><td><code>curl -fsSL https://trycoffee.github.io/the-browser/install.sh | sh -s -- --remove</code></td></tr>
+      <tr><th scope="row">To remove it</th><td><code>curl -fsSL https://nivium.org/install.sh | sh -s -- --remove</code></td></tr>
     </table>
-    <p>Rather not run a script? <a href="https://github.com/TryCoffee/the-browser/releases/latest">Download version @VERSION@</a> as a package or AppImage. The packages and the checksums are signed with <a href="the-browser.asc">this key</a>:</p>
+    <p>Rather not run a script? <a href="https://github.com/TryCoffee/nivium/releases/latest">Download version @VERSION@</a> as a package or AppImage. The packages and the checksums are signed with <a href="nivium.asc">this key</a>:</p>
     <p class="key">367E 3BD1 81C4 C10E 70FE 0392 DF73 2EEA F8FE 6122</p>
   </section>
 
   <section class="honest">
     <h2>Before you install it</h2>
-    <p><b>It is early software.</b> Things break now and then, and <a href="https://github.com/TryCoffee/the-browser/issues">telling us</a> helps. Netflix and other protected video don't play yet. A macOS version is being worked on, Windows comes after it.</p>
+    <p><b>It is early software.</b> Things break now and then, and <a href="https://github.com/TryCoffee/nivium/issues">telling us</a> helps. Netflix and other protected video don't play yet. A macOS version is being worked on, Windows comes after it.</p>
     <p><b>An AI wrote most of the code.</b> One human decided what it should do, tried every version and said "no, again" a lot. If the words "AI slop" are already forming in your head, this is not your browser, and that's fine: Firefox is lovely.</p>
   </section>
 </main>
 
 <footer>
-  <p>Free software, <a href="https://github.com/TryCoffee/the-browser/blob/master/LICENSE">GPL-3.0</a>. <a href="https://github.com/TryCoffee/the-browser">Source on GitHub</a></p>
+  <p>Free software, <a href="https://github.com/TryCoffee/nivium/blob/master/LICENSE">GPL-3.0</a>. <a href="https://github.com/TryCoffee/nivium">Source on GitHub</a></p>
   <p>This page has no cookies and loads nothing from anybody else. GitHub hosts it.</p>
 </footer>
 

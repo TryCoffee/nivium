@@ -1,12 +1,12 @@
 [package]
 name = "browser"
-version = "0.1.2"
+version = "0.1.3"
 edition.workspace = true
 license.workspace = true
 publish = false
 
 [features]
-# For testing: the update check asks where THE_BROWSER_RELEASES says, and more (`updates.rs`, `updating.rs`). Never in
+# For testing: the update check asks where NIVIUM_RELEASES says, and more (`updates.rs`, `updating.rs`). Never in
 # a release.
 fake-updates = []
 

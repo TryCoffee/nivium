@@ -1,11 +1,11 @@
 #!/bin/bash
-# Builds The Browser's Linux packages:
+# Builds Nivium's Linux packages:
 #   packaging/linux/build.sh [arch|debian|fedora|appimage|all] [OUTDIR]
 # The browser and its Servo helper are compiled once, in a Debian 13 container (the oldest C library of the
 # systems the packages are for), and the same files go into every package. OUTDIR (default dist/) gets the
-# packages, the-browser-VERSION-debug.tar.zst (the programs' debug data) and build/ (the laid-out tree).
+# packages, nivium-VERSION-debug.tar.zst (the programs' debug data) and build/ (the laid-out tree).
 # Needs docker and our own CEF build: CEF=DIR (default: the one ./cef points to, see setup-cef.sh).
-# The images (the-browser-build, -arch, -fedora) are built on first use; cargo's downloads and the build
+# The images (nivium-build, -arch, -fedora) are built on first use; cargo's downloads and the build
 # folders stay in target-pkg/ for the next time.
 set -euo pipefail
 what=${1:-all}
@@ -20,7 +20,7 @@ version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/ui/Cargo.toml" | head -1)
 user="$(id -u):$(id -g)"
 # The user plays games on this computer: nothing heavy starts during one.
 no_game() { while pgrep -f '[W]in64-Shipping|[e]asyanticheat|[s]team_app' > /dev/null; do echo "a game is running, waiting" >&2; sleep 30; done; }
-image() { no_game; docker build -q --network host -t "the-browser-$1" -f "$here/Dockerfile.$1" "$here" > /dev/null; }
+image() { no_game; docker build -q --network host -t "nivium-$1" -f "$here/Dockerfile.$1" "$here" > /dev/null; }
 
 # The programs, once; build/root is the tree all packages install.
 compile() {
@@ -38,31 +38,31 @@ compile() {
     no_game
     docker run --rm --network host --user "$user" -e HOME=/tmp -v "$ladybird:/ladybird:ro" \
         -v "$root:/src:ro" -v "$cef:/cef:ro" -v "$root/target-pkg/cargo:/cargo" -v "$root/target-pkg/build:/target" -v "$out/build:/out" \
-        the-browser-build bash /src/packaging/linux/build-in-container.sh
-    tar -C "$out/build/debug" --zstd -cf "$out/the-browser-$version-debug.tar.zst" .
+        nivium-build bash /src/packaging/linux/build-in-container.sh
+    tar -C "$out/build/debug" --zstd -cf "$out/nivium-$version-debug.tar.zst" .
 }
 
 # Each package from build/root, in a container of its own system (their tools also say what it needs).
 debian() {
     no_game
     docker run --rm --network none --user "$user" -e HOME=/tmp -e VERSION="$version" \
-        -v "$root:/src:ro" -v "$out:/out" the-browser-build bash /src/packaging/linux/package.sh deb
+        -v "$root:/src:ro" -v "$out:/out" nivium-build bash /src/packaging/linux/package.sh deb
 }
 fedora() {
     image fedora
     docker run --rm --network none --user "$user" -e HOME=/tmp -e VERSION="$version" \
-        -v "$root:/src:ro" -v "$out:/out" the-browser-fedora bash /src/packaging/linux/package.sh rpm
+        -v "$root:/src:ro" -v "$out:/out" nivium-fedora bash /src/packaging/linux/package.sh rpm
 }
 arch() {
     image arch
     # makepkg runs as "builder"; pacman's file lists say which packages have the libraries (needs the network).
     docker run --rm --network host -e OWNER="$user" -e VERSION="$version" \
-        -v "$root:/src:ro" -v "$out:/out" the-browser-arch bash /src/packaging/linux/package.sh pkg
+        -v "$root:/src:ro" -v "$out:/out" nivium-arch bash /src/packaging/linux/package.sh pkg
 }
 appimage() {
     no_game
     docker run --rm --network none --user "$user" -e HOME=/tmp -e VERSION="$version" \
-        -v "$root:/src:ro" -v "$out:/out" -v "$root/target-pkg/tools:/tools:ro" the-browser-build bash /src/packaging/linux/package.sh appimage
+        -v "$root:/src:ro" -v "$out:/out" -v "$root/target-pkg/tools:/tools:ro" nivium-build bash /src/packaging/linux/package.sh appimage
 }
 
 # appimagetool and its runtime, pinned, from their official releases.
