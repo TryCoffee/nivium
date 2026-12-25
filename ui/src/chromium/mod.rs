@@ -1281,11 +1281,6 @@ impl Chromium {
         }
     }
 
-    /// Where the desktop blurs behind the window (logical pixels), for "True glass".
-    pub fn blur(&self, id: iced::window::Id, rects: Vec<[i32; 4]>) {
-        self.compositor.send(ToCompositor::Blur(id, rects));
-    }
-
     /// Whether the window shows something of its own over the page area. Takes effect together with
     /// its next frame.
     pub fn beneath(&self, id: iced::window::Id, beneath: bool) {

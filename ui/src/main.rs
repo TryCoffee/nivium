@@ -13,6 +13,7 @@ mod content;
 mod direct;
 mod downloads;
 mod engine;
+mod glass;
 mod icons;
 mod import;
 mod desktop_file;
@@ -401,6 +402,9 @@ pub struct Shared {
     pub scene_before: Option<iced::widget::image::Allocation>,
     pub scene_since: Instant,
     scene_wanted: Option<scene::Scene>,
+    /// True glass: what lies behind it, and the picture (and theme) that is, or will be, made from.
+    backdrop: std::sync::Arc<glass::Backdrop>,
+    backdrop_wanted: Option<(Option<scene::Scene>, bool)>,
     /// What can be imported from other browsers; looked for when the settings open.
     pub imports: Vec<Import>,
     /// Downloads ended since the list was last open.
@@ -510,9 +514,6 @@ pub struct Browser {
     waiting: Option<(Instant, Vec<engine::Input>)>,
     /// Logical size of the window, for laying out tabs.
     pub size: Size,
-    /// The page's box in the window (logical pixels), and what was last asked to be blurred.
-    page_rect: [i32; 4],
-    blurred: Option<Vec<[i32; 4]>>,
     /// The page area shows our own window, not (or not only) the page.
     covered: bool,
 }
@@ -622,6 +623,8 @@ pub enum Message {
     NextPicture,
     /// The start page's picture is ready to be shown.
     Scene(scene::Scene, Option<iced::widget::image::Allocation>),
+    /// The user's own picture, out of focus.
+    Backdrop(scene::Scene, bool, Option<std::sync::Arc<glass::Backdrop>>),
     /// It has replaced the one before.
     SceneShown,
     /// A site is taken off the start page.
@@ -803,7 +806,7 @@ impl App {
         shared.update = updates::known().filter(|_| shared.settings.check_updates);
         let mut app = Self { windows: Default::default(), shared, used: None, quitting: None, told: 0, kept: 0 };
         let last = windows.len() - 1;
-        let mut tasks = vec![];
+        let mut tasks: Vec<_> = app.shared.next_backdrop().into_iter().collect();
         for (i, tabs) in windows.into_iter().enumerate() {
             // An address given opens in the window opened last, which the desktop shows in front.
             let url = url.take_if(|_| i == last);
@@ -865,10 +868,10 @@ impl App {
         }
     }
 
-    /// The window's own background, beneath everything: none for True glass (the desktop shows through).
+    /// The window's own background, beneath everything.
     fn style(&self, theme: &iced::Theme) -> iced::theme::Style {
         let look = self.shared.look();
-        let background_color = if look.glass { iced::Color::TRANSPARENT } else { iced::theme::Base::base(theme).background_color };
+        let background_color = if look.glass { look.chrome } else { iced::theme::Base::base(theme).background_color };
         iced::theme::Style { background_color, text_color: look.text }
     }
 
@@ -894,10 +897,8 @@ impl App {
             self.keep_tabs();
         }
         let shown = self.used().and_then(|id| self.windows.get(&id)).map(Browser::tab);
-        match self.shared.next_scene(shown) {
-            Some(scene) => Task::batch([task, scene]),
-            None => task,
-        }
+        let scene = self.shared.next_scene(shown);
+        Task::batch([task].into_iter().chain(scene).chain(self.shared.next_backdrop()))
     }
 
     /// Tells the user's other computers what is open here, if they want to know and it is not the same as before.
@@ -1021,6 +1022,11 @@ impl App {
                 }
             }
             Message::SceneShown => self.shared.scene_before = None,
+            Message::Backdrop(scene, dark, made) => {
+                if let Some(made) = made.filter(|_| self.shared.backdrop_wanted == Some((Some(scene), dark))) {
+                    self.shared.put_behind(made);
+                }
+            }
             // Only to draw the windows again.
             Message::SyncNews(sync::Event::Changed) => {}
             Message::SyncNews(sync::Event::Settings(new)) => {
@@ -1273,6 +1279,8 @@ impl Shared {
             scene_before: None,
             scene_since: Instant::now(),
             scene_wanted: None,
+            backdrop: std::sync::Arc::new(glass::Backdrop::plain(true)),
+            backdrop_wanted: None,
             imports: vec![],
             downloads_news: false,
             quit_asked: false,
@@ -1306,7 +1314,8 @@ impl Shared {
             ThemeChoice::Dark => true,
             ThemeChoice::Light => false,
         };
-        if dark { Look::DARK } else { Look::LIGHT }.glassed(self.settings.glass)
+        let look = if dark { Look::DARK } else { Look::LIGHT };
+        if self.settings.glass { look.glassed(self.backdrop.tone) } else { look }
     }
 
     fn pages_dark(&self) -> bool {
@@ -1364,6 +1373,39 @@ impl Shared {
     /// The number of the mountains to show, and whether in the dark.
     pub fn mountains(&self) -> (u64, bool) {
         (clock::day() + self.settings.start_next, self.look().dark)
+    }
+
+    /// True glass: what lies behind it follows the start page's picture and the theme.
+    fn next_backdrop(&mut self) -> Option<Task<Message>> {
+        if !self.settings.glass {
+            return None;
+        }
+        let (number, dark) = self.mountains();
+        let scene = match self.settings.start_picture {
+            settings::StartPicture::Mountains => Some(scene::Scene::Drawn(number, dark)),
+            settings::StartPicture::Own => Some(scene::Scene::Own(self.settings.start_own.clone())),
+            settings::StartPicture::None => None,
+        };
+        let wanted = (scene, dark);
+        if self.backdrop_wanted.as_ref() == Some(&wanted) {
+            return None;
+        }
+        self.backdrop_wanted = Some(wanted.clone());
+        match wanted.0 {
+            // Drawn at once: it takes about a millisecond.
+            Some(scene::Scene::Drawn(number, dark)) => self.put_behind(scene::backdrop(number, dark).into()),
+            Some(scene::Scene::Own(path)) => {
+                self.put_behind(glass::Backdrop::plain(dark).into());
+                return Some(Task::perform(scene::own_backdrop(path.clone(), dark), move |made| Message::Backdrop(scene::Scene::Own(path.clone()), dark, made.map(Into::into))));
+            }
+            None => self.put_behind(glass::Backdrop::plain(dark).into()),
+        }
+        None
+    }
+
+    fn put_behind(&mut self, backdrop: std::sync::Arc<glass::Backdrop>) {
+        glass::set(backdrop.clone());
+        self.backdrop = backdrop;
     }
 
     /// Gets the start page's picture ready if another one is wanted than before.
@@ -1446,8 +1488,6 @@ impl Browser {
             address_pending: None,
             waiting: None,
             size,
-            page_rect: [0; 4],
-            blurred: None,
             covered: true,
         }
     }
@@ -2005,28 +2045,12 @@ impl Browser {
         // The page lies on top of our window only while it is there and nothing of ours is over it.
         // Fullscreen: a page over all of our window would leave it unseen, and the desktop then stops
         // giving it frames (seen with sway): beneath it, the page still shows through the hole.
-        let covered = page.is_none_or(|_| tab.painted.is_none()) || drawn || offering || self.tab_menu.is_some() || self.fullscreen || self.update_open && app.update.is_some() || tab.login_menu.is_some() || tab.save_login.is_some() || self.popup.is_some() || self.find.is_some() || !tab.asks.is_empty() || self.side_over;
+        let covered = page.is_none_or(|_| tab.painted.is_none()) || drawn || offering || self.tab_menu.is_some() || self.fullscreen || self.update_open && app.update.is_some() || tab.login_menu.is_some() || tab.save_login.is_some() || self.popup.is_some() || self.find.is_some() || !tab.asks.is_empty() || self.side_over
+            // True glass: our window draws the page's round corners.
+            || app.settings.glass;
         let front = tab.asks.first().map(|a| a.id).filter(|_| tab.page == Page::Web);
         if self.asking.map(|a| a.0) != front {
             self.asking = front.map(|id| (id, std::time::Instant::now()));
-        }
-        // True glass: the desktop is blurred behind all of our window but the page.
-        let blur = if app.settings.glass {
-            let (w, h) = (self.size.width as i32, self.size.height as i32);
-            let [x, y, pw, ph] = self.page_rect;
-            if page.is_some() && pw > 0 {
-                vec![[0, 0, w, y], [0, y, x, ph], [x + pw, y, w - x - pw, ph], [0, y + ph, w, h - y - ph]].into_iter().filter(|r| r[2] > 0 && r[3] > 0).collect()
-            } else {
-                vec![[0, 0, w, h]]
-            }
-        } else {
-            vec![]
-        };
-        if self.blurred.as_ref() != Some(&blur) {
-            if let Some(c) = chromium::get() {
-                c.blur(self.id, blur.clone());
-            }
-            self.blurred = Some(blur);
         }
         if covered != self.covered {
             self.covered = covered;
@@ -2531,7 +2555,6 @@ impl Browser {
             Message::PagePlace(view, size) => {
                 direct::page_corner(self.id, size.x as f32, size.y as f32);
                 self.top = size.y as f32;
-                self.page_rect = [size.x as i32, size.y as i32, size.width as i32, size.height as i32];
                 self.page_size = (size.width as f32, size.height as f32);
                 if let Some(c) = chromium::get() {
                     let [x, y] = [size.x, size.y].map(|v| (v as f32 * self.scale).round() as i32);
@@ -2877,7 +2900,7 @@ impl Browser {
                 app.save();
             }
             // The App's.
-            Message::In(..) | Message::NewWindow | Message::CloseWindow | Message::PagesGone | Message::Stayed | Message::Quit | Message::LessMotion(_) | Message::SystemDark(_) | Message::Minute | Message::Scene(..) | Message::SceneShown | Message::SyncNews(_) | Message::UpdateFound(_) | Message::GetUpdate | Message::Updating(_) | Message::RestartUpdated => {}
+            Message::In(..) | Message::NewWindow | Message::CloseWindow | Message::PagesGone | Message::Stayed | Message::Quit | Message::LessMotion(_) | Message::SystemDark(_) | Message::Minute | Message::Scene(..) | Message::SceneShown | Message::Backdrop(..) | Message::SyncNews(_) | Message::UpdateFound(_) | Message::GetUpdate | Message::Updating(_) | Message::RestartUpdated => {}
             Message::GripPress => self.grip_held = Some(self.grip_at),
             Message::GripRelease => self.grip_held = None,
             Message::GripMove(at) => {

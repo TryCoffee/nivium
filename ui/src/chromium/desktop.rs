@@ -34,7 +34,6 @@ use wayland_protocols::wp::linux_drm_syncobj::v1::client::{
 };
 use wayland_protocols::wp::presentation_time::client::{wp_presentation, wp_presentation_feedback};
 use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
-use wayland_protocols::ext::background_effect::v1::client::{ext_background_effect_manager_v1 as blur_manager, ext_background_effect_surface_v1 as blur_surface};
 use wayland_protocols::xdg::foreign::zv2::client::{zxdg_exported_v2 as exported, zxdg_exporter_v2 as exporter};
 
 // ---------------------------------------------------------------- what the desktop can show
@@ -184,7 +183,6 @@ pub struct Desktop {
     presentation: Option<wp_presentation::WpPresentation>,
     sync: Option<(sync_manager::WpLinuxDrmSyncobjManagerV1, DrmDeviceFd)>,
     shm: Option<wl_shm::WlShm>,
-    blur: Option<blur_manager::ExtBackgroundEffectManagerV1>,
     exporter: Option<exporter::ZxdgExporterV2>,
     windows: HashMap<WindowId, UiWindow>,
     known: HashMap<(u64, u64), Known>,
@@ -202,15 +200,10 @@ struct UiWindow {
     page: Layer,
     /// Makes the window known to other programs, for dialogs that belong to it.
     exported: Option<exported::ZxdgExportedV2>,
-    /// The desktop blurs what lies behind the window, where asked ("True glass").
-    blur: Option<blur_surface::ExtBackgroundEffectSurfaceV1>,
 }
 
 impl Drop for UiWindow {
     fn drop(&mut self) {
-        if let Some(b) = self.blur.take() {
-            b.destroy();
-        }
         if let Some(e) = self.exported.take() {
             e.destroy();
         }
@@ -253,7 +246,6 @@ impl Desktop {
             .map_err(|e| e.to_string())?;
         Ok(Self {
             shm: globals.bind(&qh, 1..=1, ()).ok(),
-            blur: globals.bind(&qh, 1..=1, ()).ok(),
             exporter: globals.bind(&qh, 1..=1, ()).ok(),
             conn, qh, source, handle, compositor, subcompositor, dmabuf, viewporter, presentation, sync,
             windows: HashMap::new(),
@@ -322,9 +314,8 @@ impl Desktop {
         all.add(0, 0, i32::MAX, i32::MAX);
         page.surface.set_opaque_region(Some(&all));
         all.destroy();
-        let blur = self.blur.as_ref().map(|m| m.get_background_effect(&surface, qh, ()));
         let exported = self.exporter.as_ref().map(|e| e.export_toplevel(&surface, qh, id));
-        self.windows.insert(id, UiWindow { surface, popups: HashMap::new(), label: None, page, exported, blur });
+        self.windows.insert(id, UiWindow { surface, popups: HashMap::new(), label: None, page, exported });
         let _ = self.conn.flush();
         Ok(())
     }
@@ -349,23 +340,6 @@ impl Desktop {
         if let Some(w) = self.windows.get(&id) {
             w.page.subsurface.set_position(x, y);
         }
-    }
-
-    /// Where the desktop blurs what is behind the window (logical pixels; none: nowhere). Takes effect
-    /// with the UI's next frame.
-    pub fn blur(&self, id: WindowId, rects: &[[i32; 4]]) {
-        let Some(blur) = self.windows.get(&id).and_then(|w| w.blur.as_ref()) else { return };
-        if rects.is_empty() {
-            blur.set_blur_region(None);
-        } else {
-            let region = self.compositor.create_region(&self.qh, ());
-            for [x, y, w, h] in rects {
-                region.add(*x, *y, *w, *h);
-            }
-            blur.set_blur_region(Some(&region));
-            region.destroy();
-        }
-        let _ = self.conn.flush();
     }
 
     /// Puts the page beneath the window, or back on top. Takes effect with the UI's next frame.
@@ -549,9 +523,6 @@ impl Desktop {
         for (_, known) in self.known.drain() {
             known.buffer.destroy();
         }
-        if let Some(b) = self.blur.take() {
-            b.destroy();
-        }
         if let Some(e) = self.exporter.take() {
             e.destroy();
         }
@@ -620,7 +591,7 @@ ignore!(State:
     params::ZwpLinuxBufferParamsV1 => (), wp_viewporter::WpViewporter => (), wp_viewport::WpViewport => (),
     wp_presentation::WpPresentation => (), sync_manager::WpLinuxDrmSyncobjManagerV1 => (),
     sync_surface::WpLinuxDrmSyncobjSurfaceV1 => (), sync_timeline::WpLinuxDrmSyncobjTimelineV1 => (),
-    exporter::ZxdgExporterV2 => (), blur_manager::ExtBackgroundEffectManagerV1 => (), blur_surface::ExtBackgroundEffectSurfaceV1 => (),
+    exporter::ZxdgExporterV2 => (),
 );
 
 impl Dispatch<exported::ZxdgExportedV2, WindowId> for State {

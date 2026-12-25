@@ -3,6 +3,7 @@
 use crate::content::{Hole, Page as PageProgram};
 use crate::downloads::State;
 use crate::engine::{Answer, Ask, DialogKind, EngineKind, Extension, MenuItem, Permission};
+use crate::glass::{self, Glass, Opening};
 use crate::icons::Icon;
 use crate::settings::{self, Drm, SearchEngine, StartPicture, ThemeChoice, WebsiteTheme};
 use crate::style::Look;
@@ -26,12 +27,15 @@ const STORE: &str = "https://chromewebstore.google.com/";
 const EDGE: f32 = 5.0;
 const TAB_WIDTH: f32 = 220.0;
 const MIN_TAB_WIDTH: f32 = 64.0;
+/// True glass: the space around the page and the side tabs, and their corners.
+const GAP: f32 = 8.0;
+const PAGE_RADIUS: f32 = 16.0;
 
 impl Browser {
     pub fn view<'a>(&'a self, app: &'a Shared) -> Element<'a, Message> {
         let look = app.look();
-        // True glass: the page floats inside the frame.
-        let inset = if look.glass && !self.fullscreen { Padding { top: 2.0, right: 8.0, bottom: 8.0, left: if app.settings.side_tabs { 2.0 } else { 8.0 } } } else { Padding::ZERO };
+        // True glass: the page lies in the window like everything else. The side tabs' edge is a gap, too.
+        let inset = if look.glass && !self.fullscreen { Padding { top: 2.0, right: GAP, bottom: GAP, left: if app.settings.side_tabs { GAP - EDGE } else { GAP } } } else { Padding::ZERO };
         let page = self.page(app, look);
         let page = match self.update_box(app, look).filter(|_| !self.fullscreen) {
             Some(update) => stack![page, update].boxed(),
@@ -52,7 +56,8 @@ impl Browser {
             let chrome = container(column![self.tab_strip(app, look), self.toolbar(app, look), self.bookmarks_bar(app, look), self.progress(look)]).style(look.chrome());
             column![chrome, page].boxed()
         };
-        let body = container(body).width(Fill).height(Fill).style(look.frame()).boxed();
+        let body = container(body).width(Fill).height(Fill);
+        let body = if look.glass { glass::window(body).boxed() } else { body.boxed() };
         let body = match &self.tab_menu {
             Some(menu) => stack![body, self.tab_menu(look, menu)].boxed(),
             None => body,
@@ -125,14 +130,19 @@ impl Browser {
             list = list.push(tab.key(), self.side_tab(app, look, tab, i == self.active, narrow, open));
         }
         let new_tab = button(row![icon(Icon::Plus, look.muted, 14.0), if narrow { space().boxed() } else { container(text("New tab").size(13).color(look.muted.scale_alpha(open)).wrapping(text::Wrapping::None)).width(Fill).clip(true).boxed() }].spacing(10).align_y(Alignment::Center))
-            .padding(Padding { top: 7.0, right: if slim { 0.0 } else { 8.0 }, bottom: 7.0, left: if slim { 14.0 } else if narrow { 12.0 } else { 10.0 } })
+            .padding(Padding { top: 7.0, right: if slim { 0.0 } else { 8.0 }, bottom: 7.0, left: if slim && look.glass { 10.0 } else if slim { 14.0 } else if narrow { 12.0 } else { 10.0 } })
             .width(Fill)
             .style(look.plain())
             .on_press(Message::NewTab { private: false });
-        let column = column![scrollable(list.push(u64::MAX, new_tab.boxed()).active(self.tab().key(), look.active_tab())).spacing(4).height(Fill)].padding(Padding { top: 6.0, right: 4.0, bottom: 6.0, left: 6.0 });
-        let edge = mouse_area(container(space()).width(EDGE).height(Fill).style(look.bar(look.border)))
+        let column = column![scrollable(list.push(u64::MAX, new_tab.boxed()).active(self.tab().key(), look.active_tab())).spacing(4).height(Fill)].padding(if look.glass { Padding::new(5.0) } else { Padding { top: 6.0, right: 4.0, bottom: 6.0, left: 6.0 } });
+        let edge = mouse_area(container(space()).width(EDGE).height(Fill).style(look.bar(if look.glass { iced::Color::TRANSPARENT } else { look.border })))
             .on_press(Message::SideResizeStart)
             .interaction(mouse::Interaction::ResizingHorizontally);
+        if look.glass {
+            // A pane with space around it, as wide in all as without. Open over the page, it casts a menu's shadow.
+            let pane = glass::on(Glass::smoke(look.dark).raised(look.dark, if slim { open } else { 0.0 }), PAGE_RADIUS, container(column).width(width - GAP).height(Fill));
+            return row![container(pane).padding(Padding { top: 2.0, right: 0.0, bottom: GAP, left: GAP }), edge].boxed();
+        }
         row![container(column).width(width).height(Fill).style(look.chrome()), edge].boxed()
     }
 
@@ -164,7 +174,7 @@ impl Browser {
             row![marker, container(label).width(Fill), close].spacing(8).align_y(Alignment::Center).boxed()
         };
         // Slim ones: their marks are in the middle of the strip, and stay there when it opens.
-        tab_area(look, tab, active, content, Fill, Length::Fixed(34.0), if slim { 13.0 } else { 10.0 })
+        tab_area(look, tab, active, content, Fill, Length::Fixed(34.0), if slim && look.glass { 9.0 } else if slim { 13.0 } else { 10.0 })
     }
 
     fn tab_button<'a>(&'a self, look: Look, tab: &'a Tab, active: bool, width: f32) -> Element<'a, Message> {
@@ -230,6 +240,7 @@ impl Browser {
             reload,
         ]
         .spacing(2);
+        let nav = glass::if_glass(look, Glass::smoke, 17.0, container(nav).padding(if look.glass { Padding::from([2, 5]) } else { Padding::ZERO }));
         let menu = popover(
             stack![
                 icon_button(look, Icon::Menu, 18.0).on_press(Message::Toggle(Popup::Menu)),
@@ -420,6 +431,7 @@ impl Browser {
             .padding(Padding { top: 2.0, right: 6.0, bottom: 2.0, left: 8.0 })
             .width(Fill)
             .style(look.field(focused));
+        let field: Element<'_, Message> = if look.glass { glass::on(Glass::field(look.dark, focused), 18.0, field).boxed() } else { field.boxed() };
         let offers = (editing && !self.offers.is_empty() && tab.page != Page::NewTab).then(|| self.offers_list(app, look, (self.size.width - 360.0).clamp(420.0, 960.0)));
         popover(field, offers).position(popover::Position::Bottom).gap(4).on_close(Message::ClosePopup).boxed()
     }
@@ -560,7 +572,11 @@ impl Browser {
                 .height(Fill);
                 // Around a page that is smaller than its area (during a resize) the UI shows.
                 let hole = tab.painted.map_or((0.0, 0.0), |(w, h)| (w as f32 / self.scale, h as f32 / self.scale));
-                let mut layers = stack![page, shader(Hole).width(hole.0).height(hole.1)];
+                let mut layers = if look.glass && !self.fullscreen {
+                    stack![glass::on(Glass::page(look.dark), PAGE_RADIUS, page).beyond(1.0), shader(Opening(PAGE_RADIUS)).width(hole.0).height(hole.1)]
+                } else {
+                    stack![page, shader(Hole).width(hole.0).height(hole.1)]
+                };
                 if self.find.is_some() {
                     layers = layers.push(container(self.find_bar(look)).align_right(Fill).padding(12).boxed());
                 }
@@ -781,6 +797,7 @@ impl Browser {
             .size(17)
             .padding(Padding::from([16, 20]))
             .style(look.input_over());
+        let search = glass::if_glass(look, |dark| Glass::menu(dark).raised(dark, 0.3), 18.0, search);
         let offers = (self.editing.is_some() && !self.offers.is_empty()).then(|| self.offers_list(app, look, 640.0));
 
         if private {
@@ -832,7 +849,7 @@ impl Browser {
         if !picture {
             return content.boxed();
         }
-        let radius = if look.glass { 10.0 } else { 0.0 };
+        let radius = if look.glass && !self.fullscreen { PAGE_RADIUS } else { 0.0 };
         let show = move |picture: &image::Allocation| image(picture.handle().clone()).width(Fill).height(Fill).content_fit(iced::ContentFit::Cover).border_radius(radius);
         let colors = move || {
             let (number, dark) = app.mountains();
@@ -1218,11 +1235,12 @@ impl Browser {
             let entry = if narrow { mark } else { row![mark, text(c.name()).size(13)].spacing(10).align_y(Alignment::Center).boxed() };
             side = side.push(button(entry).padding(Padding::from([8, 12])).width(Fill).style(look.row(chosen)).on_press(Message::OpenSettings(c)).boxed());
         }
-        let side = container(side).width(if narrow { 56 } else { 220 }).padding(Padding { top: 32.0, right: 8.0, bottom: 8.0, left: 8.0 });
+        let side = container(side).width(if narrow { 56 } else { 220 }).padding(Padding { top: if look.glass { 8.0 } else { 32.0 }, right: 8.0, bottom: 8.0, left: 8.0 });
+        let side = if look.glass { glass::on(Glass::smoke(look.dark), PAGE_RADIUS, side.height(Fill)).boxed() } else { side.boxed() };
         let (content, key) = if query.is_empty() { (self.category(app, look, category), category as u64 + 1) } else { (self.found(app, look, query), 0) };
         let content = scrollable(container(content).center_x(Fill).padding(32)).id(SETTINGS).width(Fill).height(Fill).boxed();
         let fresh = self.settings_switched.is_some_and(|t| t.elapsed() < Duration::from_millis(350));
-        row![side, rule::vertical(1), motion::rise(look, content, key, fresh)].boxed()
+        row![side, (!look.glass).then(|| rule::vertical(1)), motion::rise(look, content, key, fresh)].boxed()
     }
 
     /// A category's content, under its name.
@@ -1364,7 +1382,7 @@ impl Browser {
                         motion::switch(look, s.side_tabs).on_toggle(|on| Message::Set(SettingChange::SideTabs(on))).boxed()),
                     setting(look, "Slim side tabs", "With tabs on the side: only their icons, until the pointer is on them.",
                         motion::switch(look, s.side_slim).on_toggle(|on| Message::Set(SettingChange::SideSlim(on))).boxed()),
-                    setting(look, "True glass", "The browser's frame turns to glass over your desktop, blurred where the desktop can do it.",
+                    setting(look, "True glass", "Smoked glass over a soft background, made from the start page's picture.",
                         motion::switch(look, s.glass).on_toggle(|on| Message::Set(SettingChange::Glass(on))).boxed()),
                     setting(look, "Bookmarks bar", "Under the toolbar. Ctrl+Shift+B shows or hides it.",
                         pick_list(Some(s.bookmarks_bar), settings::BookmarksBar::ALL, settings::BookmarksBar::to_string).on_select(|b| Message::Set(SettingChange::BookmarksBar(b))).text_size(13).boxed()),

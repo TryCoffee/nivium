@@ -4,6 +4,7 @@
 //! Text only moves by whole pixels and is never scaled: each new size or fraction would have to be
 //! drawn anew, letter by letter.
 
+use crate::glass::Glass;
 use crate::style::Look;
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Quad, Renderer as _};
@@ -73,6 +74,8 @@ macro_rules! as_content {
     };
 }
 
+pub(crate) use as_content;
+
 // ---------------------------------------------------------------- arriving
 
 #[derive(Clone, Copy)]
@@ -89,6 +92,8 @@ enum How {
 pub struct Arrival<'a, Message> {
     content: Element<'a, Message>,
     how: How,
+    /// True glass: the pane it lies on, and its corners.
+    pane: Option<(Glass, f32)>,
     veil: Option<(Color, f32)>,
     whole: Duration,
     key: u64,
@@ -104,23 +109,23 @@ struct ArrivalState {
 
 /// Menus, questions and other boxes: they drop into place.
 pub fn drop_in<'a, Message: 'a>(look: Look, content: impl Into<Element<'a, Message>>, radius: f32) -> Arrival<'a, Message> {
-    Arrival { content: content.into(), how: How::From(-8.0), veil: Some((look.surface, radius)), whole: Duration::from_millis(130), key: 0, fresh: true }
+    Arrival { content: content.into(), how: How::From(-8.0), pane: look.glass.then(|| (Glass::menu(look.dark), radius)), veil: Some((look.surface, radius)), whole: Duration::from_millis(130), key: 0, fresh: true }
 }
 
 /// A note in a toolbar: it slides in from the right, again each time `key` changes.
 pub fn slide_in<'a, Message: 'a>(look: Look, content: impl Into<Element<'a, Message>>, key: u64) -> Arrival<'a, Message> {
-    Arrival { content: content.into(), how: How::Side(28.0), veil: Some((look.surface, 0.0)), whole: Duration::from_millis(280), key, fresh: true }
+    Arrival { content: content.into(), how: How::Side(28.0), pane: None, veil: (!look.glass).then_some((look.surface, 0.0)), whole: Duration::from_millis(280), key, fresh: true }
 }
 
 /// A whole page of ours rises into place, if it was `fresh`ly opened.
 pub fn rise<'a, Message: 'a>(look: Look, content: impl Into<Element<'a, Message>>, key: u64, fresh: bool) -> Arrival<'a, Message> {
     let veil = (!look.glass).then_some((look.surface, 0.0));
-    Arrival { content: content.into(), how: How::From(14.0), veil, whole: Duration::from_millis(220), key, fresh }
+    Arrival { content: content.into(), how: How::From(14.0), pane: None, veil, whole: Duration::from_millis(220), key, fresh }
 }
 
 /// An icon that swells for a moment whenever `key` changes to something else than 0.
 pub fn pulse<'a, Message: 'a>(content: impl Into<Element<'a, Message>>, key: u64) -> Arrival<'a, Message> {
-    Arrival { content: content.into(), how: How::Pulse, veil: None, whole: Duration::from_millis(320), key, fresh: false }
+    Arrival { content: content.into(), how: How::Pulse, pane: None, veil: None, whole: Duration::from_millis(320), key, fresh: false }
 }
 
 impl<Message> Arrival<'_, Message> {
@@ -165,11 +170,17 @@ impl<Message> Widget<Message, Theme, Renderer> for Arrival<'_, Message> {
 
     fn draw(&self, tree: &Tree, renderer: &mut Renderer, theme: &Theme, style: &renderer::Style, layout: Layout, cursor: mouse::Cursor, viewport: &Rectangle) {
         let t = tree.state.downcast_ref::<ArrivalState>().t;
-        let content = |renderer: &mut Renderer| self.content.draw(&tree.children[0], renderer, theme, style, layout, cursor, viewport);
+        let bounds = layout.bounds();
+        let content = |renderer: &mut Renderer| match self.pane {
+            Some((glass, radius)) => {
+                glass.draw(renderer, bounds, radius, 1.0);
+                renderer.with_layer(*viewport, |renderer| self.content.draw(&tree.children[0], renderer, theme, style, layout, cursor, viewport));
+            }
+            None => self.content.draw(&tree.children[0], renderer, theme, style, layout, cursor, viewport),
+        };
         if t >= 1.0 {
             return content(renderer);
         }
-        let bounds = layout.bounds();
         let moved = match self.how {
             How::From(away) => Transformation::translate(0.0, (away * (1.0 - ease(t))).round()),
             How::Side(away) => Transformation::translate((away * (1.0 - ease(t))).round(), 0.0),
