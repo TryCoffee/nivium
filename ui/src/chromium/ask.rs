@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::sync::server::{Answer, Request as Wanted};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{RecvTimeoutError, Sender};
 
 /// Those under way: the browser cannot end while Chromium works on them.
 static ASKED: Mutex<Vec<(u64, Urlrequest)>> = Mutex::new(vec![]);
@@ -11,6 +11,8 @@ static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1)
 
 /// More than any part has.
 const MOST: usize = 16 << 20;
+
+const CLOSING: &str = "the browser is closing";
 
 wrap_urlrequest_client! {
     struct Asked {
@@ -61,6 +63,10 @@ fn words(error: i32) -> String {
 /// Asks, and waits for the answer: not on the UI thread.
 pub fn ask(wanted: Wanted) -> Result<Answer, String> {
     get().ok_or("Chromium is not available")?;
+    // Chromium may be gone already.
+    if ENDING.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(CLOSING.into());
+    }
     let (done, result) = std::sync::mpsc::channel();
     let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let patience = wanted.patience;
@@ -88,13 +94,17 @@ pub fn ask(wanted: Wanted) -> Result<Answer, String> {
             ASKED.lock().unwrap().push((number, asked));
         }
     });
-    result.recv_timeout(patience).unwrap_or_else(|_| {
-        on_ui(move || {
-            let late = ASKED.lock().unwrap().iter().find(|(n, _)| *n == number).map(|(_, r)| r.clone());
-            late.iter().for_each(Urlrequest::cancel);
-        });
-        Err("it does not answer".into())
-    })
+    match result.recv_timeout(patience) {
+        Ok(answer) => answer,
+        Err(RecvTimeoutError::Timeout) => {
+            on_ui(move || {
+                let late = ASKED.lock().unwrap().iter().find(|(n, _)| *n == number).map(|(_, r)| r.clone());
+                late.iter().for_each(Urlrequest::cancel);
+            });
+            Err("it does not answer".into())
+        }
+        Err(RecvTimeoutError::Disconnected) => Err(CLOSING.into()),
+    }
 }
 
 /// The browser ends. On Chromium's UI thread.
