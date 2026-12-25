@@ -481,7 +481,8 @@ fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default()
 }
 
-/// Reads the file, and from then on writes changes every few seconds, off the UI thread.
+/// Reads the file, and from then on writes changes every few seconds, off the UI thread; those of the open
+/// tabs too.
 pub fn load() {
     let mut places: Places = std::fs::read(file()).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
     places.mend();
@@ -496,6 +497,7 @@ pub fn load() {
         .spawn(|| loop {
             std::thread::sleep(Duration::from_secs(3));
             flush();
+            crate::session::flush();
         })
         .expect("places thread");
 }

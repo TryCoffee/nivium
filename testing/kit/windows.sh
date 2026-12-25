@@ -80,6 +80,38 @@ win_closed() {   # restore_tabs: a window closed by its X is kept, does not open
   check "after quitting with it open: restored as usual" "$(count_wins again) $(tabs again 0 2560 | grep -c 'TabA|TabB')" "1 1"
   check "and Ctrl+Shift+T does not open it a second time" "$(count_wins after) $(between key end | grep -c 'loaded')" "1 0"
 }
+# crash: a command that kills the browser at once. kept: the pages in its file of open tabs, "A,B;C" with the closed ones after "/".
+crash() { echo "kill -9 \$(cat '$WORK/pid')" > "$WORK/crash"; echo "do @/crash; gone 8"; }
+KEPT="data-a/browser/session.json"
+kept() {
+  python3 -c 'import json, os, sys
+if not os.path.exists(sys.argv[1]): print("no file"); sys.exit()
+d = json.load(open(sys.argv[1])); part = lambda k: ";".join(",".join(t["url"].split("n=")[-1] for t in w) for w in d[k])
+print(part("windows") + "/" + part("closed"))' "$WORK/$KEPT"
+}
+win_crash() {   # restore_tabs: killed while in use, what was open comes back
+  config r 'https_only = false\nrestore_tabs = true\n'
+  go a r "until 15 win A loaded; wait 500; ctrl 20; wait 500; $(win_open B); $NEWWIN; $(win_open C); ctrl 20; wait 500; $(win_open D); wait 4000; ctrl 17; wait 4500; $(crash)" "$(W A)"
+  check "killed while in use: the open tabs were kept, without the one closed just before" "$(kept)" "A,B;C/"
+  go a r "until 15 3x win [ABC] loaded; wait 2500; $(windows back); shot @/back.raw; $(crash)"
+  check "started again: both windows, with their tabs" "$(count_wins back) $(printf '%s\n' "$(tabs back 0 1280)" "$(tabs back 1280 1100)" | sort | tr '\n' ' ')$(times loaded)" "2 TabA|TabB TabC 3"
+  # As if it had crashed soon after the start twice in a row.
+  sed -i -E 's/"running":[0-9]+/"running":2/' "$WORK/$KEPT"
+  go a r "wait 4000; $(windows start); $(mark key); ctrlshift 20; until 10 win C loaded; ctrlshift 20; until 10 2x win [AB] loaded; wait 1500; $(windows reopened)"
+  check "crashed soon after the start again and again: nothing opens by itself" "$(count_wins start) $(sed '/^mark key$/,$d' "$WORK/log" | grep -c loaded)" "1 0"
+  check "Ctrl+Shift+T brings the windows back, one after the other" "$(count_wins reopened) $(between key end | grep -c loaded)" "3 3"
+}
+win_crash_off() {   # without restore_tabs, and with clear_on_exit
+  go a http "until 15 win A loaded; wait 500; ctrl 20; wait 500; $(win_open B); wait 4500; $(crash)" "$(W A)"
+  go a http "wait 4000; $(windows start); $(mark key); ctrlshift 20; until 10 2x win [AB] loaded; wait 1500; $(windows reopened); ctrl 16; gone 8"
+  check "tabs not to come back: none do after a crash" "$(count_wins start) $(sed '/^mark key$/,$d' "$WORK/log" | grep -c loaded)" "1 0"
+  check "but Ctrl+Shift+T brings them" "$(count_wins reopened) $(between key end | grep -c loaded)" "2 2"
+  check "quit as usual: nothing is kept" "$(kept)" "no file"
+  config c 'https_only = false\nrestore_tabs = true\nclear_on_exit = true\n'; echo '{"windows":[[{"url":"'"$(W Z)"'","engine":"Chromium","pinned":false}]],"closed":[],"running":0}' > "$WORK/$KEPT"
+  echo "[ -e '$WORK/$KEPT' ] && echo there > '$WORK/looked' || echo none > '$WORK/looked'" > "$WORK/look"
+  go a c "until 15 win A loaded; wait 4500; do @/look; ctrl 16; gone 8" "$(W A)"
+  check "with clear data on exit: nothing is kept while it runs either, and nothing comes back" "$(cat "$WORK/looked") $(times loaded) $(kept)" "none 1 no file"
+}
 win_again() {   # the browser started again while it runs
   go a http "until 15 win A loaded; wait 500; $(again plain); $(windows plain); move 200 260; click; wait 500; $(again address "$(W Z)"); until 10 win Z loaded; wait 1000; $(windows address); shot @/again.raw" "$(W A)"
   check "started again without an address: a new window" "$(count_wins plain)" 2
@@ -103,7 +135,7 @@ win_full() {   # F11 in window 2
 S() { python3 "$K/screen.py" "$@"; }
 # tabs SHOT X W: the tabs' titles there, without spaces (OCR glues "Tab A")
 tabs() { S tabs "$WORK/$1.raw" $2 $3 | tr -d ' '; }
-long="win_quit win_restore win_unsaved $long"; windows_jobs="win_new win_link win_move win_close win_unsaved win_quit win_restore win_closed win_again win_setting win_last win_full"
+long="win_crash win_crash_off win_quit win_restore win_unsaved $long"; windows_jobs="win_new win_link win_move win_close win_unsaved win_quit win_restore win_closed win_crash win_crash_off win_again win_setting win_last win_full"
 windows_sheet() { sheet 1100 win_new/two win_move/menu win_move/moved win_unsaved/asked win_quit/q1 win_quit/q2 win_restore/back win_again/again win_full/full; mv "$WORK/sheet.png" "$WORK/windows.png"; echo "Look at $WORK/windows.png: two windows; tab menu; moved; asked; quitting asked; second question; restored; started again; fullscreen."; }
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 together $windows_jobs; windows_sheet; echo "$fails failed."; exit "$fails"

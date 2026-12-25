@@ -1278,7 +1278,7 @@ impl Browser {
                 let note = self.default_note.clone().unwrap_or_else(|| "Opens web links from other programs.".into());
                 let start = vec![
                     setting(look, "Default browser", note, button(text("Make default").size(13)).padding(Padding::from([6, 12])).style(look.row(false)).on_press(Message::MakeDefault).boxed()),
-                    setting(look, "Bring tabs back", "The tabs open when the browser closed come back when it starts. Never private tabs, and not with \"Clear data on exit\".",
+                    setting(look, "Bring tabs back", "The tabs open when the browser closed, or crashed, come back when it starts. Never private tabs, and not with \"Clear data on exit\".",
                         motion::switch(look, s.restore_tabs).on_toggle(|on| Message::Set(SettingChange::RestoreTabs(on))).boxed()),
                 ];
                 let mut groups = vec![(None, start)];
