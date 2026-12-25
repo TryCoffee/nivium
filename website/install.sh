@@ -98,10 +98,13 @@ arch_install() {
     { printf '[options]\nArchitecture = auto\n'; cat "$tmp/repo"; } > "$tmp/pacman.conf"
     root pacman -Sy --config "$tmp/pacman.conf" > /dev/null || die "pacman could not read the package source (see above)."
     step "Installing"
-    if pacman -Qq "$OLD" > /dev/null 2>&1; then root pacman -R --noconfirm "$OLD"; fi
+    if arch_has "$OLD"; then root pacman -R --noconfirm "$OLD"; fi
     root pacman -S --needed --noconfirm nivium \
         || die "pacman could not install it (see above). If a file was not found, update the system first (sudo pacman -Syu), then run this again."
 }
+
+# By its own name: pacman also finds nivium when asked for the old one, which it provides.
+arch_has() { [ "$(pacman -Qq "$1" 2> /dev/null)" = "$1" ]; }
 
 # Takes a section, and the empty line before it, out of pacman's settings.
 arch_unlist() {
@@ -116,7 +119,7 @@ arch_unlist() {
 arch_remove() {
     listed=
     for n in nivium "$OLD"; do
-        if pacman -Qq "$n" > /dev/null 2>&1; then root pacman -Rn --noconfirm "$n"; fi
+        if arch_has "$n"; then root pacman -Rn --noconfirm "$n"; fi
         if arch_listed "$n"; then listed=yes; arch_unlist "$n"; fi
     done
     [ -z "$listed" ] || root pacman-key --delete "$KEY" > /dev/null 2>&1 || true
