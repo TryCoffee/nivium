@@ -64,6 +64,18 @@ fn main() -> iced::Result {
         eprintln!("ladybird: {}", confined::run(std::env::args_os().skip(2).collect()));
         std::process::exit(3);
     }
+    // Only an answer, without a window or the profile. (Any other first word is an address.)
+    match std::env::args_os().nth(1).as_deref().and_then(std::ffi::OsStr::to_str) {
+        Some("--version" | "-V") => {
+            println!("Nivium {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Some("--help" | "-h") => {
+            println!("usage: nivium [ADDRESS or words to search for]\n       nivium --version");
+            return Ok(());
+        }
+        _ => {}
+    }
     // CEF runs its helper processes (renderer, GPU, ...) from this same binary.
     if let Some(code) = chromium::subprocess() {
         std::process::exit(code);
