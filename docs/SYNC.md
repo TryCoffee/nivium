@@ -13,7 +13,7 @@ it came from. It cannot read a bookmark, a setting or a tab, and cannot change o
 | --- | --- |
 | Bookmarks and their folders | History, passwords, cookies, logins |
 | Settings, site rules, filter lists | What suits one screen: compact, glass, zoom, widths, the start page's picture |
-| Open tabs, for the others to see | Private tabs, always |
+| Open tabs, for the others to see | Extensions, and private tabs |
 
 Passwords and history are not synced yet.
 
@@ -34,14 +34,20 @@ server.
 
 ### Without Docker
 
+The program is attached to each [release](https://github.com/TryCoffee/nivium/releases/latest), for PCs (`x86_64`) and
+for ARM (`aarch64`: Raspberry Pi, many NAS). It needs nothing else and runs on any Linux:
+
 ```sh
-git clone https://github.com/TryCoffee/nivium && cd nivium/server
-cargo build --release
-sudo install -m 755 target/release/nivium-sync /usr/local/bin/
-sudo cp nivium-sync.service /etc/systemd/system/
+cpu=$(uname -m)
+curl -fLO https://github.com/TryCoffee/nivium/releases/latest/download/nivium-sync-linux-$cpu
+curl -fLO https://raw.githubusercontent.com/TryCoffee/nivium/master/server/nivium-sync.service
+sudo install -m 755 nivium-sync-linux-$cpu /usr/local/bin/nivium-sync
+sudo install -m 644 nivium-sync.service /etc/systemd/system/
 sudo systemctl enable --now nivium-sync
 sudo nivium-sync password --data /var/lib/nivium-sync
 ```
+
+From the source: `cargo build --release` in [`server/`](../server).
 
 ### HTTPS
 
@@ -62,6 +68,7 @@ location / {
     proxy_http_version 1.1;
     client_max_body_size 9m;
     proxy_read_timeout 75s;
+    access_log off;
 }
 ```
 
@@ -88,7 +95,7 @@ A computer that joins gets the settings of the others. Bookmarks of both are put
 - **A computer was stolen.** It has the code. On another one: Settings > Sync, "Delete everything from the server", then set
   up sync again. That makes a new code.
 - **Backups** are not needed for the browsers' sake. To keep one, copy the data folder. An old copy put back does no harm:
-  what is missing in it comes back from the browsers.
+  the browsers bring it up to date.
 - **More people** can use one server. Each sets up their own first computer, and none sees anything of the others. `--most`
   sets how many (default 10).
 - **Limits**: 8 MB for each part and 128 MB for each person. Bookmarks take about 200 bytes each.

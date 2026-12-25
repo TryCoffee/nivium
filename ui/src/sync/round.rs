@@ -74,7 +74,8 @@ trait Part {
     const NAME: &str;
     fn ours(local: &impl Local, base: Option<&Self::Data>) -> (Self::Data, String);
     fn take(local: &impl Local, was: &Self::Data, all: &Self::Data, id: &str);
-    fn merge(base: Option<&Self::Data>, ours: &Self::Data, theirs: &Self::Data) -> Self::Data;
+    /// `known`: this computer has synced before. Without a base, one that has not takes what the others have.
+    fn merge(base: Option<&Self::Data>, ours: &Self::Data, theirs: &Self::Data, known: bool) -> Self::Data;
     fn is_sound(data: &Self::Data) -> bool;
 }
 
@@ -92,7 +93,7 @@ impl Part for Bookmarks {
         local.take_marks(was, all, id);
     }
 
-    fn merge(base: Option<&Marks>, ours: &Marks, theirs: &Marks) -> Marks {
+    fn merge(base: Option<&Marks>, ours: &Marks, theirs: &Marks, _known: bool) -> Marks {
         Marks::merge(base.unwrap_or(&Marks::default()), ours, theirs)
     }
 
@@ -115,9 +116,8 @@ impl Part for Preferences {
         local.take_settings(was, all, id);
     }
 
-    /// Without a base (a computer joins, or its file was lost) it gets the settings the others have.
-    fn merge(base: Option<&Value>, ours: &Value, theirs: &Value) -> Value {
-        merge::values(base, Some(ours), Some(theirs), base.is_some()).unwrap_or_default()
+    fn merge(base: Option<&Value>, ours: &Value, theirs: &Value, known: bool) -> Value {
+        merge::values(base, Some(ours), Some(theirs), known).unwrap_or_default()
     }
 
     fn is_sound(data: &Value) -> bool {
@@ -203,9 +203,15 @@ impl Known {
                 // Nothing there yet, or no more: what we have is all there is.
                 None => (0, Doc { format: FORMAT, id: random_name(4), was: vec![], data: ours.clone() }, true),
                 Some((version, theirs)) => {
-                    // Only if both sides came from it.
-                    let base = base.as_ref().map(|b| &b.doc).filter(|b| b.id == synced && (b.id == theirs.id || theirs.was.contains(&b.id)));
-                    let all = P::merge(base.map(|b| &b.data), &ours, &theirs.data);
+                    let known = base.as_ref().map(|b| &b.doc).filter(|b| b.id == synced);
+                    let common = known.and_then(|b| match () {
+                        // Both sides came from it.
+                        _ if b.id == theirs.id || theirs.was.contains(&b.id) => Some(&b.data),
+                        // The server was set back to what we have long had: all that is different here is newer.
+                        _ if b.was.contains(&theirs.id) => Some(&theirs.data),
+                        _ => None,
+                    });
+                    let all = P::merge(common, &ours, &theirs.data, known.is_some());
                     if all == theirs.data {
                         (version, theirs, false)
                     } else {
@@ -472,18 +478,33 @@ mod tests {
         b.sync(&server).unwrap();
         assert_eq!(b.has(), ["2", "3", "b", "late"]);
 
-        // The server is set back to an old copy of its data, and goes on from there: nothing is deleted for that.
+        // The server is set back to an old copy of its data: here everything is newer, also what was deleted.
+        a.settings.borrow_mut().0 = json!({ "theme": "Light" });
+        add(&mut a.marks.borrow_mut().0, "short");
+        a.sync(&server).unwrap();
+        b.sync(&server).unwrap();
         let old = server.0.lock().unwrap().clone();
+        a.settings.borrow_mut().0 = json!({ "theme": "Dark" });
+        remove(&mut a.marks.borrow_mut().0, "short");
         add(&mut a.marks.borrow_mut().0, "new");
         a.sync(&server).unwrap();
         b.sync(&server).unwrap();
+        server.0.lock().unwrap().parts = old.parts.clone();
+        b.sync(&server).unwrap();
+        a.sync(&server).unwrap();
+        assert_eq!((b.has(), b.settings.borrow().0["theme"].clone()), (["2", "3", "b", "late", "new"].map(String::from).to_vec(), json!("Dark")));
+        // Again, and before we look somebody else goes on from there: then nothing is deleted.
         server.0.lock().unwrap().parts = old.parts;
         let c = Pc::new("c", &["c"]);
         c.sync(&server).unwrap();
         for pc in [&a, &b, &c] {
             pc.sync(&server).unwrap();
         }
-        assert_eq!((a.has(), b.has(), c.has()), (["2", "3", "b", "c", "late", "new"].map(String::from).to_vec(), a.has(), a.has()));
+        assert_eq!((a.has(), b.has(), c.has()), (["2", "3", "b", "c", "late", "new", "short"].map(String::from).to_vec(), a.has(), a.has()));
+        assert_eq!((&a.settings.borrow().0["theme"], &c.settings.borrow().0["theme"]), (&json!("Dark"), &json!("Dark")));
+        remove(&mut a.marks.borrow_mut().0, "short");
+        a.sync(&server).unwrap();
+        b.sync(&server).unwrap();
         // It loses everything.
         server.0.lock().unwrap().parts.clear();
         a.sync(&server).unwrap();

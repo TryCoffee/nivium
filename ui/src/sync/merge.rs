@@ -194,6 +194,9 @@ impl Marks {
 /// changed one.
 pub fn values(base: Option<&Value>, ours: Option<&Value>, theirs: Option<&Value>, ours_first: bool) -> Option<Value> {
     match (ours, theirs) {
+        // Only one side changed it: as it is, with its order.
+        _ if base.is_some() && ours == base => theirs.cloned(),
+        _ if base.is_some() && theirs == base => ours.cloned(),
         (Some(Value::Object(o)), Some(Value::Object(t))) => {
             let b = base.and_then(Value::as_object);
             let keys: BTreeSet<&String> = o.keys().chain(t.keys()).collect();
@@ -433,5 +436,7 @@ mod tests {
         assert_eq!(values(Some(&all), Some(&all), Some(&all), true), Some(all.clone()));
         assert_eq!(values(Some(&base), Some(&base), Some(&theirs), true), Some(theirs));
         assert_eq!(values(None, Some(&all), None, true), Some(all));
+        let sorted = json!({ "rules": ["y", "x"] });
+        assert_eq!(values(Some(&base), Some(&sorted), Some(&base), true), Some(sorted));
     }
 }

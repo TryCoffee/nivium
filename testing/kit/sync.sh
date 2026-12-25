@@ -46,7 +46,7 @@ sync_pair() {   # all by hand: set up, the code, join; then changes on one arriv
     ; ctrl 38; wait 300; type browser://settings/general; key 28; wait 1500; flip $RIGHT Bring tabs back; do @/set
     ; ctrl 38; wait 300; type browser://settings/bookmarks; key 28; wait 1500; shot @/marks-b.raw
     ; wait 14000; do @/to-a; wait 800; $OPEN_SYNC; shot @/others.raw; tap $RIGHT Show tabs; wait 800; shot @/tabs.raw
-    ; ctrl 16; gone 8" "$U/win.html?n=A"
+    ; ctrl 16; gone 4" "$U/win.html?n=A"
   sync_end
   check "set up: a wrong password is told" "$(S many "$WORK/wrong.raw" "That is not the server's password." $RIGHT)" 1
   check "set up" "$(S many "$WORK/on.raw" "Up to date" $RIGHT) $(S many "$WORK/code.raw" "Hide the code" $RIGHT)" "1 1"

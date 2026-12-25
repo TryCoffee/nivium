@@ -458,7 +458,7 @@ impl Local for Here {
             _ => "Linux",
         };
         Computer {
-            name: s.on.as_ref().map(|j| j.name.clone()).unwrap_or_default(),
+            name: s.on.as_ref().map(|j| j.name.trim().to_owned()).filter(|n| !n.is_empty()).unwrap_or_else(computer_name),
             system: system.into(),
             seen: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()),
             windows: if shown { s.windows.clone() } else { vec![] },
