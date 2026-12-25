@@ -41,7 +41,7 @@ pub struct Settings {
     pub compact: bool,
     /// Movement in the browser's own interface (`motion.rs`).
     pub animations: bool,
-    /// "True glass": translucent, over the blurred desktop.
+    /// "True glass": smoked glass over a soft background of the window's own (`glass.rs`).
     pub glass: bool,
     /// The tabs of the last session come back at the start.
     pub restore_tabs: bool,
