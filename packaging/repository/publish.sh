@@ -65,7 +65,9 @@ for d in "$deb" "$former"; do
     echo "Filename: $tag/$d"; echo "Size: $(stat -c %s "$d")"; echo "SHA256: $(sha256sum "$d" | cut -d' ' -f1)"; echo
 done > "$i/Packages"
 gzip -9nk "$i/Packages"
-{ printf 'Origin: Nivium\nLabel: Nivium\nSuite: stable\nArchitectures: amd64\nDate: %s\nSHA256:\n' "$(LC_ALL=C date -Ru)"
+# Origin and Label stay what they were before 0.1.3, and no Codename comes: apt refuses a source that changes them, and
+# with it the whole `apt update`. Suite is the folder's name, else apt warns at every update.
+{ printf 'Origin: The Browser\nLabel: The Browser\nSuite: repodata/\nArchitectures: amd64\nDate: %s\nSHA256:\n' "$(LC_ALL=C date -Ru)"
   for f in Packages Packages.gz; do echo " $(sha256sum "$i/$f" | cut -d' ' -f1) $(stat -c %s "$i/$f") $f"; done; } > "$work/Release"
 sign --clearsign --output "$i/InRelease" "$work/Release"
 

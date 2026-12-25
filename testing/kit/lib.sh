@@ -2,7 +2,7 @@
 # WORK: scratch folder. B: the browser to test. Never touches the real profile, keyring or desktop.
 # Any number of scripts may run at the same time, each with its own WORK.
 K=$(dirname "$(realpath "${BASH_SOURCE[0]}")"); P=$(realpath "$K/../..")
-export WORK=${WORK:-/tmp/browser-tests} B=${B:-$P/target-dev/release/browser}
+export WORK=${WORK:-/tmp/browser-tests} B=${B:-$P/target-fp/release/browser}
 BENCH=$(realpath "$P/../browser-latency/bench/run.sh"); RAW=$(dirname "$BENCH")/../results/raw
 fails=0; export KIT=${KIT:-kit-$$}
 # The user plays games on this computer: everything here runs at low priority, and no run starts during a game (FORCE=1: it does).

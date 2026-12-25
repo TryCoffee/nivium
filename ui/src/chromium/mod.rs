@@ -5,6 +5,7 @@
 //! Start-up order matters: `subprocess()` first in `main` (CEF runs its helper processes from this
 //! binary), then `start()` (compositor, then CEF pointed at it), then the UI.
 
+pub mod ask;
 mod asks;
 #[cfg(target_os = "linux")]
 pub mod compositor;
@@ -525,6 +526,7 @@ pub fn shutdown(clear: bool) {
     }
     let Some(c) = get() else { return };
     ENDING.store(true, std::sync::atomic::Ordering::SeqCst);
+    on_ui(ask::stop);
     let mut lock = c.lock.lock().unwrap().take();
     if let Some(lock) = &mut lock {
         lock.closing();

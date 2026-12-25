@@ -24,6 +24,8 @@
   your back. Other sites' cookies are refused and pages load over HTTPS only (not in Ladybird tabs yet).
 - **A different fingerprint for every site,** in Chromium tabs, so sites cannot match you up by your computer.
 - **Made to feel instant.** Pages go straight to your desktop, without a copy in between.
+- **Sync over a server of your own.** Bookmarks, settings and open tabs on all your computers, encrypted, without an
+  account. [Run one](docs/SYNC.md) in a few minutes.
 - **What you expect from a browser.** Chrome extensions (in Chromium tabs), passwords, bookmarks, tabs on top or
   at the side, and import from Brave, Chrome, Chromium, Vivaldi and Edge.
 

@@ -1,10 +1,9 @@
 /target
 /cef
-/target-dev
-/target-160
 /target-fp
 /engines/*/target*
 /engines/servo/patched
 __pycache__/
 /dist
 /target-pkg
+/server/target

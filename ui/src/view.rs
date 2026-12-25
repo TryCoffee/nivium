@@ -8,7 +8,7 @@ use crate::settings::{self, Drm, SearchEngine, StartPicture, ThemeChoice, Websit
 use crate::style::Look;
 use crate::updates::{INSTALL, Installed, Release, installed};
 use crate::updating::State as Updating;
-use crate::{ImportState, LoginMenu, Offer, SaveLogin, TabAction, TabMenu, passwords, places};
+use crate::{ImportState, LoginMenu, Offer, SaveLogin, TabAction, TabMenu, passwords, places, sync};
 use crate::{ADDRESS, Browser, Shared, Category, DIALOG, FIND, Message, NEW_TAB_SEARCH, Page, PageDialog, PageMenu, Popup, SETTINGS, SettingChange, Tab, address, blocker, certificate, clock, lists, motion, scene};
 use iced::widget::{
     button, center, checkbox, column, container, hover, image, mouse_area, opaque, pick_list, popover, row, rule, scrollable, shader, space,
@@ -1167,6 +1167,7 @@ impl Browser {
                 item("History", "Ctrl+H", Message::OpenSettings(Category::History)),
                 item("Bookmarks", "Ctrl+Shift+O", Message::OpenSettings(Category::Bookmarks)),
                 item("Passwords", "", Message::OpenSettings(Category::Passwords)),
+                sync::view().others.iter().any(|(_, c)| !c.windows.is_empty()).then(|| item("Tabs of other computers", "", Message::OpenSettings(Category::Sync))),
                 item("Extensions", "", Message::OpenNew(EXTENSIONS)),
                 rule::horizontal(1),
                 item("Settings", "Ctrl+,", Message::OpenSettings(Category::General)),
@@ -1387,6 +1388,7 @@ impl Browser {
                         motion::switch(look, s.start_count).on_toggle(|on| Message::Set(SettingChange::StartCount(on))).boxed()),
                 ]),
             ],
+            Category::Sync => self.sync_groups(app, look),
             Category::Filters | Category::Passwords | Category::Bookmarks | Category::History => vec![],
         }
     }
@@ -1491,7 +1493,7 @@ impl UpdateOffer {
 const NARROW_SETTINGS: f32 = 900.0;
 
 /// A piece of a settings category.
-enum Part<'a> {
+pub enum Part<'a> {
     /// A line the settings' search finds, by these words (its label and hint).
     Line(String, Element<'a, Message>),
     /// Headings and the like: only in the category itself.
@@ -1507,7 +1509,7 @@ impl<'a> Part<'a> {
 }
 
 /// A settings line, found by its label and hint.
-fn setting<'a>(look: Look, label: impl Into<String>, hint: impl Into<String>, control: Element<'a, Message>) -> Part<'a> {
+pub fn setting<'a>(look: Look, label: impl Into<String>, hint: impl Into<String>, control: Element<'a, Message>) -> Part<'a> {
     let (label, hint) = (label.into(), hint.into());
     Part::Line(format!("{label} {hint}"), line_owned(look, label, hint, control))
 }
@@ -1563,7 +1565,7 @@ pub fn thousands(n: usize) -> String {
 }
 
 /// A day as people say it.
-fn days_ago(when: u64) -> String {
+pub fn days_ago(when: u64) -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default();
     // Days by the local calendar would need the time zone; whole days back from now are near enough.
     match now.saturating_sub(when) / 86_400 {

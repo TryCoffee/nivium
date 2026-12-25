@@ -208,6 +208,16 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
 - `ui/src/downloads.rs`, `ui/src/chromium/download.rs`: downloads into the user's download folder without
   asking, as `name.part` until complete, never over an existing file. CEF stops reporting a download when
   its page closes, so a closed tab's page stays, emptied, until its downloads end.
+- `ui/src/sync/`, `server/`: sync over a server of the user's own ([SYNC.md](SYNC.md) is for users). Off, it makes no
+  request. On, one thread waits for news (`GET ?after=N` is answered at the next change) and one brings both sides
+  together (`round.rs`), 2 s after a change here (tabs: 15 s), never on the UI thread; settings are taken in by the UI
+  (`Event::Settings`). `code.rs`: one secret of 160 bits gives the vault's name, the token and the key (SHA-256 with a
+  label each); a change there locks out every code in use. `merge.rs`: three versions, ours, theirs and the last common
+  one (`sync-bookmarks.json`, `sync-settings.json`). That one counts only if `places.json` / `settings.toml` name it
+  (`synced`), and if it is in the other side's past (`Doc::was`): so neither a lost or restored file here nor an old
+  copy put back on the server ever deletes anything. A new setting is synced unless `settings::OWN` has it. Settings and
+  values a version does not know are passed on. If older versions would read a part wrongly, raise `round::FORMAT`.
+  The server stands alone, outside the workspace, with a `Cargo.lock` of its own.
 - `ui/src/keys.rs`: physical keys as evdev codes for the page.
 - `ui/src/content.rs`: the page area: pointer input, its place in the window, the hole.
 - `vendor/iced_wgpu/`: iced's drawing part at the pinned revision, with one fix of ours. A large picture is uploaded by
@@ -226,6 +236,7 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
 ./setup-cef.sh DIR         # links our own CEF into ./cef; without DIR, Arch's `cef` package
 cargo build --release
 cargo test --release
+cargo test --manifest-path server/Cargo.toml --target-dir server/target   # the sync server
 ./target/release/browser [address]
 ./build.sh                 # all of it, with the Servo helper
 ```
@@ -362,9 +373,9 @@ system now always ask for the real name, too (`AI_CANONNAME`).
 `browser-latency` (a headless sway with an input probe) next to this folder: a separate project, not
 published (yet).
 
-- `all.sh [quick]`: everything that worked must still work: `regress.sh`, `leave.sh`, `import.sh`, `settings.sh` and
-  `side.sh` side by side (each check in its own folder, desktop and web server port), the typing test alone afterwards.
-  8 minutes. At most 2 desktops: 4 and another program once hung the graphics driver of the real desktop; the
+- `all.sh [quick]`: everything that worked must still work: `regress.sh`, `leave.sh`, `import.sh`, `settings.sh`,
+  `side.sh`, `sync.sh` (two browsers and a sync server: build `server/` with `--release` first) and more side by side (each check in its own folder, desktop and web server port), the typing test alone afterwards.
+  20 minutes. At most 2 desktops: 4 and another program once hung the graphics driver of the real desktop; the
   kit stops everything at the first driver error. It waits while a game runs (`FORCE=1` does not), at nice 10.
   Each script also runs alone. `film.sh`: eight shots of a movement.
 - `upgrade.sh OLD NEW`: a profile made by one version works in a newer one.

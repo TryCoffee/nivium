@@ -1,6 +1,8 @@
 //! History and bookmarks: where the user has been, and what they keep. Files of our own, in the
 //! browser's data folder, for every engine alike. Private tabs leave nothing here.
 
+use crate::sync::merge::{self, Marks};
+use crate::sync::{self, code};
 use iced::widget::image::Handle;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -48,6 +50,9 @@ pub struct Folder {
     pub parent: u64,
     #[serde(default)]
     place: usize,
+    /// Its name for all the user's computers; `id` is only ours.
+    #[serde(default)]
+    uid: String,
 }
 
 /// What a folder holds.
@@ -98,6 +103,9 @@ pub struct Places {
     /// Profiles of other browsers whose history is here, and up to when (in their time).
     #[serde(default)]
     imported: BTreeMap<String, i64>,
+    /// The version on the sync server that the bookmarks were last the same as.
+    #[serde(default)]
+    synced: String,
 }
 
 /// A site on the start page.
@@ -233,7 +241,7 @@ impl Places {
     pub fn add_folder(&mut self, name: &str, parent: u64) -> u64 {
         let id = self.folders.iter().map(|f| f.id).max().unwrap_or(BAR) + 1;
         let place = self.end(parent);
-        self.folders.push(Folder { id, name: name.to_owned(), parent, place });
+        self.folders.push(Folder { id, name: name.to_owned(), parent, place, uid: code::random_name(8) });
         id
     }
 
@@ -301,6 +309,67 @@ impl Places {
         self.folders.iter_mut().filter(|f| !reached.contains(&f.id)).for_each(|f| f.parent = BAR);
         let folders: HashSet<u64> = self.folders.iter().map(|f| f.id).collect();
         self.bookmarks.iter_mut().filter(|b| !folders.contains(&b.folder)).for_each(|b| b.folder = BAR);
+        // Until 0.1.3 they had none.
+        self.folders.iter_mut().filter(|f| f.uid.is_empty()).for_each(|f| f.uid = code::random_name(8));
+    }
+
+    /// The bookmarks as all the user's computers know them.
+    fn marks(&self) -> Marks {
+        let uids: HashMap<u64, &str> = self.folders.iter().map(|f| (f.id, &*f.uid)).chain([(BAR, merge::BAR)]).collect();
+        // Each address once, whatever a file has.
+        let mut seen = HashSet::new();
+        let pages: Vec<&Bookmark> = self.bookmarks.iter().filter(|b| seen.insert(&b.url)).collect();
+        // As `items` has them, for all folders at once.
+        let folders = self.folders.iter().map(|f| (f.parent, f.place, merge::Item::Folder(f.uid.clone())));
+        let mut items: Vec<_> = folders.chain(pages.iter().map(|b| (b.folder, b.place, merge::Item::Page(b.url.clone())))).collect();
+        items.sort_by_key(|(folder, place, _)| (*folder, *place));
+        let mut marks = Marks::default();
+        for f in &self.folders {
+            marks.folders.insert(f.uid.clone(), merge::Folder { name: f.name.clone(), parent: uids[&f.parent].to_owned() });
+        }
+        for b in pages {
+            marks.pages.insert(b.url.clone(), merge::Page { title: b.title.clone(), added: b.added, folder: uids[&b.folder].to_owned() });
+        }
+        let mut last = None;
+        for (folder, _, item) in items {
+            if last != Some(folder) {
+                marks.order.insert(uids[&folder].to_owned(), vec![]);
+                last = Some(folder);
+            }
+            marks.order.get_mut(uids[&folder]).expect("just made").push(item);
+        }
+        marks
+    }
+
+    /// Makes the bookmarks these. Folders that were here keep their `id`: the one on screen stays open.
+    fn set_marks(&mut self, all: &Marks) {
+        let twins = Marks::same_folders(&Marks::default(), &self.marks(), all);
+        let mut ids: HashMap<&str, u64> = HashMap::from([(merge::BAR, BAR)]);
+        for f in &self.folders {
+            if let Some((uid, _)) = all.folders.get_key_value(twins.get(&f.uid).unwrap_or(&f.uid)) {
+                ids.insert(uid, f.id);
+            }
+        }
+        let mut next = self.folders.iter().map(|f| f.id).max().unwrap_or(BAR);
+        for uid in all.folders.keys() {
+            ids.entry(uid).or_insert_with(|| {
+                next += 1;
+                next
+            });
+        }
+        (self.folders, self.bookmarks) = (vec![], vec![]);
+        for (parent, items) in &all.order {
+            let parent = ids[&**parent];
+            for (place, item) in items.iter().enumerate() {
+                match item {
+                    merge::Item::Folder(uid) => self.folders.push(Folder { id: ids[&**uid], name: all.folders[uid].name.clone(), parent, place, uid: uid.clone() }),
+                    merge::Item::Page(url) => {
+                        let page = &all.pages[url];
+                        self.bookmarks.push(Bookmark { url: url.clone(), title: page.title.clone(), added: page.added, folder: parent, place });
+                    }
+                }
+            }
+        }
     }
 
     fn trim(&mut self) {
@@ -399,7 +468,7 @@ struct State {
     dirty: bool,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { places: Places { history: vec![], bookmarks: vec![], folders: vec![], last_folder: BAR, blocked: 0, hidden: vec![], imported: BTreeMap::new() }, top: vec![], marks: None, loaded: false, dirty: false });
+static STATE: Mutex<State> = Mutex::new(State { places: Places { history: vec![], bookmarks: vec![], folders: vec![], last_folder: BAR, blocked: 0, hidden: vec![], imported: BTreeMap::new(), synced: String::new() }, top: vec![], marks: None, loaded: false, dirty: false });
 
 /// The most kept; the least visited, longest ago go first.
 const MOST: usize = 50_000;
@@ -600,7 +669,10 @@ pub fn import(profile: &str, bookmarks: Vec<Foreign>, visits: Vec<Visit>, until:
     let mut s = STATE.lock().unwrap();
     s.places.add_history(profile, visits, until);
     s.dirty = true;
-    s.places.add_bookmarks(bookmarks)
+    let came = s.places.add_bookmarks(bookmarks);
+    drop(s);
+    sync::changed();
+    came
 }
 
 pub fn titled(url: &str, title: &str) {
@@ -673,7 +745,43 @@ pub fn look<T>(at: impl FnOnce(&Places) -> T) -> T {
 pub fn change<T>(how: impl FnOnce(&mut Places) -> T) -> T {
     let mut s = STATE.lock().unwrap();
     s.dirty = true;
-    how(&mut s.places)
+    let result = how(&mut s.places);
+    drop(s);
+    sync::changed();
+    result
+}
+
+/// Only the bookmarks: what sync does with many of them takes longer than anybody should wait for the lock.
+fn only_bookmarks() -> Places {
+    let s = STATE.lock().unwrap();
+    Places { bookmarks: s.places.bookmarks.clone(), folders: s.places.folders.clone(), synced: s.places.synced.clone(), ..Default::default() }
+}
+
+/// The bookmarks for the sync server, and the version there they were last the same as.
+pub fn marks() -> (Marks, String) {
+    let p = only_bookmarks();
+    (p.marks(), p.synced)
+}
+
+/// Takes in what was made of `was` with the other computers' bookmarks: that version there, by its name.
+pub fn take_marks(was: &Marks, all: &Marks, version: &str) {
+    loop {
+        let before = only_bookmarks();
+        let mut new = Places { folders: before.folders.clone(), ..Default::default() };
+        let marks = Marks::catch_up(was, &before.marks(), all);
+        if !marks.is_sound() {
+            return;
+        }
+        new.set_marks(&marks);
+        let mut s = STATE.lock().unwrap();
+        // Unless the user was faster: once more, with that.
+        if (&s.places.bookmarks, &s.places.folders) == (&before.bookmarks, &before.folders) {
+            (s.places.bookmarks, s.places.folders) = (new.bookmarks, new.folders);
+            s.places.synced = version.to_owned();
+            s.dirty = true;
+            return;
+        }
+    }
 }
 
 /// Every word of the query, anywhere in the address or the title.
@@ -841,7 +949,7 @@ mod tests {
 
     #[test]
     fn brings_back_what_is_lost() {
-        let folder = |id, parent| Folder { id, name: id.to_string(), parent, place: 0 };
+        let folder = |id, parent| Folder { id, name: id.to_string(), parent, place: 0, uid: String::new() };
         let mut p = with(&["a.com"]);
         p.folders = vec![folder(1, 2), folder(2, 1), folder(3, 77)];
         p.bookmarks[0].folder = 55;
@@ -868,5 +976,73 @@ mod tests {
         assert!(!found[2].begins);
         assert!(suggest("nothing like it", 5).is_empty());
         assert_eq!(suggest("deep example", 5).len(), 1);
+    }
+
+    #[test]
+    fn as_other_computers_know_them() {
+        let mut p = Places::default();
+        let news = p.add_folder("News", BAR);
+        let deep = p.add_folder("Deep", news);
+        for url in ["https://a.com/", "https://b.org/", "https://c.net/"] {
+            p.add_bookmark(url, "t");
+        }
+        p.put(&Which::Page("https://b.org/".into()), news, 0);
+        p.put(&Which::Page("https://c.net/".into()), deep, 0);
+        p.put(&Which::Page("https://a.com/".into()), BAR, 0);
+        let marks = p.marks();
+        assert!(marks.is_sound());
+        assert_eq!((marks.folders.len(), marks.pages.len(), marks.order.len()), (2, 3, 3));
+        // There and back: the same, with the same folders open on screen.
+        let before = [BAR, news, deep].map(|f| p.items(f).iter().map(Item::which).collect::<Vec<_>>());
+        p.set_marks(&marks);
+        assert_eq!([BAR, news, deep].map(|f| p.items(f).iter().map(Item::which).collect::<Vec<_>>()), before);
+        assert_eq!(p.marks(), marks);
+        // Another computer has made the same folder: it is one now, and keeps our number for it.
+        let mut other = Places::default();
+        other.add_folder("Older", BAR);
+        let theirs = other.add_folder("News", BAR);
+        other.add_bookmark("https://d.dev/", "t");
+        other.put(&Which::Page("https://d.dev/".into()), theirs, 0);
+        let all = Marks::merge(&Marks::default(), &marks, &other.marks());
+        p.set_marks(&all);
+        assert_eq!(p.items(news).len(), 3);
+        assert_eq!((p.folders.len(), p.folder(deep).map(|f| f.parent)), (3, Some(news)));
+        assert_eq!(p.marks(), all);
+        // A file from before there was sync.
+        let old = br#"{"history":[],"bookmarks":[{"url":"https://x.org/","title":"X","added":5,"folder":3},{"url":"https://x.org/","title":"Twice","added":6}],"folders":[{"id":3,"name":"Old","parent":0}]}"#;
+        let mut old: Places = serde_json::from_slice(old).unwrap();
+        old.mend();
+        let marks = old.marks();
+        assert!(marks.is_sound() && marks.folders.len() == 1 && marks.pages["https://x.org/"].folder.len() == 16);
+    }
+
+    /// How long syncing holds up whoever wants the bookmarks. cargo test --release -- --ignored --nocapture many_bookmarks
+    #[test]
+    #[ignore]
+    fn many_bookmarks() {
+        let mut p = Places::default();
+        let folders: Vec<u64> = (0..300).map(|i| p.add_folder(&format!("Folder {i}"), if i < 20 { BAR } else { 1 + i % 20 })).collect();
+        for i in 0..5000 {
+            let folder = if i < 1500 { BAR } else { folders[i % 300] };
+            p.bookmarks.push(Bookmark { folder, place: i, ..Bookmark::new(format!("https://site-{i}.example/some/page?with=words"), format!("The page number {i}"), 1) });
+        }
+        let time = |what: &str, act: &mut dyn FnMut()| {
+            let since = std::time::Instant::now();
+            act();
+            println!("{what}: {:.1} ms", since.elapsed().as_secs_f64() * 1000.0);
+        };
+        let mut marks = Marks::default();
+        time("read (while others wait)", &mut || drop((p.bookmarks.clone(), p.folders.clone())));
+        time("work out", &mut || marks = p.marks());
+        let mut all = Marks::default();
+        time("join", &mut || all = Marks::merge(&Marks::default(), &marks, &Marks::default()));
+        let mut other = marks.clone();
+        other.pages.values_mut().take(100).for_each(|p| p.title.push('!'));
+        time("bring together", &mut || all = Marks::merge(&marks, &marks, &other));
+        time("catch up", &mut || all = Marks::catch_up(&marks, &other, &all));
+        let same = (p.bookmarks.clone(), p.folders.clone());
+        time("compare (while others wait)", &mut || assert!((&p.bookmarks, &p.folders) == (&same.0, &same.1)));
+        time("take in", &mut || p.set_marks(&all));
+        time("as text", &mut || println!("{} KB", serde_json::to_vec(&all).unwrap().len() / 1024));
     }
 }

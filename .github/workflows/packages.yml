@@ -60,16 +60,40 @@ jobs:
             dist/nivium-*-debug.tar.zst
             dist/screenshots/
 
+  # The sync server (server/), for whoever wants to run one: one file each, for any Linux.
+  server:
+    runs-on: ubuntu-24.04
+    container: rust:1-alpine
+    env:
+      # Nothing in it is C: Rust's own linker does, for the other kind of computer as well.
+      RUSTFLAGS: -C linker=rust-lld -C link-self-contained=yes
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test and build
+        run: |
+          cd server; mkdir ../dist
+          rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+          cargo test --locked --target x86_64-unknown-linux-musl
+          for cpu in x86_64 aarch64; do
+            cargo build --release --locked --target $cpu-unknown-linux-musl
+            cp target/$cpu-unknown-linux-musl/release/nivium-sync ../dist/nivium-sync-linux-$cpu
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nivium-sync
+          path: dist/
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux]
+    needs: [linux, server]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: nivium-linux
+          pattern: nivium-*
+          merge-multiple: true
           path: dist
       - name: Attach to the release
         env:
@@ -77,7 +101,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           cd dist
-          files=$(ls *.pkg.tar.zst *.deb *.rpm *.AppImage *.AppImage.zsync nivium-*-debug.tar.zst)
+          files=$(ls *.pkg.tar.zst *.deb *.rpm *.AppImage *.AppImage.zsync nivium-*-debug.tar.zst nivium-sync-linux-*)
           sha256sum $files > SHA256SUMS
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
             || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --title "Nivium ${TAG#v}" --notes ""
