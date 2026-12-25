@@ -8,7 +8,7 @@ use iced::{Background, Border, Color, Shadow, Theme, Vector, color};
 #[derive(Debug, Clone, Copy)]
 pub struct Look {
     pub dark: bool,
-    /// "True glass": translucent, over the blurred desktop.
+    /// "True glass": panes on a soft background (`glass.rs`).
     pub glass: bool,
     /// Tab strip and toolbar.
     pub chrome: Color,
@@ -55,21 +55,18 @@ impl Look {
         private: color!(0x7a4fd0),
     };
 
-    /// The same, as glass: everything lets the (blurred) desktop through, edges catch the light.
-    pub fn glassed(self, on: bool) -> Look {
-        if !on {
-            return self;
-        }
-        let a = |c: Color, alpha: f32| Color { a: alpha, ..c };
-        let (light, shade) = (Color::WHITE, Color::BLACK);
-        Look {
-            glass: true,
-            chrome: a(self.chrome, if self.dark { 0.52 } else { 0.46 }),
-            surface: a(self.surface, if self.dark { 0.88 } else { 0.86 }),
-            hover: if self.dark { a(light, 0.10) } else { a(shade, 0.06) },
-            pressed: if self.dark { a(light, 0.16) } else { a(shade, 0.10) },
-            border: a(light, if self.dark { 0.16 } else { 0.60 }),
-            ..self
+    /// The same, as glass on a background of this tone.
+    pub fn glassed(self, tone: Color) -> Look {
+        let (light, shade) = (|a| Color::WHITE.scale_alpha(a), |a| Color::BLACK.scale_alpha(a));
+        // As the panes show it: what lies flat on them has to match.
+        let through = |low: f32, high: f32| {
+            let c = |v: f32| (low + v * (high - low)).clamp(0.0, 1.0);
+            Color::from_rgb(c(tone.r), c(tone.g), c(tone.b))
+        };
+        if self.dark {
+            Look { glass: true, chrome: tone, surface: through(0.055, 0.46), hover: light(0.055), pressed: light(0.10), border: light(0.10), text: color!(0xf5f5fa), muted: color!(0xc6c6d1), accent: color!(0x93b4ff), ..self }
+        } else {
+            Look { glass: true, chrome: tone, surface: through(0.72, 1.03), hover: shade(0.07), pressed: shade(0.13), border: shade(0.12), text: color!(0x16181d), muted: color!(0x484d57), ..self }
         }
     }
 
@@ -91,14 +88,18 @@ impl Look {
         }
     }
 
-    /// A pane of glass: light from above, a bright rim, a soft shadow beneath.
-    fn pane(self, radius: f32, strength: f32) -> (Background, Border, Shadow) {
-        let a = |c: Color, alpha: f32| Color { a: alpha * strength, ..c };
-        let (top, bottom) = if self.dark { (a(Color::WHITE, 0.17), a(Color::WHITE, 0.06)) } else { (a(Color::WHITE, 0.90), a(Color::WHITE, 0.55)) };
-        let fill = iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI)).add_stop(0.0, top).add_stop(1.0, bottom);
-        let rim = Border { color: a(Color::WHITE, if self.dark { 0.24 } else { 0.85 }), width: 1.0, radius: radius.into() };
-        let shadow = Shadow { color: Color::BLACK.scale_alpha(if self.dark { 0.28 } else { 0.10 } * strength), offset: Vector::new(0.0, 2.0), blur_radius: 10.0 };
-        (Background::Gradient(fill.into()), rim, shadow)
+    /// A tile of clear glass: a little lighter than what it lies on, more so above, with a fine rim.
+    fn tile(self, radius: f32, strength: f32) -> container::Style {
+        let a = |alpha: f32| Color::WHITE.scale_alpha(alpha * strength);
+        let (top, bottom, rim, shadow) = if self.dark { (0.100, 0.070, 0.17, 0.0) } else { (0.80, 0.55, 0.95, 0.10) };
+        let fill = iced::gradient::Linear::new(iced::Radians(std::f32::consts::PI)).add_stop(0.0, a(top)).add_stop(1.0, a(bottom));
+        container::Style {
+            background: Some(Background::Gradient(fill.into())),
+            text_color: Some(self.text),
+            border: Border { color: a(rim), width: 1.0, radius: radius.into() },
+            shadow: Shadow { color: Color::BLACK.scale_alpha(shadow * strength), offset: Vector::new(0.0, 1.0), blur_radius: 6.0 },
+            snap: true,
+        }
     }
 
     /// iced's own theme, for the stock widgets (toggles, lists, radios).
@@ -127,14 +128,9 @@ impl Look {
         }
     }
 
-    /// The whole window as glass: its one tint.
-    pub fn frame(self) -> impl Fn(&Theme) -> container::Style {
-        move |_| container::Style { background: self.glass.then(|| self.chrome.into()), text_color: Some(self.text), ..Default::default() }
-    }
-
     pub fn chrome(self) -> impl Fn(&Theme) -> container::Style {
         move |_| container::Style {
-            // Glass: one tint for the whole window (`frame`), nothing stacked on it.
+            // Glass: it lies on the window's background.
             background: (!self.glass).then(|| self.chrome.into()),
             text_color: Some(self.text),
             ..Default::default()
@@ -143,7 +139,7 @@ impl Look {
 
     pub fn page(self) -> impl Fn(&Theme) -> container::Style {
         move |_| container::Style {
-            // Glass: the page floats in the frame, and our own pages sit on the glass.
+            // Glass: our own pages lie on the window's background.
             background: (!self.glass).then(|| self.surface.into()),
             text_color: Some(self.text),
             ..Default::default()
@@ -222,11 +218,9 @@ impl Look {
     /// The field around the address: the text input inside it draws nothing of its own.
     pub fn field(self, focused: bool) -> impl Fn(&Theme) -> container::Style {
         move |_| if self.glass {
-            let (background, mut border, shadow) = self.pane(18.0, if focused { 1.0 } else { 0.7 });
-            if focused {
-                border.color = self.accent.scale_alpha(0.8);
-            }
-            container::Style { background: Some(background), text_color: Some(self.text), border, shadow, snap: true }
+            // On a pane of its own.
+            let ring = if focused { self.accent.scale_alpha(0.75) } else { Color::TRANSPARENT };
+            container::Style { text_color: Some(self.text), border: Border { color: ring, width: 1.0, radius: 18.0.into() }, ..Default::default() }
         } else { container::Style {
             background: Some(if focused { self.surface } else { self.chrome }.into()),
             text_color: Some(self.text),
@@ -248,7 +242,12 @@ impl Look {
     /// Inputs that stand alone (new tab page, find bar, settings).
     pub fn input(self) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
         move |_, status| text_input::Style {
-            background: Background::Color(self.surface),
+            // Glass: sunk into what it lies on.
+            background: Background::Color(match (self.glass, self.dark) {
+                (true, true) => Color::BLACK.scale_alpha(0.38 * self.surface.a),
+                (true, false) => Color::WHITE.scale_alpha(0.70 * self.surface.a),
+                _ => self.surface,
+            }),
             border: Border {
                 color: if matches!(status, text_input::Status::Focused { .. }) { self.accent } else { self.border },
                 width: 1.0,
@@ -263,20 +262,17 @@ impl Look {
     /// What lies behind the active tab: it is raised into the toolbar's colour.
     pub fn active_tab(self) -> container::Style {
         if self.glass {
-            let (background, border, shadow) = self.pane(12.0, 1.0);
-            return container::Style { background: Some(background), border, shadow, ..Default::default() };
+            return self.tile(11.0, 1.0);
         }
         container::Style { background: Some(self.surface.into()), border: Border::default().rounded(8), ..Default::default() }
     }
 
     /// Side tabs opening (0 to 1) over the page.
     pub fn over_page(self, open: f32) -> impl Fn(&Theme) -> container::Style {
-        move |_| container::Style {
-            // Glass has no tint of its own there; over a page, words need one.
-            background: self.glass.then(|| self.surface.scale_alpha(open).into()),
+        move |_| if self.glass { container::Style::default() } else { container::Style {
             shadow: Shadow { color: Color::BLACK.scale_alpha(if self.dark { 0.45 } else { 0.16 } * open), offset: Vector::new(3.0, 0.0), blur_radius: 18.0 },
             ..Default::default()
-        }
+        } }
     }
 
     pub fn popup_radius(self) -> f32 {
@@ -284,7 +280,8 @@ impl Look {
     }
 
     pub fn popup(self) -> impl Fn(&Theme) -> container::Style {
-        move |_| container::Style {
+        // Glass: `motion::drop_in` puts a pane beneath.
+        move |_| if self.glass { container::Style { text_color: Some(self.text), ..Default::default() } } else { container::Style {
             background: Some(self.surface.into()),
             text_color: Some(self.text),
             border: Border { color: self.border, width: 1.0, radius: self.popup_radius().into() },
@@ -294,13 +291,12 @@ impl Look {
                 blur_radius: 24.0,
             },
             snap: true,
-        }
+        } }
     }
 
     pub fn card(self) -> impl Fn(&Theme) -> container::Style {
         move |_| if self.glass {
-            let (background, border, shadow) = self.pane(16.0, 0.6);
-            container::Style { background: Some(background), text_color: Some(self.text), border, shadow, snap: true }
+            self.tile(18.0, if self.dark { 0.42 } else { 0.75 })
         } else { container::Style {
             background: Some(self.chrome.into()),
             text_color: Some(self.text),
@@ -312,8 +308,7 @@ impl Look {
     /// On the start page's picture: what lies on it, letting it through.
     pub fn over(self, alpha: f32, radius: f32) -> impl Fn(&Theme) -> container::Style {
         move |_| container::Style {
-            // `surface` is solid but on its way in.
-            background: Some(Color { a: alpha * if self.glass { 1.0 } else { self.surface.a }, ..self.surface }.into()),
+            background: Some(self.surface.scale_alpha(alpha).into()),
             text_color: Some(self.text),
             border: Border { color: self.text.scale_alpha(0.08), width: 1.0, radius: radius.into() },
             ..Default::default()
@@ -323,6 +318,11 @@ impl Look {
     pub fn input_over(self) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
         move |theme, status| {
             let style = self.input()(theme, status);
+            if self.glass {
+                // On a pane of its own.
+                let ring = if matches!(status, text_input::Status::Focused { .. }) { self.accent.scale_alpha(0.55) } else { Color::TRANSPARENT };
+                return text_input::Style { background: Color::TRANSPARENT.into(), border: Border { color: ring, width: 1.0, radius: 18.0.into() }, ..style };
+            }
             let background = Color { a: if matches!(status, text_input::Status::Focused { .. }) { 0.96 } else { 0.88 }, ..self.surface };
             text_input::Style { background: background.into(), border: Border { radius: 16.0.into(), ..style.border }, ..style }
         }

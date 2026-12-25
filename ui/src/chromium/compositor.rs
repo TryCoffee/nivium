@@ -83,8 +83,6 @@ pub enum ToCompositor {
     Beneath(WindowId, bool, std::sync::mpsc::Sender<()>),
     /// The window is about to go: leave it alone, then answer.
     Detach(WindowId, std::sync::mpsc::Sender<()>),
-    /// Where the desktop blurs behind the window.
-    Blur(WindowId, Vec<[i32; 4]>),
     /// Close the page's dropdowns and menus.
     Dismiss(ViewId),
     Forget(ViewId),
@@ -110,12 +108,11 @@ struct Screen {
     /// Where the page area begins.
     place: (i32, i32),
     beneath: bool,
-    blurred: Vec<[i32; 4]>,
 }
 
 impl Default for Screen {
     fn default() -> Self {
-        Self { view: None, place: (0, 0), beneath: true, blurred: vec![] }
+        Self { view: None, place: (0, 0), beneath: true }
     }
 }
 
@@ -463,13 +460,12 @@ impl State {
                     }
                 }
                 let screen = self.screen(window);
-                let (place, beneath, blurred) = (screen.place, screen.beneath, screen.blurred.clone());
+                let (place, beneath) = (screen.place, screen.beneath);
                 let d = self.desktop.as_mut().unwrap();
                 // SAFETY: the UI sends its live window, and Detach before that window goes.
                 match unsafe { d.attach(window, surface as _) } {
                     Ok(()) => {
                         d.place(window, place.0, place.1);
-                        d.blur(window, &blurred);
                         if beneath {
                             d.beneath(window, true);
                         }
@@ -529,12 +525,6 @@ impl State {
                         }
                     });
                 }
-            }
-            ToCompositor::Blur(window, rects) => {
-                if let Some(d) = &self.desktop {
-                    d.blur(window, &rects);
-                }
-                self.screen(window).blurred = rects;
             }
             ToCompositor::Forget(view) => {
                 EXTENSION_POPUPS.lock().unwrap().retain(|v| *v != view);

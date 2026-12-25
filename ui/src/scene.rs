@@ -80,6 +80,27 @@ fn light_of(number: u64, dark: bool) -> &'static Light {
     &lights[(number % lights.len() as u64) as usize]
 }
 
+/// It out of focus, for True glass: small and quick to draw.
+pub fn backdrop(number: u64, dark: bool) -> crate::glass::Backdrop {
+    const W: usize = 96;
+    const H: usize = 54;
+    crate::glass::Backdrop::new(&draw(number, dark, W, H), W, H, dark)
+}
+
+/// The same of the user's own picture, read on a thread of its own.
+pub async fn own_backdrop(path: std::path::PathBuf, dark: bool) -> Option<crate::glass::Backdrop> {
+    let (done, read) = iced::futures::channel::oneshot::channel();
+    let work = move || {
+        let picture = image::ImageReader::open(&path).ok().and_then(|r| r.with_guessed_format().ok()?.decode().ok());
+        let _ = done.send(picture.map(|p| {
+            let p = p.thumbnail(192, 192).into_rgba8();
+            crate::glass::Backdrop::new(&p, p.width() as usize, p.height() as usize, dark)
+        }));
+    };
+    std::thread::Builder::new().name("backdrop".into()).spawn(work).ok()?;
+    read.await.ok().flatten()
+}
+
 /// Its colours from top to bottom, to show until it is drawn.
 pub fn colors(number: u64, dark: bool) -> [iced::Color; 4] {
     let light = light_of(number, dark);

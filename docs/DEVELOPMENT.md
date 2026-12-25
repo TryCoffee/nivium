@@ -203,10 +203,13 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   for the zygote is only Chromium's normal reaper.) Never stop the zygote by a signal (Chromium then
   crashes on a failed check), never hang up the DevTools pipe first (Chrome style then closes all windows
   itself during shutdown and crashes).
-- **True glass** (`Look::glassed`, setting `glass`): the window's own background is transparent
-  (`Browser::style`), one tint for the whole frame (`Look::frame`), panes with a light gradient and a
-  bright rim, the page inset. The desktop blurs behind all but the page (ext-background-effect-v1,
-  `Desktop::blur`); without that protocol it is plain translucency. KWin needs its blur effect on.
+- **True glass** (setting `glass`; `ui/src/glass.rs`, `glass.wgsl`, `Look::glassed`): the look of Rustify, a music player. The
+  window paints its own background, the start page's picture far out of focus (48x27 pixels, in 16-bit floats, brought to a
+  light that words can be read on: a unit test checks this for many pictures), and panes of smoked glass on it. Nothing of
+  the desktop shows through, so it needs no blur from the desktop and looks the same everywhere. Panes are drawn by one
+  shader: `glass::on` puts a widget on one, `motion::drop_in` does it for every menu and box; tiles (the active tab, cards)
+  are plain gradients (`Look::tile`). The page always lies beneath the window here, under an opening with round corners.
+  WGSL reserves many words (`from`): the unit test `the_shader_is_valid` finds that before the browser does.
 - `ui/src/downloads.rs`, `ui/src/chromium/download.rs`: downloads into the user's download folder without
   asking, as `name.part` until complete, never over an existing file. CEF stops reporting a download when
   its page closes, so a closed tab's page stays, emptied, until its downloads end.
