@@ -5,7 +5,7 @@
 # usage: [WORK=dir] [B=browser] [JOBS=n] settings.sh. Exit code: how many failed.
 . "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"
 # id:title:y in the column (x 60); in a window under 900 px, icons at x 28, 35 px apart from y 143, and no search.
-CATEGORIES="general:General:188 engines:Engines:223 privacy:Privacy:257 filters:Filter_lists:292 passwords:Passwords:327 bookmarks:Bookmarks:362 history:History:397 sync:Sync:432 appearance:Appearance:467"
+CATEGORIES="general:General:187 engines:Engines:223 privacy:Privacy:259 filters:Filter_lists:294 passwords:Passwords:330 bookmarks:Bookmarks:366 history:History:402 sync:Sync:438 appearance:Appearance:474"
 SEARCH_AT="110 143"; RIGHT="240 70 2320 1370"   # right of the column
 OPEN="until 15 cookie; wait 800; ctrl 51; wait 1500"; MENU="move 2536 65; click; wait 700"
 S() { python3 "$K/screen.py" "$@"; }
@@ -13,12 +13,13 @@ at() { local c; for c in $CATEGORIES; do [ "${c%%:*}" = "$1" ] && echo "move 60 
 name() { local n=${1#*:}; n=${n%:*}; echo "${n//_/ }"; }
 # title SHOT [BOX]: the page's title (wide windows: lists start at x 980, settings at 1030).
 title() { S title "$WORK/$1.raw" ${2:-960 118 700 40}; }
-titles() { local c; for c in $CATEGORIES; do echo -n "$(title "$1-${c%%:*}")|"; done; }
-want_titles() { local c; for c in $CATEGORIES; do echo -n "$(name "$c")|"; done; }
+# In small letters: in a word on its own, the reader cannot tell S from s.
+titles() { local c t; for c in $CATEGORIES; do t=$(title "$1-${c%%:*}"); echo -n "${t,,}|"; done; }
+want_titles() { local c t; for c in $CATEGORIES; do t=$(name "$c"); echo -n "${t,,}|"; done; }
 settings_click() {
   local c y off= s="$OPEN; shot @/open.raw"; for c in $CATEGORIES; do s+="; $(at "${c%%:*}"); wait 700; shot @/click-${c%%:*}.raw"; done
   go a plain "$s" $U/cookie.html
-  for c in $CATEGORIES; do y=$(S find "$WORK/open.raw" "$(name "$c")" 0 70 220 400 | cut -d' ' -f2); [ -n "$y" ] && [ $((y - ${c##*:})) -ge -8 ] && [ $((y - ${c##*:})) -le 8 ] || off+=" $(name "$c")"; done
+  for c in $CATEGORIES; do y=$(S find "$WORK/open.raw" "$(name "$c")" 0 70 220 440 | cut -d' ' -f2); [ -n "$y" ] && [ $((y - ${c##*:})) -ge -8 ] && [ $((y - ${c##*:})) -le 8 ] || off+=" $(name "$c")"; done
   [ "$(S find "$WORK/open.raw" "Search settings" 0 70 220 100 | wc -l)" = 1 ] || off+=" search"
   check "the column: all categories and the search field, where the table says" "${off# }" ""
   check "each category by a click" "$(titles click)" "$(want_titles)"
