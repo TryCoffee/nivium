@@ -131,6 +131,8 @@ SH
   bash "$WORK/lists" && return
   echo "for _ in \$(seq 120); do bash '$WORK/lists' && exit; sleep .2; done; exit 1" > "$WORK/listed"
   serve; SETTLE=.5 go a plain "do @/listed; wait 1000" $U/ok.js; unserve
+  # The run ends by killing the browser: to the next one that is a crash, with a tab to bring back.
+  rm -f "$WORK/data-a/browser/session.json"
 }
 # together JOB...: functions that each do a few runs, side by side (at most JOBS, those in $long first): each has
 # its own folder WORK/JOB with a copy of data-a (except those in $new, which start without), web server and

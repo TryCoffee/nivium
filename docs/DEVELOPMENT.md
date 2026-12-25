@@ -189,9 +189,11 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   go on in a window of their own, page and all), windows (Ctrl+N, Shift+click on a link, window.open with
   window features), fullscreen (F11 and pages'; while fullscreen the page lies
   beneath our window, else the desktop stops giving our window frames), zoom kept per site and Ctrl+wheel,
-  page source (Ctrl+U), windows and tabs back after a restart (`session.rs`, off by default), making it the default
-  browser (`desktop_file.rs`: the installed entry if a package put one there, else it writes its own into
-  `~/.local/share/applications`; for an AppImage, with the AppImage file as the program).
+  page source (Ctrl+U), windows and tabs back after a restart (`session.rs`, off by default; written every few
+  seconds while they change, so also after a crash, with Ctrl+Shift+T if the setting is off; not by themselves after
+  two crashes in a row within 30 s of the start), making it the default browser (`desktop_file.rs`: the
+  installed entry if a package put one there, else it writes its own into `~/.local/share/applications`; for
+  an AppImage, with the AppImage file as the program).
 - Quitting (`chromium::shutdown`): cookies are flushed first, every browser is closed and waited for
   (`ALIVE`), Chrome's spare page process is off. It takes 0.7 to 0.8 s. Chrome style ends its message loop
   only when nothing keeps it alive, so `on_before_close` must close the window around each page

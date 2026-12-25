@@ -311,6 +311,11 @@ pub struct Tab {
 }
 
 impl Tab {
+    /// Whether it comes back at the next start: pages do, private ones never.
+    fn kept(&self) -> bool {
+        self.page == Page::Web && !self.private
+    }
+
     /// Just opened: what it shows arrives.
     pub fn is_fresh(&self) -> bool {
         motion::on() && self.opened.elapsed() < Duration::from_millis(350)
@@ -375,6 +380,8 @@ struct App {
     quitting: Option<QuitAll>,
     /// The open tabs as the other computers were last told of them, as a hash.
     told: u64,
+    /// The open tabs as they were last kept for the next start, likewise.
+    kept: u64,
 }
 
 struct QuitAll {
@@ -790,7 +797,7 @@ impl App {
             places::forget_history();
         }
         let mut url = std::env::args().nth(1).map(|a| address::resolve(&a, shared.settings.search));
-        let kept = if shared.settings.clear_on_exit { session::forget(); Default::default() } else { session::take(shared.settings.restore_tabs) };
+        let kept = session::take(shared.settings.restore_tabs, !shared.settings.clear_on_exit);
         sync::start(&shared.settings);
         updating::tidy();
         shared.closed = kept.closed.into_iter().map(Closed::Window).collect();
@@ -799,7 +806,7 @@ impl App {
             windows.push(vec![]);
         }
         shared.update = updates::known().filter(|_| shared.settings.check_updates);
-        let mut app = Self { windows: Default::default(), shared, used: None, quitting: None, told: 0 };
+        let mut app = Self { windows: Default::default(), shared, used: None, quitting: None, told: 0, kept: 0 };
         let last = windows.len() - 1;
         let mut tasks = vec![];
         for (i, tabs) in windows.into_iter().enumerate() {
@@ -889,7 +896,11 @@ impl App {
         if key {
             direct::arrived();
         }
-        self.tell_tabs();
+        // While a window closes, its tabs go one after the other: what was open is known already.
+        if self.quitting.is_none() && self.windows.values().all(|w| w.quitting.is_none()) {
+            self.tell_tabs();
+            self.keep_tabs();
+        }
         let shown = self.used().and_then(|id| self.windows.get(&id)).map(Browser::tab);
         match self.shared.next_scene(shown) {
             Some(scene) => Task::batch([task, scene]),
@@ -900,13 +911,13 @@ impl App {
     /// Tells the user's other computers what is open here, if they want to know and it is not the same as before.
     fn tell_tabs(&mut self) {
         use std::hash::{Hash, Hasher};
-        if !sync::is_on() || self.quitting.is_some() || self.windows.values().any(|w| w.quitting.is_some()) {
+        if !sync::is_on() {
             return;
         }
-        let of = |w: &Browser| w.tabs.iter().filter(|t| t.page == Page::Web && !t.private && t.url.starts_with("http")).map(|t| (t.url.clone(), t.title.clone())).collect::<Vec<_>>();
+        let of = |w: &Browser| w.tabs.iter().filter(|t| t.kept() && t.url.starts_with("http")).map(|t| (t.url.clone(), t.title.clone())).collect::<Vec<_>>();
         let mut hash = std::hash::DefaultHasher::new();
         for w in self.windows.values() {
-            for t in w.tabs.iter().filter(|t| t.page == Page::Web && !t.private) {
+            for t in w.tabs.iter().filter(|t| t.kept()) {
                 (&t.url, &t.title).hash(&mut hash);
             }
             hash.write_u8(0);
@@ -914,6 +925,30 @@ impl App {
         if std::mem::replace(&mut self.told, hash.finish()) != self.told {
             let windows = self.windows.values().map(of).filter(|w| !w.is_empty());
             sync::tabs(windows.map(|w| w.into_iter().map(|(url, title)| sync::round::OpenTab { url, title }).collect()).collect());
+        }
+    }
+
+    /// Keeps the open tabs for the next start, should this one end in a crash.
+    fn keep_tabs(&mut self) {
+        use std::hash::{Hash, Hasher};
+        if self.shared.settings.clear_on_exit {
+            // Switched on just now: nothing stays.
+            if std::mem::take(&mut self.kept) != 0 {
+                session::forget();
+            }
+            return;
+        }
+        let mut hash = std::hash::DefaultHasher::new();
+        for w in self.windows.values() {
+            for t in w.tabs.iter().filter(|t| t.kept()) {
+                (&t.url, std::mem::discriminant(&t.engine), t.pinned).hash(&mut hash);
+            }
+            hash.write_u8(0);
+        }
+        // They come and go one at a time.
+        self.shared.closed.iter().filter(|c| matches!(c, Closed::Window(_))).count().hash(&mut hash);
+        if std::mem::replace(&mut self.kept, hash.finish()) != self.kept {
+            session::now(self.windows.values().map(Browser::open_tabs).filter(|w| !w.is_empty()).collect(), self.shared.closed_windows());
         }
     }
 
@@ -1195,12 +1230,8 @@ impl App {
         }
         places::flush();
         let s = &mut self.shared;
-        if (s.settings.restore_tabs || s.restart) && !s.settings.clear_on_exit {
-            let closed: Vec<_> = s.closed.iter().filter_map(|c| if let Closed::Window(tabs) = c { Some(tabs.clone()) } else { None }).collect();
-            session::save(&windows, &closed, s.restart);
-        } else {
-            session::forget();
-        }
+        let keep = (s.settings.restore_tabs || s.restart) && !s.settings.clear_on_exit;
+        session::end(keep.then_some((&windows, &s.closed_windows(), s.restart)));
         if s.settings.clear_on_exit {
             places::forget_history();
             places::flush();
@@ -1276,6 +1307,10 @@ impl Shared {
             page_clipboard: None,
             next_tab: 1,
         }
+    }
+
+    fn closed_windows(&self) -> Vec<Vec<session::Saved>> {
+        self.closed.iter().filter_map(|c| if let Closed::Window(tabs) = c { Some(tabs.clone()) } else { None }).collect()
     }
 
     fn stop_update(&mut self) {
@@ -1812,7 +1847,7 @@ impl Browser {
     }
 
     fn open_tabs(&self) -> Vec<session::Saved> {
-        self.tabs.iter().filter(|t| t.page == Page::Web && !t.private).map(|t| session::Saved { url: t.url.clone(), engine: t.engine, pinned: t.pinned }).collect()
+        self.tabs.iter().filter(|t| t.kept()).map(|t| session::Saved { url: t.url.clone(), engine: t.engine, pinned: t.pinned }).collect()
     }
 
     /// Loads an address in the active tab, in the engine its site asks for.
@@ -3228,7 +3263,7 @@ mod tests {
     /// No engine runs: pages are only numbers here, and closing asks nobody.
     fn browser() -> App {
         let (events, _) = mpsc::unbounded();
-        App { windows: Default::default(), shared: Shared::new(Settings::default(), Engines::start(events)), used: None, quitting: None, told: 0 }
+        App { windows: Default::default(), shared: Shared::new(Settings::default(), Engines::start(events)), used: None, quitting: None, told: 0, kept: 0 }
     }
 
     /// A window with private tabs (they leave no history behind) at these addresses, or a new tab.
