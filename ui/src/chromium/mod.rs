@@ -433,7 +433,7 @@ pub fn quit(clear: bool) {
     if ASKED.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return;
     }
-    mac_app::soon(move || {
+    mac_app::last(move || {
         shutdown(clear);
         std::process::exit(0);
     });
