@@ -14,7 +14,8 @@ no_game() {   # the brackets: so that this does not find itself in another job
 # With more, and the user's own programs, the graphics driver ran out of channels (not memory): Xwayland died, and on
 # 2026-12-16 the driver hung for the user's real desktop.
 JOBS=${JOBS:-2}
-desktops() { local p n=0; for p in $(pgrep -x sway); do tr '\0' '\n' 2>/dev/null < /proc/$p/environ | grep -q '^LATENCY_BENCH=' && n=$((n + 1)); done; echo $n; }
+# Test desktops on this computer, by their command line: sway may set its own priority, so the system hides its environment.
+desktops() { pgrep -cxf 'sway --unsupported-gpu -c /tmp/latency\.[^ ]*'; }
 nv_errors() { sudo -u claude sudo dmesg 2>/dev/null | grep -c 'GspRmAlloc failed\|NV_ERR'; }
 # The first script started sets these; the scripts and jobs it starts share them.
 export KIT_PID=${KIT_PID:-$$} KIT_ROOT=${KIT_ROOT:-$WORK} KIT_START=${KIT_START:-$(date +%s)}
