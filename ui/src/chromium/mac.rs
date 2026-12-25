@@ -71,6 +71,8 @@ struct Page {
     on: Option<(WindowId, bool)>,
     /// The size of the picture the UI has been told of.
     painted: (u32, u32),
+    /// Of its corners, as last set.
+    radius: f64,
     /// An extension's button was pressed for this page: its popup is coming.
     pressed: Option<std::time::Instant>,
     /// The page window's child windows at that moment (Chromium keeps some of its own, such as the
@@ -343,6 +345,21 @@ pub fn keep_pointer() {
     });
 }
 
+/// True glass: the page has round corners.
+pub static GLASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn round(window: &NSWindow, radius: f64) {
+    let Some(view) = window.contentView() else { return };
+    view.setWantsLayer(true);
+    // SAFETY: `CALayer`'s own properties, on the main thread.
+    unsafe {
+        let Some(layer): Option<Retained<AnyObject>> = msg_send![&*view, layer] else { return };
+        let _: () = msg_send![&*layer, setCornerRadius: radius];
+        let _: () = msg_send![&*layer, setCornerCurve: objc2_foundation::ns_string!("continuous")];
+        let _: () = msg_send![&*layer, setMasksToBounds: radius > 0.0];
+    }
+}
+
 /// Puts the page of this window where it belongs.
 fn arrange(s: &mut State, id: WindowId) {
     let Some(screen) = s.screens.get(&id) else { return };
@@ -359,6 +376,11 @@ fn arrange(s: &mut State, id: WindowId) {
     let frame = ours.frame();
     let place = NSRect::new(NSPoint::new(frame.origin.x + x, frame.origin.y + frame.size.height - y - height), NSSize::new(width, height));
     window.setFrame_display(place, true);
+    // Not in fullscreen, where nothing is around it.
+    let radius = if GLASS.load(std::sync::atomic::Ordering::Relaxed) && x > 0.0 { crate::view::PAGE_RADIUS as f64 } else { 0.0 };
+    if std::mem::replace(&mut page.radius, radius) != radius {
+        round(&window, radius);
+    }
     // Behind our window, the page would have our window's shadow on it.
     ours.setHasShadow(!screen.beneath);
     ours.invalidateShadow();

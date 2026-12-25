@@ -29,7 +29,7 @@ const TAB_WIDTH: f32 = 220.0;
 const MIN_TAB_WIDTH: f32 = 64.0;
 /// True glass: the space around the page and the side tabs, and their corners.
 const GAP: f32 = 8.0;
-const PAGE_RADIUS: f32 = 16.0;
+pub const PAGE_RADIUS: f32 = 16.0;
 
 impl Browser {
     pub fn view<'a>(&'a self, app: &'a Shared) -> Element<'a, Message> {

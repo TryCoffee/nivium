@@ -450,6 +450,9 @@ pub struct Browser {
     opened_behind: usize,
     /// The page area, in logical pixels.
     pub page_size: (f32, f32),
+    /// Where the page begins in the window (logical pixels).
+    #[cfg(target_os = "macos")]
+    page_at: (f32, f32),
     /// The question on screen and since when: one that pops up under a click must not take it.
     asking: Option<(u64, std::time::Instant)>,
     /// What the address bar offers for the text being typed, and the line picked with the arrows.
@@ -1469,6 +1472,8 @@ impl Browser {
             root: iced::widget::Id::unique(),
             opened_behind: 0,
             page_size: (0.0, 0.0),
+            #[cfg(target_os = "macos")]
+            page_at: (0.0, 0.0),
             asking: None,
             offers: vec![],
             offer: None,
@@ -2076,8 +2081,10 @@ impl Browser {
         // Fullscreen: a page over all of our window would leave it unseen, and the desktop then stops
         // giving it frames (seen with sway): beneath it, the page still shows through the hole.
         let covered = page.is_none_or(|_| tab.painted.is_none()) || drawn || offering || self.tab_menu.is_some() || self.fullscreen || self.update_open && app.update.is_some() || tab.login_menu.is_some() || tab.save_login.is_some() || self.popup.is_some() || self.find.is_some() || !tab.asks.is_empty() || self.side_over
-            // True glass: our window draws the page's round corners.
-            || app.settings.glass;
+            // True glass: our window draws the page's round corners (the Mac: the page's own window has them).
+            || app.settings.glass && !cfg!(target_os = "macos");
+        #[cfg(target_os = "macos")]
+        chromium::compositor::GLASS.store(app.settings.glass, std::sync::atomic::Ordering::Relaxed);
         let front = tab.asks.first().map(|a| a.id).filter(|_| tab.page == Page::Web);
         if self.asking.map(|a| a.0) != front {
             self.asking = front.map(|id| (id, std::time::Instant::now()));
@@ -2293,7 +2300,7 @@ impl Browser {
                 #[cfg(target_os = "macos")]
                 if self.page_size.0 > 0.0 {
                     if let Some(c) = chromium::get() {
-                        c.place(self.id, (self.page_rect[0] as f32 * scale).round() as i32, (self.page_rect[1] as f32 * scale).round() as i32);
+                        c.place(self.id, (self.page_at.0 * scale).round() as i32, (self.page_at.1 * scale).round() as i32);
                     }
                     let [width, height] = [self.page_size.0, self.page_size.1].map(|v| (v * scale).round() as u32);
                     self.send_active(app, Command::Resize { width, height });
@@ -2622,6 +2629,10 @@ impl Browser {
                 direct::page_corner(self.id, size.x as f32, size.y as f32);
                 self.top = size.y as f32;
                 self.page_size = (size.width as f32, size.height as f32);
+                #[cfg(target_os = "macos")]
+                {
+                    self.page_at = (size.x as f32, size.y as f32);
+                }
                 if let Some(c) = chromium::get() {
                     let [x, y] = [size.x, size.y].map(|v| (v as f32 * self.scale).round() as i32);
                     c.place(self.id, x, y);
