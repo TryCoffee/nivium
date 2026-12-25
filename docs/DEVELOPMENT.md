@@ -337,6 +337,8 @@ the other when it is built on another system; start-up takes as long as with the
 that come with macOS, not the user's (`IsFromSystem` in `platform/fingerprint.cc`). The graphics card stays what it
 is: Macs have few, and nothing else fits them.
 
+Test on the Mac: `testing/mac/buttons.sh APP` (close, minimise and zoom clicks, closing, quitting).
+
 ### Protection from fingerprinting
 
 `engines/cef/fingerprint.patch`, about 1,800 lines; the rules are in `platform/fingerprint.h` there. The
