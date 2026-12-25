@@ -387,7 +387,7 @@ impl Browser {
         }
         let list = column(lines).spacing(2);
         let new = button(text("New folder").size(12)).padding(Padding::from([5, 10])).style(look.row(false)).on_press(m(Act::NewFolder));
-        library(look, Category::Bookmarks.name(), "Search bookmarks", "Kept on this computer only.", query, list, Some(new.boxed()))
+        library(look, Category::Bookmarks.name(), "Search bookmarks", if crate::sync::view().on.is_some_and(|j| j.bookmarks) { "The same on all your computers that sync." } else { "Kept on this computer only." }, query, list, Some(new.boxed()))
     }
 
     /// A folder's content in the settings, open folders with theirs below them.

@@ -5,7 +5,7 @@
 # usage: [WORK=dir] [B=browser] [JOBS=n] settings.sh. Exit code: how many failed.
 . "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"
 # id:title:y in the column (x 60); in a window under 900 px, icons at x 28, 35 px apart from y 143, and no search.
-CATEGORIES="general:General:188 engines:Engines:223 privacy:Privacy:257 filters:Filter_lists:292 passwords:Passwords:327 bookmarks:Bookmarks:362 history:History:397 appearance:Appearance:432"
+CATEGORIES="general:General:188 engines:Engines:223 privacy:Privacy:257 filters:Filter_lists:292 passwords:Passwords:327 bookmarks:Bookmarks:362 history:History:397 sync:Sync:432 appearance:Appearance:467"
 SEARCH_AT="110 143"; RIGHT="240 70 2320 1370"   # right of the column
 OPEN="until 15 cookie; wait 800; ctrl 51; wait 1500"; MENU="move 2536 65; click; wait 700"
 S() { python3 "$K/screen.py" "$@"; }
@@ -34,7 +34,7 @@ settings_one_tab() {   # from the menu, the keys and the address bar, also typed
   local item="move 2350"
   go a plain "$OPEN; $MENU; $item 622; click; wait 1200; $MENU; $item 549; click; wait 1200; ctrl 35; wait 1200; ctrlshift 24; wait 1200; move 100 24; click; wait 800; ctrl 38; wait 300; type browser://settings/privacy; key 28; wait 1200; ctrl 38; wait 300; type browser://filters; key 28; wait 1500; shot @/tabs.raw" $U/cookie.html
   local tabs; tabs=$(S tabs "$WORK/tabs.raw")
-  check "one Settings tab, with the last category" "$(tr '|' '\n' <<< "$tabs" | grep -cxE 'Settings|General|Engines|Privacy|Filter lists|Passwords|Bookmarks|History|Appearance') $(title tabs)" "1 Filter lists"
+  check "one Settings tab, with the last category" "$(tr '|' '\n' <<< "$tabs" | grep -cxE 'Settings|General|Engines|Privacy|Filter lists|Passwords|Bookmarks|History|Sync|Appearance') $(title tabs)" "1 Filter lists"
   echo "      tabs: $tabs"
 }
 settings_search() {
@@ -52,7 +52,7 @@ settings_narrow() {   # 800 x 900: icons only, and they work
   go a plain "until 15 cookie; wait 500; do @/window-800-900; wait 1500; ctrl 51; wait 1500; shot @/narrow.raw" $U/cookie.html
   # General is open: none of the other names may be anywhere in the window.
   check "narrow: no names in the column" "$(for c in Engines Privacy Passwords Bookmarks History Appearance; do S find "$WORK/narrow.raw" "$c" 0 70 800 830 | sed "s/.*/$c /"; done)" ""
-  check "narrow: icons in the column" "$(for i in 0 1 2 3 4 5 6 7; do [ "$(S drawn "$WORK/narrow.raw" 14 $((143 + 35 * i - 14)) 28 28)" -gt 30 ] && echo -n 1; done)" 11111111
+  check "narrow: icons in the column" "$(for i in 0 1 2 3 4 5 6 7 8; do [ "$(S drawn "$WORK/narrow.raw" 14 $((143 + 35 * i - 14)) 28 28)" -gt 30 ] && echo -n 1; done)" 111111111
   go a plain "until 15 cookie; wait 500; do @/window-800-900; wait 1500; ctrl 51; wait 1500; move 28 213; click; wait 800; shot @/narrow-privacy.raw" $U/cookie.html
   check "narrow: an icon opens its category" "$(title narrow-privacy "70 118 700 40")" Privacy
 }

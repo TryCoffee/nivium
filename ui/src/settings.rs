@@ -2,6 +2,7 @@
 
 use crate::engine::EngineKind;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -64,6 +65,9 @@ pub struct Settings {
     /// Extensions without a button of their own in the toolbar (they are in its menu).
     pub unpinned: Vec<String>,
     pub bookmarks_bar: BookmarksBar,
+    /// The version on the sync server that these were last the same as.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub synced: String,
 }
 
 impl Default for Settings {
@@ -104,6 +108,7 @@ impl Default for Settings {
             start_count: true,
             unpinned: vec![],
             bookmarks_bar: BookmarksBar::NewTabs,
+            synced: String::new(),
         }
     }
 }
@@ -118,6 +123,9 @@ pub fn open_width(width: f32) -> f32 {
     width.clamp(180.0, 480.0)
 }
 
+/// What belongs to one computer, its screen and who sits there, and is not synced.
+const OWN: [&str; 12] = ["clear_on_exit", "compact", "animations", "glass", "check_updates", "site_zoom", "side_width", "start_picture", "start_own", "start_next", "unpinned", "synced"];
+
 /// The side tab bar with marks only.
 pub const NARROW: f32 = 52.0;
 
@@ -127,6 +135,39 @@ impl Settings {
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
         Some(base.join(crate::ID).join("settings.toml"))
+    }
+
+    fn all(&self) -> Map<String, Value> {
+        serde_json::to_value(self).ok().and_then(|v| if let Value::Object(all) = v { Some(all) } else { None }).unwrap_or_default()
+    }
+
+    /// Whether this version of the browser can use a setting's value.
+    fn can_be(name: &str, value: &Value) -> bool {
+        Self::deserialize(Value::Object(Map::from_iter([(name.to_owned(), value.clone())]))).is_ok()
+    }
+
+    /// Those that all the user's computers share. What another one's newer version wrote into `base`, and this one does
+    /// not understand, is passed on as it is.
+    pub fn shared(&self, base: Option<&Value>) -> Value {
+        let mut all = self.all();
+        for (name, value) in base.and_then(Value::as_object).into_iter().flatten() {
+            if !all.contains_key(name) || !Self::can_be(name, value) {
+                all.insert(name.clone(), value.clone());
+            }
+        }
+        all.retain(|name, _| !OWN.contains(&&**name));
+        Value::Object(all)
+    }
+
+    /// These settings with the shared ones in place of its own.
+    pub fn with_shared(&self, shared: &Value) -> Self {
+        let mut all = self.all();
+        for (name, value) in shared.as_object().into_iter().flatten() {
+            if all.contains_key(name) && !OWN.contains(&&**name) && Self::can_be(name, value) {
+                all.insert(name.clone(), value.clone());
+            }
+        }
+        Self::deserialize(Value::Object(all)).unwrap_or_else(|_| self.clone())
     }
 
     pub fn load() -> Self {
@@ -301,5 +342,32 @@ impl std::fmt::Display for ThemeChoice {
             ThemeChoice::Light => "Light",
             ThemeChoice::Dark => "Dark",
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn shared_with_other_computers() {
+        let mut here = Settings { theme: ThemeChoice::Dark, glass: true, side_width: 300.0, ..Default::default() };
+        here.site_engines.insert("a.example".into(), EngineKind::Servo);
+        let shared = here.shared(None);
+        assert!(OWN.iter().all(|own| shared.get(own).is_none()));
+        // Each name in the list is a setting's.
+        assert!(OWN.iter().all(|own| *own == "synced" || here.all().contains_key(*own)));
+        let there = Settings { compact: true, side_width: 200.0, ..Default::default() }.with_shared(&shared);
+        assert_eq!((there.theme, there.glass, there.compact, there.side_width), (ThemeChoice::Dark, false, true, 200.0));
+        assert_eq!(there.site_engines, here.site_engines);
+        // From a newer version: a setting and a value that are not known here. They stay as they are for the others.
+        let newer = json!({ "theme": "Sepia", "telepathy": true, "side_tabs": true, "glass": true });
+        let used = there.with_shared(&newer);
+        assert_eq!((used.theme, used.side_tabs, used.glass), (ThemeChoice::Dark, true, false));
+        let back = used.shared(Some(&newer));
+        assert_eq!((&back["theme"], &back["telepathy"], back.get("glass")), (&json!("Sepia"), &json!(true), None));
+        // The file does not mention sync before it is used.
+        assert!(!toml::to_string(&here).unwrap().contains("synced"));
     }
 }

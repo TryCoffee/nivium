@@ -256,38 +256,40 @@ mod tests {
         let with = |version: u64| format!("{me}If-Match: \"{version}\"\r\n");
         assert_eq!(status(&format!("GET {part}"), &me, b"").await, 404);
         assert_eq!(status(&format!("PUT {part}"), &me, b"x").await, 428);
-        assert_eq!(ask(port, &format!("PUT {part}"), &with(0), b"one").await, (204, Some(1), String::new()));
+        let (code, tag, _) = ask(port, &format!("PUT {part}"), &with(0), b"one").await;
+        let one = tag.unwrap();
+        assert_eq!(code, 204);
         let (code, tag, _) = ask(port, &format!("PUT {part}"), &with(0), b"again").await;
-        assert_eq!((code, tag), (412, Some(1)));
-        assert_eq!(ask(port, &format!("GET {part}"), &me, b"").await, (200, Some(1), "one".into()));
+        assert_eq!((code, tag), (412, Some(one)));
+        assert_eq!(ask(port, &format!("GET {part}"), &me, b"").await, (200, Some(one), "one".into()));
         // Others get nothing, and cannot send anything large.
         let other = "Authorization: Bearer ffffffffffffffffffffffffffffffff\r\nIf-Match: \"1\"\r\n";
         for what in ["GET", "PUT", "DELETE"] {
             assert_eq!(status(&format!("{what} {part}"), other, b"x").await, 401);
         }
         assert_eq!(status(&format!("DELETE {vault}"), other, b"").await, 401);
-        assert_eq!(status(&format!("PUT {part}"), &with(1), &vec![0; PART + 1]).await, 413);
+        assert_eq!(status(&format!("PUT {part}"), &with(one), &vec![0; PART + 1]).await, 413);
         for bad in ["Bookmarks", ".hidden", "a%2Fb", "a@1", &"a".repeat(65)] {
             assert_eq!(status(&format!("PUT {vault}/{bad}"), &with(0), b"x").await, 400, "{bad}");
         }
 
         // Who waits hears at once.
         let since = Instant::now();
-        let (what, head) = (format!("GET {vault}?after=1"), me.clone());
+        let (what, head) = (format!("GET {vault}?after={one}"), me.clone());
         let waiting = tokio::spawn(async move { ask(port, &what, &head, b"").await.2 });
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(!waiting.is_finished());
-        assert_eq!(status(&format!("PUT {part}"), &with(1), b"two").await, 204);
-        assert_eq!(waiting.await.unwrap(), r#"{"count":2,"parts":{"bookmarks":2}}"#);
+        let two = ask(port, &format!("PUT {part}"), &with(one), b"two").await.1.unwrap();
+        assert_eq!(waiting.await.unwrap(), format!(r#"{{"count":{two},"parts":{{"bookmarks":{two}}}}}"#));
         assert!(since.elapsed() < Duration::from_secs(2));
         // Any other count than the present one is answered at once.
-        for after in [0, 1, 99] {
+        for after in [0, one, two + 1] {
             assert_eq!(status(&format!("GET {vault}?after={after}"), &me, b"").await, 200);
         }
         assert!(since.elapsed() < Duration::from_secs(3));
 
-        assert_eq!(status(&format!("DELETE {part}"), &with(1), b"").await, 412);
-        assert_eq!(ask(port, &format!("DELETE {part}"), &with(2), b"").await.1, Some(3));
+        assert_eq!(status(&format!("DELETE {part}"), &with(one), b"").await, 412);
+        assert_eq!(status(&format!("DELETE {part}"), &with(two), b"").await, 204);
         assert_eq!(status(&format!("DELETE {vault}"), &me, b"").await, 204);
         assert_eq!(status(&format!("GET {vault}"), &me, b"").await, 401);
         assert_eq!(std::fs::read_dir(dir.join("vaults")).unwrap().count(), 0);

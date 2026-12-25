@@ -1,0 +1,88 @@
+#!/bin/bash
+# Sync between two profiles, over a sync server of its own (server/). Both browsers are in one test desktop, on two
+# workspaces. usage: [WORK=dir] [B=browser] [JOBS=n] sync.sh. SYNC: the server's program. Exit code: how many failed.
+. "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"
+SYNC=${SYNC:-$P/server/target/release/nivium-sync}
+S() { python3 "$K/screen.py" "$@"; }
+Y() { python3 "$K/sync.py" "$@"; }
+# The server, in WORK/srv, on a free port: $HERE is its address, $PASSWORD its password.
+sync_server() {
+  HERE=127.0.0.1:$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+  echo "'$SYNC' --data '$WORK/srv' --listen $HERE >> '$WORK/srv.log' 2>&1 < /dev/null & echo \$! > '$WORK/srv.pid'" > "$WORK/srv-start"
+  echo "kill \$(cat '$WORK/srv.pid')" > "$WORK/srv-stop"
+  bash "$WORK/srv-start"; for _ in $(seq 50); do grep -q listening "$WORK/srv.log" && break; sleep .1; done; PASSWORD=$("$SYNC" password --data "$WORK/srv")
+}
+file() { echo "$WORK/data-$1/browser/${2:-places}.json"; }
+toml() { echo "$WORK/cfg-$1/browser/settings.toml"; }
+titles() { python3 "$K/bookmarks.py" "$(file "$1")" | cut -f1 | sort | tr '\n' ';'; }
+# script NAME LINES: something to do in the test desktop; when: how long it takes until FILE has TEXT, into WORK/when-NAME.
+script() { echo "$2" > "$WORK/$1"; }
+when() { script "$1" "python3 '$K/sync.py' wait $2 '$3' '$4' > '$WORK/when-$1'"; }
+soon() { python3 -c 'import sys; t = sys.argv[1]; print("yes" if t != "never" and t and float(t) <= float(sys.argv[2]) else "no, after " + t)' "$(cat "$WORK/when-$1")" "$2"; }
+# Two profiles that differ in bookmarks and settings; `a` is the run's own, `b` the second browser. B: starts it, on workspace 2.
+sync_two() {
+  [ -x "$SYNC" ] || { echo "FAIL  no sync server: cargo build --release --manifest-path server/Cargo.toml --target-dir server/target"; fails=$((fails + 1)); return 1; }
+  sync_server; cp -r "$WORK/data-a" "$WORK/data-b"
+  python3 "$K/bookmarks.py" "$(file a)" make '{"folders":[[1,"Work",0]],"bookmarks":[["Both","https://both.example/",0],["Only A","https://a.example/",1]]}'
+  python3 "$K/bookmarks.py" "$(file b)" make '{"folders":[[5,"Work",0]],"bookmarks":[["Only B","https://b.example/",5],["Both","https://both.example/",0]]}'
+  config a 'https_only = false\nsearch = "Ecosia"\ncompact = false\ntrackers_allowed = ["a.example"]\n'; config b 'https_only = false\nsearch = "Google"\ncompact = true\ntrackers_allowed = ["b.example"]\n'
+  script b-start "swaymsg workspace 2 > /dev/null; python3 '$K/sync.py' second \$(cat '$WORK/pid') '$WORK' b b '$K/privatebus.sh' '$B' '$U/win.html?n=B'"
+  script to-a "swaymsg workspace 1 > /dev/null"; script to-b "swaymsg workspace 2 > /dev/null"
+}
+sync_end() { bash "$WORK/srv-stop"; kill $(left b) 2>/dev/null; }
+OPEN_SYNC="ctrl 38; wait 300; type browser://settings/sync; key 28; wait 1500"
+RIGHT="980 110 900 1300"; ALL="ctrl 30"
+sync_pair() {   # all by hand: set up, the code, join; then changes on one arrive on the other
+  sync_two || return
+  when added 30 "$(file a)" "win.html?n=B"; when gone 30 "$(file a)" "!https://both.example/"; when set 30 "$(toml a)" "restore_tabs = true"
+  when tabs 40 "$WORK/log.served" "win.html?n=C"; when joined 30 "$(file b)" "https://a.example/"
+  script code "wl-paste -n > '$WORK/code'"
+  go a a "until 15 win A loaded; wait 800; $OPEN_SYNC; shot @/off.raw
+    ; move 1584 354; click; type $HERE; move 1584 406; click; type wrong-password; key 28; wait 2500; shot @/wrong.raw
+    ; $ALL; type $PASSWORD; key 28; wait 2500; shot @/on.raw
+    ; tap $RIGHT Show the code; wait 700; shot @/code.raw; tap $RIGHT Copy; wait 500; do @/code
+    ; do @/b-start; until 20 win B loaded; wait 1500; $OPEN_SYNC; move 1584 574; click; ctrl 47; wait 300; key 28; do @/joined; wait 1500; shot @/joined.raw
+    ; ctrl 20; wait 800; type $U/win.html?n=C; key 28; until 10 win C loaded; ctrl 32; wait 900; key 28; wait 300; move 100 24; click; wait 600; ctrl 32; wait 900; key 28; do @/added
+    ; ctrl 38; wait 300; type browser://settings/general; key 28; wait 1500; flip $RIGHT Bring tabs back; do @/set
+    ; ctrl 38; wait 300; type browser://settings/bookmarks; key 28; wait 1500; shot @/marks-b.raw
+    ; wait 14000; do @/to-a; wait 800; $OPEN_SYNC; shot @/others.raw; tap $RIGHT Show tabs; wait 800; shot @/tabs.raw
+    ; ctrl 16; gone 8" "$U/win.html?n=A"
+  sync_end
+  check "set up: a wrong password is told" "$(S many "$WORK/wrong.raw" "That is not the server's password." $RIGHT)" 1
+  check "set up" "$(S many "$WORK/on.raw" "Up to date" $RIGHT) $(S many "$WORK/code.raw" "Hide the code" $RIGHT)" "1 1"
+  check "the code: the address and the secret" "$(grep -cE "^http://$HERE/#([a-z2-9]{4}-){8}[a-z2-9]{4}\$" "$WORK/code")" 1
+  check "joined with it" "$(S many "$WORK/joined.raw" "Up to date" $RIGHT) $(soon joined 8)" "1 yes"
+  check "bookmarks: together, in one folder Work" "$(titles a)" "Both;Tab B;Tab C;Work/Only A;Work/Only B;"
+  check "and the same on both" "$(titles b)" "$(titles a)"
+  check "a new bookmark is on the other computer within 7 s" "$(soon added 7)" yes
+  check "a changed setting, too" "$(soon set 7)" yes
+  check "who joins gets the others' settings, not what is one computer's own" "$(grep -E '^(search|compact) ' "$(toml b)" | tr '\n' ' ')" 'search = "Ecosia" compact = true '
+  check "lists are put together" "$(for c in a b; do python3 -c 'import sys, tomllib; print(*sorted(tomllib.load(open(sys.argv[1], "rb"))["trackers_allowed"]))' "$(toml $c)"; done | tr '\n' ' ')" "a.example b.example a.example b.example "
+  check "the other's tabs" "$(S many "$WORK/tabs.raw" "Hide tabs" $RIGHT) $(S many "$WORK/tabs.raw" "Tab C" $RIGHT)" "1 1"
+  check "only the user may read the secret" "$(stat -c %a "$(file a sync)")" 600
+  check "nothing readable on the server" "$(grep -rlaE 'example|win.html|Ecosia' "$WORK/srv" | wc -l) $(find "$WORK/srv" -name 'bookmarks@*' | wc -l)" "0 1"
+  echo "      a bookmark took $(cat "$WORK/when-added") s, a setting $(cat "$WORK/when-set") s, joining $(cat "$WORK/when-joined") s"
+}
+sync_trouble() {   # the server goes away and comes back; one computer deletes everything; the other stops; quitting while a request waits
+  sync_two || return
+  Y join "$HERE" "$PASSWORD" "$WORK/data-a:Desk" "$WORK/data-b:Laptop"
+  when first 25 "$(file b)" "https://a.example/"; when back 30 "$(file a)" "win.html?n=B"
+  go a a "until 15 win A loaded; do @/b-start; until 20 win B loaded; do @/first; wait 1000
+    ; do @/srv-stop; ctrl 32; wait 900; key 28; wait 300; $OPEN_SYNC; wait 1500; shot @/offline.raw
+    ; do @/srv-start; tap $RIGHT Try again; do @/back; wait 1000; shot @/online.raw
+    ; tap $RIGHT >Delete; wait 600; shot @/sure.raw; tap $RIGHT Delete for good; wait 2000; shot @/deleted.raw
+    ; do @/to-a; wait 500; $OPEN_SYNC; shot @/gone.raw; tap $RIGHT >Stop; wait 1000; shot @/stopped.raw
+    ; ctrl 16; gone 4" "$U/win.html?n=A"
+  sync_end
+  check "both start in sync" "$(soon first 15)" yes
+  check "without the server: said, with Try again" "$(S many "$WORK/offline.raw" "Not up to date" $RIGHT) $(S many "$WORK/offline.raw" "Try again" $RIGHT)" "1 1"
+  check "it is back: what was missed arrives" "$(soon back 12) $(S many "$WORK/online.raw" "Up to date" $RIGHT)" "yes 1"
+  check "the other computer, by its name" "$(S many "$WORK/online.raw" Desk $RIGHT)" 1
+  check "delete everything: asks once more, then sync is off" "$(S many "$WORK/sure.raw" "Delete for good" $RIGHT) $(S many "$WORK/deleted.raw" "Your first computer" $RIGHT) $(find "$WORK/srv/vaults" -type f | wc -l)" "1 1 0"
+  check "the other one hears of it, and stops when told" "$(S many "$WORK/gone.raw" "Sync has stopped" $RIGHT) $(S many "$WORK/stopped.raw" "Your first computer" $RIGHT)" "1 1"
+  check "nothing of it is left, and no bookmark is lost" "$(ls "$WORK"/data-[ab]/browser/ | grep -c '^sync') $(titles a) $(titles b)" "0 Both;Tab B;Work/Only A;Work/Only B; Both;Tab B;Work/Only A;Work/Only B;"
+  check "no crash" "$(coredumpctl list -q --no-pager --since "@$KIT_START" 2>/dev/null | awk '$NF ~ /browser/' | wc -l)" 0
+  echo "      in sync $(cat "$WORK/when-first") s after the start, and $(cat "$WORK/when-back") s after the server came back"
+}
+sync_jobs="sync_pair sync_trouble"
+[ "${BASH_SOURCE[0]}" = "$0" ] && { rm -rf "$WORK"/data-*; together ${@:-$sync_jobs}; echo "$fails failed, after $SECONDS s."; exit "$fails"; }

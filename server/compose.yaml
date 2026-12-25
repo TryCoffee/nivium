@@ -1,0 +1,18 @@
+# docker compose up -d, then: docker compose exec sync /nivium-sync password --data /data
+services:
+  sync:
+    build: https://github.com/TryCoffee/nivium.git#master:server
+    restart: unless-stopped
+    ports:
+      # This computer only: a web server with HTTPS goes in front (docs/SYNC.md).
+      # For a network at home, without HTTPS: "8377:8377".
+      - "127.0.0.1:8377:8377"
+    volumes:
+      - data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+
+volumes:
+  data:

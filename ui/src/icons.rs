@@ -19,6 +19,7 @@ icons! {
     Back => r#"<path d="M15 5l-7 7 7 7"/>"#,
     Forward => r#"<path d="M9 5l7 7-7 7"/>"#,
     Reload => r#"<path d="M19 12a7 7 0 1 1-2.05-4.95"/><path d="M19 4v4h-4"/>"#,
+    Sync => r#"<path d="M5 11a7 7 0 0 1 12.500-3.300L19 9.200"/><path d="M19 5v4.200h-4.200"/><path d="M19 13a7 7 0 0 1-12.500 3.300L5 14.800"/><path d="M5 19v-4.200h4.200"/>"#,
     Close => r#"<path d="M6 6l12 12M18 6L6 18"/>"#,
     Plus => r#"<path d="M12 5v14M5 12h14"/>"#,
     Menu => r#"<circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/>"#,

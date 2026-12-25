@@ -30,6 +30,7 @@ mod remote;
 mod settings;
 mod site;
 mod style;
+mod sync;
 mod updates;
 mod updating;
 mod view;
@@ -105,11 +106,12 @@ pub enum Category {
     Passwords,
     Bookmarks,
     History,
+    Sync,
     Appearance,
 }
 
 impl Category {
-    pub const ALL: [Category; 8] = [Category::General, Category::Engines, Category::Privacy, Category::Filters, Category::Passwords, Category::Bookmarks, Category::History, Category::Appearance];
+    pub const ALL: [Category; 9] = [Category::General, Category::Engines, Category::Privacy, Category::Filters, Category::Passwords, Category::Bookmarks, Category::History, Category::Sync, Category::Appearance];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -120,6 +122,7 @@ impl Category {
             Category::Passwords => "Passwords",
             Category::Bookmarks => "Bookmarks",
             Category::History => "History",
+            Category::Sync => "Sync",
             Category::Appearance => "Appearance",
         }
     }
@@ -134,6 +137,7 @@ impl Category {
             Category::Passwords => Icon::Key,
             Category::Bookmarks => Icon::Star,
             Category::History => Icon::Clock,
+            Category::Sync => Icon::Sync,
             Category::Appearance => Icon::Palette,
         }
     }
@@ -147,6 +151,7 @@ impl Category {
             Category::Passwords => "browser://settings/passwords",
             Category::Bookmarks => "browser://settings/bookmarks",
             Category::History => "browser://settings/history",
+            Category::Sync => "browser://settings/sync",
             Category::Appearance => "browser://settings/appearance",
         }
     }
@@ -354,6 +359,8 @@ struct App {
     used: Option<window::Id>,
     /// Ctrl+Q: all windows close, one after the other.
     quitting: Option<QuitAll>,
+    /// The open tabs as the other computers were last told of them, as a hash.
+    told: u64,
 }
 
 struct QuitAll {
@@ -428,6 +435,7 @@ pub struct Browser {
     pub settings_switched: Option<Instant>,
     /// The history, bookmarks and filter lists: their search.
     pub places_query: String,
+    pub sync: sync::page::Form,
     /// Slim side tabs: the pointer is on them; they are open, or about to be; they lie over the page
     /// (also while they close).
     side_hovered: bool,
@@ -610,6 +618,10 @@ pub enum Message {
     PasswordsQuery(String),
     ShowPassword(String, String),
     CopyPassword(String, String),
+    /// Settings > Sync.
+    Sync(sync::page::Act),
+    /// Not from a window.
+    SyncNews(sync::Event),
     ForgetPassword(String, String),
     PinExtension(String, bool),
     /// A page of Chromium's own, or any other in a new tab.
@@ -762,6 +774,7 @@ impl App {
         }
         let mut url = std::env::args().nth(1).map(|a| address::resolve(&a, shared.settings.search));
         let kept = if shared.settings.clear_on_exit { session::forget(); Default::default() } else { session::take(shared.settings.restore_tabs) };
+        sync::start(&shared.settings);
         updating::tidy();
         shared.closed = kept.closed.into_iter().map(Closed::Window).collect();
         let mut windows = kept.windows;
@@ -769,7 +782,7 @@ impl App {
             windows.push(vec![]);
         }
         shared.update = updates::known().filter(|_| shared.settings.check_updates);
-        let mut app = Self { windows: Default::default(), shared, used: None, quitting: None };
+        let mut app = Self { windows: Default::default(), shared, used: None, quitting: None, told: 0 };
         let last = windows.len() - 1;
         let mut tasks = vec![];
         for (i, tabs) in windows.into_iter().enumerate() {
@@ -856,10 +869,31 @@ impl App {
         if key {
             direct::arrived();
         }
+        self.tell_tabs();
         let shown = self.used().and_then(|id| self.windows.get(&id)).map(Browser::tab);
         match self.shared.next_scene(shown) {
             Some(scene) => Task::batch([task, scene]),
             None => task,
+        }
+    }
+
+    /// Tells the user's other computers what is open here, if they want to know and it is not the same as before.
+    fn tell_tabs(&mut self) {
+        use std::hash::{Hash, Hasher};
+        if !sync::is_on() || self.quitting.is_some() || self.windows.values().any(|w| w.quitting.is_some()) {
+            return;
+        }
+        let of = |w: &Browser| w.tabs.iter().filter(|t| t.page == Page::Web && !t.private && t.url.starts_with("http")).map(|t| (t.url.clone(), t.title.clone())).collect::<Vec<_>>();
+        let mut hash = std::hash::DefaultHasher::new();
+        for w in self.windows.values() {
+            for t in w.tabs.iter().filter(|t| t.page == Page::Web && !t.private) {
+                (&t.url, &t.title).hash(&mut hash);
+            }
+            hash.write_u8(0);
+        }
+        if std::mem::replace(&mut self.told, hash.finish()) != self.told {
+            let windows = self.windows.values().map(of).filter(|w| !w.is_empty());
+            sync::tabs(windows.map(|w| w.into_iter().map(|(url, title)| sync::round::OpenTab { url, title }).collect()).collect());
         }
     }
 
@@ -940,6 +974,12 @@ impl App {
                 }
             }
             Message::SceneShown => self.shared.scene_before = None,
+            // Only to draw the windows again.
+            Message::SyncNews(sync::Event::Changed) => {}
+            Message::SyncNews(sync::Event::Settings(new)) => {
+                self.shared.settings = sync::take(&self.shared.settings, &new);
+                self.shared.save();
+            }
             Message::UpdateFound(release) => {
                 let s = &mut self.shared;
                 // Not while one is on its way: what was said about that one would then be about this.
@@ -1157,6 +1197,7 @@ impl App {
             // Off: not a single request.
             if self.shared.settings.check_updates { Subscription::run(updates::watch).map(Message::UpdateFound) } else { Subscription::none() },
             Subscription::run(less_motion).map(Message::LessMotion),
+            Subscription::run(sync::watch).map(Message::SyncNews),
             iced::event::listen_with(window_events),
             window::close_requests().map(|id| Message::In(id, Box::new(Message::CloseWindow))),
             // Not the toolkit's: each new window reports its own guess, light where it cannot know.
@@ -1257,11 +1298,20 @@ impl Shared {
         self.engines.configure(rules);
     }
 
+    /// A rule for the site, else what was picked for the tab, else the default. Settings may come from a computer that has
+    /// more engines: then it is Chromium here.
+    fn engine_for(&self, site: Option<String>, picked: Option<EngineKind>) -> EngineKind {
+        let here = |e: &EngineKind| e.available();
+        let rule = site.and_then(|s| self.settings.site_engines.get(&s).copied()).filter(here);
+        rule.or(picked).or(Some(self.settings.default_engine).filter(here)).unwrap_or(EngineKind::Chromium)
+    }
+
     fn save(&mut self) {
         self.configure_engines();
         if let Err(e) = self.settings.save() {
             eprintln!("could not save settings: {e}");
         }
+        sync::settings(&self.settings);
     }
 
     /// The number of the mountains to show, and whether in the dark.
@@ -1317,6 +1367,7 @@ impl Browser {
             settings_query: String::new(),
             settings_switched: None,
             places_query: String::new(),
+            sync: Default::default(),
             side_hovered: false,
             side_open: false,
             side_over: false,
@@ -1477,7 +1528,7 @@ impl Browser {
             page: Page::NewTab,
             private,
             view: None,
-            engine: app.settings.default_engine,
+            engine: app.engine_for(None, None),
             url: String::new(),
             shown: String::new(),
             title: String::new(),
@@ -1736,9 +1787,7 @@ impl Browser {
             return self.handle(app, Message::OpenSettings(category));
         }
         let site = address::site(&url);
-        // A rule for the site, else what was picked for this tab, else the default.
-        let rule = site.and_then(|s| app.settings.site_engines.get(&s).copied());
-        let wanted = rule.or(self.tab().picked).unwrap_or(app.settings.default_engine);
+        let wanted = app.engine_for(site, self.tab().picked);
         self.load(app, self.active, url, wanted);
         self.editing = None;
         self.popup = None;
@@ -1816,8 +1865,8 @@ impl Browser {
         // Next to the tab it comes from, after others from there.
         let at = (from + 1 + self.opened_behind).min(self.tabs.len());
         self.opened_behind += 1;
-        let (picked, rule) = (self.tabs[from].picked, address::site(&url).and_then(|s| app.settings.site_engines.get(&s).copied()));
-        let engine = rule.or(picked).unwrap_or(app.settings.default_engine);
+        let picked = self.tabs[from].picked;
+        let engine = app.engine_for(address::site(&url), picked);
         self.tabs.insert(at, tab);
         self.tabs[at].picked = picked;
         if at <= self.active {
@@ -2626,6 +2675,7 @@ impl Browser {
                     }
                 }
             }
+            Message::Sync(act) => return self.sync_act(app, act),
             Message::PasswordsQuery(q) => self.passwords_query = q,
             Message::ShowPassword(origin, name) => {
                 let pair = (origin, name);
@@ -2677,6 +2727,7 @@ impl Browser {
                 self.popup = None;
                 // Each category starts without a search, and with no password shown.
                 (self.places_query, self.passwords_query, self.password_shown) = (String::new(), String::new(), None);
+                self.sync_opened();
                 let searched = !std::mem::take(&mut self.settings_query).is_empty();
                 let top = self.settings_top();
                 if let Some(i) = self.tabs.iter().position(|t| matches!(t.page, Page::Settings(_))) {
@@ -2779,7 +2830,7 @@ impl Browser {
                 app.save();
             }
             // The App's.
-            Message::In(..) | Message::NewWindow | Message::CloseWindow | Message::PagesGone | Message::Stayed | Message::Quit | Message::LessMotion(_) | Message::SystemDark(_) | Message::Minute | Message::Scene(..) | Message::SceneShown | Message::UpdateFound(_) | Message::GetUpdate | Message::Updating(_) | Message::RestartUpdated => {}
+            Message::In(..) | Message::NewWindow | Message::CloseWindow | Message::PagesGone | Message::Stayed | Message::Quit | Message::LessMotion(_) | Message::SystemDark(_) | Message::Minute | Message::Scene(..) | Message::SceneShown | Message::SyncNews(_) | Message::UpdateFound(_) | Message::GetUpdate | Message::Updating(_) | Message::RestartUpdated => {}
             Message::GripPress => self.grip_held = Some(self.grip_at),
             Message::GripRelease => self.grip_held = None,
             Message::GripMove(at) => {
@@ -3094,7 +3145,7 @@ mod tests {
     /// No engine runs: pages are only numbers here, and closing asks nobody.
     fn browser() -> App {
         let (events, _) = mpsc::unbounded();
-        App { windows: Default::default(), shared: Shared::new(Settings::default(), Engines::start(events)), used: None, quitting: None }
+        App { windows: Default::default(), shared: Shared::new(Settings::default(), Engines::start(events)), used: None, quitting: None, told: 0 }
     }
 
     /// A window with private tabs (they leave no history behind) at these addresses, or a new tab.

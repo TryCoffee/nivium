@@ -46,7 +46,8 @@ struct Part {
 struct Index {
     /// SHA-256 of the token, which is itself random and long.
     token: String,
-    /// Counts all changes; each part's version is the count at its last one, so none ever comes twice.
+    /// The number of the last change; each part's version is that of its own last one. They only grow, and follow the
+    /// clock: after an old copy of the folder was put back, none comes twice either.
     count: u64,
     parts: BTreeMap<String, Part>,
 }
@@ -68,6 +69,11 @@ pub struct Store {
 
 fn hash(text: &str) -> String {
     Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Milliseconds since 1970.
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
 /// Writes a file so that it is there whole, or not at all, whatever happens.
@@ -223,7 +229,7 @@ impl Vault {
         if at != seen {
             return Err(No::Changed(at));
         }
-        let version = index.count + 1;
+        let version = now().max(index.count + 1);
         let mut parts = index.parts.clone();
         match data {
             Some(data) => {
@@ -273,34 +279,38 @@ mod tests {
         assert_eq!(store.vault(&id, "other").err(), Some(No::Unknown));
         let v = store.vault(&id, "token").unwrap();
         assert_eq!(v.read("bookmarks").err(), Some(No::NotThere));
-        assert_eq!(v.write("bookmarks", 0, Some(b"one")), Ok(1));
-        assert_eq!(v.write("tabs.1", 0, Some(b"t")), Ok(2));
+        let one = v.write("bookmarks", 0, Some(b"one")).unwrap();
+        let tabs = v.write("tabs.1", 0, Some(b"t")).unwrap();
         // Two write at once: the second has to look first.
-        assert_eq!(v.write("bookmarks", 1, Some(b"two")), Ok(3));
-        assert_eq!(v.write("bookmarks", 1, Some(b"lost")), Err(No::Changed(3)));
-        assert_eq!(v.write("bookmarks", 0, Some(b"lost")), Err(No::Changed(3)));
-        assert_eq!(v.read("bookmarks").unwrap(), (3, b"two".to_vec()));
-        assert_eq!(v.write("tabs.1", 2, None), Ok(4));
+        let two = v.write("bookmarks", one, Some(b"two")).unwrap();
+        assert!(one < tabs && tabs < two);
+        assert_eq!(v.write("bookmarks", one, Some(b"lost")), Err(No::Changed(two)));
+        assert_eq!(v.write("bookmarks", 0, Some(b"lost")), Err(No::Changed(two)));
+        assert_eq!(v.read("bookmarks").unwrap(), (two, b"two".to_vec()));
+        let gone = v.write("tabs.1", tabs, None).unwrap();
         assert_eq!(v.write("tabs.1", 0, None), Err(No::NotThere));
-        // Made anew, it does not start from 1 again: a browser may still know the old one.
-        assert_eq!(v.write("tabs.1", 0, Some(b"t")), Ok(5));
+        let tabs = v.write("tabs.1", 0, Some(b"t")).unwrap();
+        assert!(two < gone && gone < tabs);
         // Only the versions in use are on the disk; all is there after a restart, with a crash's leftovers gone.
         std::fs::write(v.file("bookmarks", 9), b"half").unwrap();
         drop((v, store));
         let (store, new) = Store::open(&dir, 2).unwrap();
         assert!(!new && store.password() == password);
         let v = store.vault(&id, "token").unwrap();
-        assert_eq!(v.read("bookmarks").unwrap(), (3, b"two".to_vec()));
-        assert_eq!(v.list(), (5, BTreeMap::from([("bookmarks".into(), 3), ("tabs.1".into(), 5)])));
+        assert_eq!(v.read("bookmarks").unwrap(), (two, b"two".to_vec()));
+        assert_eq!(v.list(), (tabs, BTreeMap::from([("bookmarks".into(), two), ("tabs.1".into(), tabs)])));
         let mut files: Vec<_> = std::fs::read_dir(&v.folder).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
         files.sort();
-        assert_eq!(files, ["bookmarks@3", "tabs.1@5", "vault.json"]);
+        assert_eq!(files, [format!("bookmarks@{two}"), format!("tabs.1@{tabs}"), "vault.json".into()]);
+        // The clock goes back: the numbers do not.
+        v.index.lock().unwrap().count = u64::MAX / 2;
+        assert_eq!(v.write("bookmarks", two, Some(b"three")), Ok(u64::MAX / 2 + 1));
         // Room for two people.
         store.create(&"b".repeat(32), "t", &password).unwrap();
         assert_eq!(store.create(&"c".repeat(32), "t", &password), Err(No::Crowded));
         // Gone for good, also for whoever still holds it.
         store.delete(&id, "token").unwrap();
-        assert_eq!(v.write("bookmarks", 3, Some(b"late")), Err(No::Unknown));
+        assert_eq!(v.write("bookmarks", u64::MAX / 2 + 1, Some(b"late")), Err(No::Unknown));
         assert_eq!(store.vault(&id, "token").err(), Some(No::Unknown));
         store.create(&"c".repeat(32), "t", &password).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();

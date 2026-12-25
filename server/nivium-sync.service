@@ -1,0 +1,41 @@
+# /etc/systemd/system/nivium-sync.service; the program goes to /usr/local/bin/nivium-sync.
+# Everything is kept in /var/lib/nivium-sync. The server's password: journalctl -u nivium-sync, or
+# sudo nivium-sync password --data /var/lib/nivium-sync
+[Unit]
+Description=Nivium sync server
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/nivium-sync --listen 127.0.0.1:8377
+Restart=on-failure
+DynamicUser=yes
+StateDirectory=nivium-sync
+StateDirectoryMode=0700
+UMask=0077
+MemoryMax=256M
+TasksMax=64
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
+[Install]
+WantedBy=multi-user.target
