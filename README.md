@@ -31,6 +31,8 @@
 
 ## Install
 
+**Linux**
+
 ```sh
 curl -fsSL https://nivium.org/install.sh | sh
 ```
@@ -39,8 +41,13 @@ For x86_64 Linux with a Wayland desktop. It adds a signed package source on Arch
 and installs the AppImage anywhere else. To remove it, end the command with `| sh -s -- --remove`. Rather by hand? See
 [docs/INSTALL.md](docs/INSTALL.md).
 
+**macOS** (experimental; macOS 14 or newer, Apple's chips): the `.dmg` of the
+[latest release](https://github.com/TryCoffee/nivium/releases/latest). Apple has not checked it, so the first start
+takes [one more step](docs/INSTALL.md#macos).
+
 > [!IMPORTANT]
-> **This is early software.** Ladybird, Gecko (the engine of Firefox) and Servo are experimental, and Windows and macOS versions are still to come.
+> **This is early software.** Ladybird, Gecko (the engine of Firefox) and Servo are experimental, as is the macOS
+> version. A Windows version is being tested.
 
 > [!NOTE]
 > **Made with a lot of help from an AI.** One human decided what it should do and said "no, again" a lot; an AI wrote

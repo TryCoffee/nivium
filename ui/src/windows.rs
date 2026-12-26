@@ -4,15 +4,20 @@
 use crate::pick::{Kind, Wanted};
 use iced::futures::Stream;
 use iced::futures::channel::mpsc;
+use iced::window::Position;
+use iced::{Point, Size};
 use std::path::{Path, PathBuf};
-use windows::Win32::Foundation::{CloseHandle, HLOCAL, HWND, LocalFree, STILL_ACTIVE};
+use std::sync::atomic::{AtomicU32, Ordering};
+use windows::Win32::Foundation::{CloseHandle, HLOCAL, HWND, LocalFree, POINT, RECT, STILL_ACTIVE};
+use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
 use windows::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize};
 use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, KEY_NOTIFY, KEY_READ, REG_NOTIFY_CHANGE_LAST_SET, RRF_RT_REG_DWORD, RegGetValueW, RegNotifyChangeKeyValue, RegOpenKeyExW};
 use windows::Win32::System::Threading::{GetCurrentProcessId, GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{FOS_ALLOWMULTISELECT, FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog, IFileDialog, IFileOpenDialog, IShellItem, SIGDN_FILESYSPATH, ShellExecuteW};
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId, SPI_GETCLIENTAREAANIMATION, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW};
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId, SPI_GETCLIENTAREAANIMATION, SPI_GETWORKAREA, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW};
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, w};
 
 /// A setting, now and whenever something in this key of the user's registry changes, for as long as the program runs.
@@ -54,6 +59,28 @@ pub fn less_motion() -> impl Stream<Item = bool> {
         !on.as_bool()
     }
     watch(w!("Control Panel\\Desktop"), read)
+}
+
+/// How large a new window may be, and where it goes: in the middle of the main screen, each a little off the last.
+pub fn fitted(size: Size) -> (Size, Position) {
+    static OPENED: AtomicU32 = AtomicU32::new(0);
+    let mut area = RECT::default();
+    // SAFETY: a place for the answer, and two for the scale of the screen that has the corner (0, 0): the main one.
+    let scale = unsafe {
+        let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some((&raw mut area).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+        let (mut x, mut y) = (96, 96);
+        let _ = GetDpiForMonitor(MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY), MDT_EFFECTIVE_DPI, &mut x, &mut y);
+        x as f32 / 96.0
+    };
+    let [left, top, right, bottom] = [area.left, area.top, area.right, area.bottom].map(|v| v as f32 / scale);
+    if right <= left || bottom <= top {
+        return (size, Position::Default);
+    }
+    // As much of the screen at most, so that it is plain that this is a window.
+    let size = Size::new(size.width.min((right - left) * 0.92), size.height.min((bottom - top) * 0.92));
+    let off = (OPENED.fetch_add(1, Ordering::Relaxed) % 4) as f32 * 24.0;
+    let place = |from: f32, to: f32, length: f32| (from + (to - from - length) / 2.0 + off).min(to - length);
+    (size, Position::Specific(Point::new(place(left, right, size.width), place(top, bottom, size.height))))
 }
 
 /// Shows the system's file dialog; `done` gets what was picked, nothing if it was cancelled, on another thread.

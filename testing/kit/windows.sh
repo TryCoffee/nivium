@@ -33,7 +33,7 @@ win_new() {   # Ctrl+N; both pages draw; typing goes to the focused window only
   go a http "until 15 win A loaded; wait 500; $NEWWIN; $(win_open B); $(windows two); move 1500 260; click; type bb; wait 500; move 200 260; click; type aa; wait 2000; shot @/two.raw" "$(W A)"
   check "Ctrl+N: a second window, beside the first" "$(count_wins two) $(win_places two)" "2 0 0 1280 1440;1280 0 1280 1440;"
   check "both windows' pages draw" "$(going A) $(going B)" "yes yes"
-  check "typing goes to the window it is typed into" "$(grep -a 'typed' "$WORK/log" | cut -d' ' -f2,4 | tr '\n' ';')" "B b;B bb;A a;A aa;"
+  check "typing goes to the window it is typed into" "$(grep -a 'typed' "$WORK/log" | cut -d' ' -f2,4 | sort | tr '\n' ';')" "A a;A aa;B b;B bb;"
 }
 win_link() {   # Shift+click on a link
   go a http "served 15 /links.html; wait 1500; stap 0 0 1280 400 plain link; wait 2000; $(windows two); ctrl 16; gone 8" "$U/links.html"

@@ -110,6 +110,7 @@ section img { border-radius: .8rem; box-shadow: 0 0 0 1px var(--line), 0 30px 80
 .install th { width: 36%; padding-right: 2rem; font-weight: 560; }
 .install td code { overflow-wrap: anywhere; color: var(--text); }
 .install p { max-width: 46rem; }
+.install h3 { margin: 2rem 0 .35rem; }
 .key { margin-top: .4rem; font: .92rem/1.6 ui-monospace, "JetBrains Mono", "Noto Sans Mono", "DejaVu Sans Mono", monospace; }
 
 .honest { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.25rem clamp(2rem, 6vw, 5rem); }

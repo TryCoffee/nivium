@@ -42,6 +42,23 @@ diff -urN a/cef/libcef/browser/browser_host_base.cc b/cef/libcef/browser/browser
  bool CefBrowserHostBase::IsReadyToBeClosed() {
    if (!CEF_CURRENTLY_ON_UIT()) {
      DCHECK(false) << "called on invalid thread";
+diff -urN a/cef/libcef/browser/chrome/chrome_browser_host_impl.cc b/cef/libcef/browser/chrome/chrome_browser_host_impl.cc
+--- a/cef/libcef/browser/chrome/chrome_browser_host_impl.cc
++++ b/cef/libcef/browser/chrome/chrome_browser_host_impl.cc
+@@ -455,10 +455,9 @@
+     // require access to the Browser.
+     chrome_browser_view->InitBrowser(browser);
+ 
+-    // Don't set theme colors in ContentsWebView::UpdateBackgroundColor.
+-    chrome_browser_view->multi_contents_view()
+-        ->GetActiveContentsView()
+-        ->SetBackgroundVisible(false);
++    // Nivium: the theme's color stays behind a page, as in Chrome. Without it a
++    // page counts as see-through, and one without a background of its own gets
++    // the window's, dark in a dark theme, beneath its black text.
+ 
+     // Don't show the browser by default.
+     show_browser = false;
 diff -urN a/cef/libcef/browser/chrome/chrome_content_browser_client_cef.cc b/cef/libcef/browser/chrome/chrome_content_browser_client_cef.cc
 --- a/cef/libcef/browser/chrome/chrome_content_browser_client_cef.cc
 +++ b/cef/libcef/browser/chrome/chrome_content_browser_client_cef.cc
@@ -921,7 +938,7 @@ diff -urN a/third_party/blink/renderer/core/dom/range.cc b/third_party/blink/ren
 diff -urN a/third_party/blink/renderer/core/execution_context/execution_context.h b/third_party/blink/renderer/core/execution_context/execution_context.h
 --- a/third_party/blink/renderer/core/execution_context/execution_context.h
 +++ b/third_party/blink/renderer/core/execution_context/execution_context.h
-@@ -502,6 +502,11 @@
+@@ -507,6 +507,11 @@
      return canvas_noise_token_;
    }
  

@@ -15,17 +15,23 @@ const KEEP: [&str; 1] = ["Dictionaries"];
 const CLOSING: &str = "closing";
 
 /// Held while this browser uses the folder; gone with the process, however that ends.
-pub struct Lock(File);
+pub struct Lock {
+    file: File,
+    /// What its holder says to the others: in the same file; on Windows in one next to it, as there nobody else can
+    /// even read a locked one.
+    note: File,
+}
 
 impl Lock {
     /// `None`: another browser is running. One that is just closing is waited for.
     pub fn take(file: &Path) -> io::Result<Option<Self>> {
         std::fs::create_dir_all(file.parent().unwrap())?;
-        let file = File::options().read(true).write(true).create(true).truncate(false).open(file)?;
-        let mut lock = Self(file);
+        let open = |file: &Path| File::options().read(true).write(true).create(true).truncate(false).open(file);
+        let note = if cfg!(windows) { file.with_extension("note") } else { file.to_owned() };
+        let mut lock = Self { file: open(file)?, note: open(&note)? };
         let patience = Instant::now() + Duration::from_secs(15);
         loop {
-            match lock.0.try_lock() {
+            match lock.file.try_lock() {
                 Ok(()) => {
                     lock.note("")?;
                     return Ok(Some(lock));
@@ -45,15 +51,15 @@ impl Lock {
     }
 
     fn note(&mut self, text: &str) -> io::Result<()> {
-        self.0.set_len(0)?;
-        self.0.rewind()?;
-        self.0.write_all(text.as_bytes())
+        self.note.set_len(0)?;
+        self.note.rewind()?;
+        self.note.write_all(text.as_bytes())
     }
 
     fn noted(&mut self) -> io::Result<String> {
         let mut text = String::new();
-        self.0.rewind()?;
-        self.0.read_to_string(&mut text)?;
+        self.note.rewind()?;
+        self.note.read_to_string(&mut text)?;
         Ok(text)
     }
 }

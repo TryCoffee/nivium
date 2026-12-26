@@ -4,14 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Nivium: a private web browser where you choose the engine</title>
-  <meta name="description" content="A fast, private web browser for Linux where you choose the engine, site by site: Chromium, Ladybird, Gecko or Servo. Installed with one command.">
+  <meta name="description" content="A fast, private web browser for Linux and macOS where you choose the engine, site by site: Chromium, Ladybird, Gecko or Servo. On Linux, installed with one command.">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <meta name="color-scheme" content="dark light">
   <link rel="canonical" href="https://nivium.org/">
   <meta property="og:site_name" content="Nivium">
   <meta property="og:title" content="Nivium, a web browser">
-  <meta property="og:description" content="Choose the engine, site by site. Ads and trackers stay out. For Linux.">
+  <meta property="og:description" content="Choose the engine, site by site. Ads and trackers stay out. For Linux and macOS.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://nivium.org/">
   <meta property="og:image" content="https://nivium.org/img/share.png">
@@ -36,7 +36,7 @@
       <code tabindex="0" aria-label="Install command">curl -fsSL https://nivium.org/install.sh | sh</code>
       <button type="button" data-copy="curl -fsSL https://nivium.org/install.sh | sh">Copy</button>
     </div>
-    <p class="needs">For 64-bit Linux with a Wayland desktop. <a href="install.sh">Read the script</a> or <a href="#install">see what it does</a>.</p>
+    <p class="needs">For 64-bit Linux with a Wayland desktop. <a href="install.sh">Read the script</a> or <a href="#install">see what it does</a>. <a href="#mac">On a Mac?</a></p>
   </div>
 
   <p class="tools" hidden>
@@ -93,11 +93,13 @@
     </table>
     <p>Rather not run a script? <a href="https://github.com/TryCoffee/nivium/releases/latest">Download version @VERSION@</a> as a package or AppImage. The packages and the checksums are signed with <a href="nivium.asc">this key</a>:</p>
     <p class="key">367E 3BD1 81C4 C10E 70FE 0392 DF73 2EEA F8FE 6122</p>
+    <h3 id="mac">On a Mac</h3>
+    <p>There is an experimental app for macOS 14 or newer on Apple's chips: the <code>.dmg</code> of <a href="https://github.com/TryCoffee/nivium/releases/latest">version @VERSION@</a>. Apple has not checked it, so the first start takes <a href="https://github.com/TryCoffee/nivium/blob/master/docs/INSTALL.md#macos">one more step</a>.</p>
   </section>
 
   <section class="honest">
     <h2>Before you install it</h2>
-    <p><b>It is early software.</b> Things break now and then, and <a href="https://github.com/TryCoffee/nivium/issues">telling us</a> helps. Netflix and other protected video don't play yet. A macOS version is being worked on, Windows comes after it.</p>
+    <p><b>It is early software.</b> Things break now and then, and <a href="https://github.com/TryCoffee/nivium/issues">telling us</a> helps. Netflix and other protected video don't play yet. The macOS app is new and little tried. A Windows version is being tested.</p>
     <p><b>An AI wrote most of the code.</b> One human decided what it should do, tried every version and said "no, again" a lot. If the words "AI slop" are already forming in your head, this is not your browser, and that's fine: Firefox is lovely.</p>
   </section>
 </main>

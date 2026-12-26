@@ -257,7 +257,8 @@ struct Sealed {
 /// The logins of both files, the last used first.
 fn logins(folder: &Path) -> Result<Vec<Sealed>, Box<dyn Error>> {
     let mut found = vec![];
-    for file in LOGINS {
+    // Windows locks their key in a way of its own, which is not read yet: none are promised.
+    for file in LOGINS.into_iter().filter(|_| !cfg!(windows)) {
         let sql = "SELECT * FROM logins WHERE blacklisted_by_user = 0 AND scheme = 0 AND length(password_value) > 0";
         found.extend(rows(&folder.join(file), sql, &[], |_, row| {
             // Not every version has these.

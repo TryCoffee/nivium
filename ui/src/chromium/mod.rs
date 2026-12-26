@@ -104,6 +104,8 @@ struct View {
     private: bool,
     created: bool,
     last_find: String,
+    /// The page has been sent to the first place where that is.
+    found: bool,
     /// Hosts whose requests were blocked on the current page.
     blocked: HashSet<String>,
     /// What its site has been given or refused, as last told to the UI.
@@ -1426,7 +1428,14 @@ wrap_find_handler! {
     }
 
     impl FindHandler {
-        fn on_find_result(&self, _browser: Option<&mut Browser>, _identifier: ::std::os::raw::c_int, count: ::std::os::raw::c_int, _selection_rect: Option<&Rect>, active_match_ordinal: ::std::os::raw::c_int, final_update: ::std::os::raw::c_int) {
+        fn on_find_result(&self, browser: Option<&mut Browser>, _identifier: ::std::os::raw::c_int, count: ::std::os::raw::c_int, _selection_rect: Option<&Rect>, active_match_ordinal: ::std::os::raw::c_int, final_update: ::std::os::raw::c_int) {
+            // The first answer only counts. Off to the first place then, as the user expects; that answer says which it is.
+            if final_update == 1 && count > 0 && active_match_ordinal == 0 {
+                let query = self.shared.views.lock().unwrap().get_mut(&self.view).and_then(|v| (!v.last_find.is_empty() && !std::mem::replace(&mut v.found, true)).then(|| v.last_find.clone()));
+                if let (Some(query), Some(host)) = (query, browser.and_then(|b| b.host())) {
+                    return host.find(Some(&query.as_str().into()), 1, 0, 1);
+                }
+            }
             if final_update == 1 {
                 self.shared.send(self.view, Event::Find { matches: count.max(0) as u32, active: active_match_ordinal.max(0) as u32 });
             }
@@ -1741,7 +1750,11 @@ impl Chromium {
         };
         let login_frame = v.login_frame.clone();
         let next_find = match &command {
-            Command::Find { query, .. } => std::mem::replace(&mut v.last_find, query.clone()) == *query,
+            Command::Find { query, .. } => {
+                let next = std::mem::replace(&mut v.last_find, query.clone()) == *query;
+                v.found &= next;
+                next
+            }
             Command::StopFind => {
                 v.last_find.clear();
                 false
@@ -1799,6 +1812,8 @@ impl Chromium {
                 }
             }),
             // The button again while the page shows an extension's popup closes it, as in Chrome: Esc does.
+            #[cfg(windows)]
+            Command::Extension(_) if compositor::EXTENSION_POPUPS.lock().unwrap().contains(&view) => comp(ToCompositor::Dismiss(view)),
             Command::Extension(_) if compositor::EXTENSION_POPUPS.lock().unwrap().contains(&view) => {
                 comp(ToCompositor::Key(view, 1, true));
                 comp(ToCompositor::Key(view, 1, false));

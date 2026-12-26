@@ -12,14 +12,14 @@ gk_rules() {
   local s=sub.news.localhost; config rules "default_engine = \"Gecko\"\nhttps_only = false\nown_rules = [\"$s##.card:has-text(Sponsored)\", \"$s##.mark:upward(2)\", '$s##.card:matches-attr(\"data-kind\"=\"/^promo-/\")', \"$s##.gone:remove()\", \"$s##.loud:style(color: red)\", \"$s##.plain\"]\n"
   go a rules "wait 1500; $bye" $U/ok.js; go a rules "until 20 9x ^rule ; wait 300; $bye" $U/rules.html; check "Gecko: the user's own rules" "$(count 'text=hidden|other=shown|upward=hidden|attribute=hidden|remove=removed|css=hidden|changed=hidden|back=shown|style=rgb.255, 0, 0')" 9
 }
-# kept ENGINE NAME: cookies stay over a restart, and nothing is left running.
-kept() {
+# cookies_stay ENGINE NAME: cookies stay over a restart, and nothing is left running.
+cookies_stay() {
   # Ladybird puts sockets in its data folder, whose whole path may have 107 characters.
   local WORK="${XDG_RUNTIME_DIR:-/tmp}/nk-$BASHPID"; mkdir -p "$WORK"; configs; serve
   go q $1 "until 20 cookie before=; wait 800; ctrl 16; gone 8" $U/cookie.html; check "$2: nothing left after quitting" "$(wc -l < "$WORK/left")" 0
   go q $1 "until 20 ^cookie before=; $bye" $U/cookie.html; check "$2: cookie kept over a restart" "$(has 'before=keep=1')" yes; unserve; rm -rf "${WORK:?}"
 }
-gk_kept() { kept gecko Gecko; }; lady_kept() { kept lady Ladybird; }
+gk_kept() { cookies_stay gecko Gecko; }; lady_kept() { cookies_stay lady Ladybird; }
 # private ENGINE NAME: a private tab opens the page, and leaves nothing on disk.
 private_tab() {
   go q $1 "wait 1500; ctrlshift 49; wait 700; type $U/cookie.html; key 28; until 20 cookie before=; wait 800; ctrl 16; gone 8"; check "$2: private tabs work" "$(has 'cookie before=none')" yes

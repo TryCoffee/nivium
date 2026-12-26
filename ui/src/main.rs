@@ -850,8 +850,13 @@ impl App {
 
     /// Opens a window of this size; `fill` gives it its first tabs.
     fn open_window(&mut self, size: Size, fill: impl FnOnce(&mut Browser, &mut Shared)) -> Task<Message> {
+        // Windows does neither fit a window to the screen nor choose a place where it is all to be seen.
+        #[cfg(windows)]
+        let (size, position) = windows::fitted(size);
         let (id, open) = window::open(window::Settings {
             size,
+            #[cfg(windows)]
+            position,
             // The tab strip is the title bar. macOS keeps its own three buttons, drawn over it.
             decorations: cfg!(target_os = "macos"),
             // Pages show through from beneath the window.
@@ -2644,7 +2649,8 @@ impl Browser {
             Message::WindowFocus(false) => self.release_keys(app),
             // Closes the page's menus; a press on the page is the engine's to judge.
             Message::ControlsPressed => {
-                if !self.tab().popups.is_empty() {
+                // On Windows the page's popups are windows of its own, of which only extensions' do not close by themselves.
+                if cfg!(windows) || !self.tab().popups.is_empty() {
                     self.send_active(app, Command::DismissPopups);
                 }
             }

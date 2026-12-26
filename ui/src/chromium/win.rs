@@ -14,17 +14,18 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::MapWindowPoints;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, GetKeyState, IsWindowEnabled, MAPVK_VSC_TO_VK_EX, MapVirtualKeyW, SetFocus, VK_CONTROL, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_SHIFT};
+use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
 
 /// Linux only.
 pub const APP_ID_PREFIX: &str = "";
-/// Linux only: which pages show an extension's popup.
+/// Which pages show an extension's popup.
 pub static EXTENSION_POPUPS: Mutex<Vec<ViewId>> = Mutex::new(Vec::new());
 
 /// As on Linux.
@@ -103,6 +104,11 @@ thread_local! {
     static BUSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A window nobody sees: the parent of pages that are not shown.
     static PARK: std::cell::Cell<HWND> = const { std::cell::Cell::new(HWND(std::ptr::null_mut())) };
+    /// The button of an extension was pressed: its popup is the next window that opens. For which page, that one's
+    /// window, and when.
+    static CORNER: std::cell::Cell<Option<(ViewId, HWND, Instant)>> = const { std::cell::Cell::new(None) };
+    /// The extensions' popups that are open.
+    static BUBBLES: RefCell<Vec<(ViewId, HWND)>> = const { RefCell::new(Vec::new()) };
 }
 
 pub struct Handle {
@@ -115,6 +121,8 @@ pub fn start(events: super::Events) -> Handle {
         STATE.with_borrow_mut(|s| s.events = Some(events));
         // SAFETY: a hook on this very thread, whose function lives as long as the program.
         let _ = unsafe { SetWindowsHookExW(WH_GETMESSAGE, Some(seen), None, GetCurrentThreadId()) };
+        // SAFETY: the same.
+        let _ = unsafe { SetWindowsHookExW(WH_CBT, Some(made), None, GetCurrentThreadId()) };
     });
     Handle { socket: String::new() }
 }
@@ -318,6 +326,13 @@ fn carry_out(s: &mut State, message: ToCompositor) {
                 let _ = PostMessageW(Some(page), if pressed { WM_KEYDOWN } else { WM_KEYUP }, WPARAM(key as usize), LPARAM(details as i32 as isize));
             }
         }
+        C::Corner(view) => CORNER.set(s.pages.get(&view).and_then(Page::handle).map(|page| (view, page, Instant::now()))),
+        C::Dismiss(view) => {
+            for (_, bubble) in BUBBLES.with_borrow(|b| b.iter().filter(|(v, _)| *v == view).copied().collect::<Vec<_>>()) {
+                // SAFETY: asks a window of this thread to close.
+                let _ = unsafe { PostMessageW(Some(bubble), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+            }
+        }
         C::Detach(id, done) => {
             if let Some(screen) = s.screens.remove(&id)
                 && let Some(page) = screen.view.and_then(|v| s.pages.get_mut(&v))
@@ -327,6 +342,7 @@ fn carry_out(s: &mut State, message: ToCompositor) {
             let _ = done.send(());
         }
         C::Forget(view) => {
+            EXTENSION_POPUPS.lock().unwrap().retain(|v| *v != view);
             if let Some(mut page) = s.pages.remove(&view) {
                 detach(&mut page);
             }
@@ -475,4 +491,90 @@ fn pressed(on: HWND) {
         }
         tell(&s.events, view, Event::Pressed);
     });
+}
+
+/// What is about to happen to windows of this thread. An extension's popup opens where Chromium's toolbar, which is not
+/// there, would be: from its first moment on it is kept under the right end of ours.
+unsafe extern "system" fn made(code: i32, window: WPARAM, more: LPARAM) -> LRESULT {
+    if code == HCBT_CREATEWND as i32
+        && let Some((view, page, _)) = CORNER.get().filter(|(_, _, since)| since.elapsed() < Duration::from_secs(5))
+    {
+        let window = HWND(window.0 as *mut _);
+        let mut class = [0; 32];
+        // SAFETY: a window that is just being made on this thread.
+        unsafe {
+            let length = GetClassNameW(window, &mut class) as usize;
+            let class = String::from_utf16_lossy(&class[..length]);
+            if class == "Chrome_WidgetWin_1" && GetWindowLongPtrW(window, GWL_STYLE) as u32 & WS_CHILD.0 == 0 {
+                let _ = SetWindowSubclass(window, Some(popup), view.0 as usize, page.0 as usize);
+            }
+        }
+    }
+    // SAFETY: as every hook must.
+    unsafe { CallNextHookEx(None, code, window, more) }
+}
+
+fn closed(view: ViewId, bubble: HWND) {
+    let known = BUBBLES.with_borrow_mut(|b| {
+        let before = b.len();
+        b.retain(|(_, w)| *w != bubble);
+        b.len() < before
+    });
+    if known {
+        // The press on the extension's button that has closed it must not open it again when the button is let go.
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            let mut open = EXTENSION_POPUPS.lock().unwrap();
+            if let Some(i) = open.iter().position(|v| *v == view) {
+                open.remove(i);
+            }
+        });
+    }
+}
+
+/// Lower than this is not a popup but the strip with a link's address.
+const STRIP: i32 = 40;
+
+unsafe extern "system" fn popup(window: HWND, message: u32, more: WPARAM, details: LPARAM, view: usize, page: usize) -> LRESULT {
+    let view = ViewId(view as _);
+    // SAFETY: windows of this thread; what `details` points to is as the system says for each message.
+    unsafe {
+        let height = || {
+            let mut area = RECT::default();
+            let _ = GetWindowRect(window, &mut area);
+            area.bottom - area.top
+        };
+        match message {
+            WM_WINDOWPOSCHANGING => {
+                let result = DefSubclassProc(window, message, more, details);
+                let to = &mut *(details.0 as *mut WINDOWPOS);
+                let mut now = RECT::default();
+                let _ = GetWindowRect(window, &mut now);
+                let (width, height) = if to.flags.contains(SWP_NOSIZE) { (now.right - now.left, now.bottom - now.top) } else { (to.cx, to.cy) };
+                let mut area = RECT::default();
+                if height > STRIP && GetWindowRect(HWND(page as *mut _), &mut area).is_ok() {
+                    (to.x, to.y) = (area.right - width, area.top);
+                    to.flags &= !SWP_NOMOVE;
+                }
+                return result;
+            }
+            WM_WINDOWPOSCHANGED => {
+                let done = (*(details.0 as *const WINDOWPOS)).flags;
+                if done.contains(SWP_HIDEWINDOW) {
+                    closed(view, window);
+                } else if height() > STRIP && IsWindowVisible(window).as_bool() && !BUBBLES.with_borrow(|b| b.contains(&(view, window))) {
+                    // Not only as it is shown: it may get its size after that.
+                    CORNER.set(None);
+                    BUBBLES.with_borrow_mut(|b| b.push((view, window)));
+                    EXTENSION_POPUPS.lock().unwrap().push(view);
+                }
+            }
+            WM_NCDESTROY => {
+                closed(view, window);
+                let _ = RemoveWindowSubclass(window, Some(popup), view.0 as usize);
+            }
+            _ => {}
+        }
+        DefSubclassProc(window, message, more, details)
+    }
 }

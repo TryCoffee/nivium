@@ -2,7 +2,7 @@
 # Our own CEF build (branch 8195 = Chromium 160), with H.264/AAC, Chrome's PGO profiles, our protection
 # from fingerprinting (fingerprint.patch) and function names kept. usage: build.sh fetch | compile | all. Run it through start.sh, which puts it in a
 # background service. For macOS (Apple's chips), after `fetch`, also on Linux: build.sh fetch-mac | compile-mac; the
-# macOS SDK must be in chromium/src/build/mac_files/xcode_binaries, laid out as in Xcode.app (Contents/version.plist
+# macOS SDK must be in mac-sdk/, laid out as in Xcode.app (Contents/version.plist
 # and Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs), in the version build/config/mac/mac_sdk.gni names. Finished parts are kept: after a stop, `start.sh compile` goes on.
 set -euo pipefail
 here=$(dirname "$(realpath "$0")")
@@ -72,6 +72,9 @@ compile_mac() {
   export DEPOT_TOOLS_UPDATE=0 GN_OUT_CONFIGS=Release_GN_arm64 GN_DEFINES="${GN_DEFINES/use_sysroot=true/use_system_xcode=false enable_dsyms=false}"
   local out=out/Release_GN_arm64_mac code=0
   mkdir -p chromium/src/$out
+  # An update of the source clears build/, so the SDK waits next to it, in mac-sdk/.
+  local sdk=chromium/src/build/mac_files/xcode_binaries
+  [ -e $sdk ] || { [ -d mac-sdk/Contents ] || { say "no macOS SDK in $PWD/mac-sdk"; return 1; }; mkdir -p "${sdk%/*}"; cp -a mac-sdk $sdk; }
   # Widevine's checks: the tools that run here would have to have them, too, and cannot.
   { python3 "$here/mac-args.py" chromium/src/cef
     printf '%s\n' 'target_os="mac"' 'enable_cdm_host_verification=false' 'enable_cdm_storage_id=false' 'alternate_cdm_storage_id_key=""'; } > args-mac.gn

@@ -1,5 +1,7 @@
 # Installing by hand
 
+## Linux
+
 The [one command](../README.md#install) does all of this for you.
 
 Every [release](https://github.com/TryCoffee/nivium/releases/latest) has these packages. All hold the same
@@ -21,3 +23,19 @@ The browser tells you when there is a new version. The AppImage then updates its
 shows the command to run.
 
 H.264 video (YouTube has others, too) in Gecko tabs needs the system's FFmpeg libraries. Video and sound in Servo tabs need GStreamer's base and good plugins, which most desktops have already.
+
+## macOS
+
+For Macs with Apple's chips (M1 and newer) and macOS 14 or newer. Experimental: it is newer than the Linux version and
+has been tried on few computers.
+
+1. Open `Nivium-VERSION-macos-arm64.dmg` from the [latest release](https://github.com/TryCoffee/nivium/releases/latest)
+   and drag Nivium to Applications.
+2. Start it. macOS says that it could not check the app, as it is not signed with a developer account of Apple's. Close
+   that message.
+3. Open System Settings > Privacy & Security, scroll down to Security, and press **Open Anyway** next to Nivium. This is
+   needed once for each version.
+
+The browser tells you when there is a new version; replace the app in Applications with it. Your tabs, bookmarks and
+settings stay: they are in `~/Library/Application Support`. When you save the first password, macOS asks whether Nivium
+may use its key in the Keychain.

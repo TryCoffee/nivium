@@ -25,6 +25,12 @@ wrap_render_process_handler! {
     impl RenderProcessHandler {
         fn on_context_created(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, context: Option<&mut V8Context>) {
             let (Some(frame), Some(context)) = (frame, context) else { return };
+            #[cfg(windows)]
+            if frame.is_main() == 1 && super::own(c"cef_set_page_script_source").is_none() && context.enter() == 1 {
+                let (mut result, mut error) = (None, None);
+                context.eval(Some(&include_str!("background.js").into()), None, 0, Some(&mut result), Some(&mut error));
+                context.exit();
+            }
             if !string(&frame.url()).starts_with("http") {
                 return;
             }
