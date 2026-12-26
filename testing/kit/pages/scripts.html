@@ -1,0 +1,5 @@
+<!doctype html><meta charset=utf-8><title>scripts</title><style>body{font:26px sans-serif;margin:20px}p{margin:4px}</style>
+<p>Latin Zażółć gęślą jaźń · Ελληνικά · Русский<p>العربية · עברית · فارسی · اردو<p>हिन्दी · বাংলা · தமிழ் · తెలుగు · ಕನ್ನಡ · മലയാളം · ગુજરાતી · ਪੰਜਾਬੀ · සිංහල<p>ไทย · ລາວ · ខ្មែរ · မြန်မာ · བོད་ཡིག<p>中文 · 繁體 · 日本語 · 한국어<p>ქართული · Հայերեն · አማርኛ · ᏣᎳᎩ<p>😀 🎄 🇵🇱 · → ⇄ ✓ ★ ♫ ∑ ∞ ⌘ ⏎ ▶ ◼ · 𝔘 ℝ
+<script>// A character no font has is a box, as wide for each of them.
+const wide=c=>{const s=document.createElement('span');s.textContent=c;document.body.append(s);const w=s.getBoundingClientRect().width;s.remove();return w}
+onload=()=>setTimeout(()=>{const box=wide('\u0378');navigator.sendBeacon('/log','scripts boxes='+['ع','ש','ह','த','ไ','ქ','አ'].filter(c=>wide(c)===box).join(''))},800)</script>

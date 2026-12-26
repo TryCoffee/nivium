@@ -108,6 +108,11 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   - **Ad boxes, the user's own rules, the lists' scripts:** `hide.sys.mjs` holds back each document
     (`blockParsing`) until the browser has answered (`Page` in `protocol.rs`, about 4 ms), then runs the lists' script in the page and
     Chromium's `hide.js` beside it. CSS goes in as a user sheet, which the page cannot see.
+  - **Fingerprinting** (`rules.sys.mjs`): the engine's own protection, with what it leaves out: its "efficient" way with
+    canvases skips pixels read by scripts, and WebGL (Mozilla's bug 2013976). A single pixel may then be read one step off. It has lists of common
+    fonts only for some distributions, so ours allows them by `font.system.whitelist`. A font that is not allowed
+    does not exist at all, so those that other scripts need are allowed, too (`scripts.html`). Not
+    `resistFingerprinting`: a wrong time zone, twice the scale, and noise instead of pictures.
   - Fullscreen: every document between the window and the video must agree, by process (`fullscreen.sys.mjs`).
   - Texts of the engine's own pages need a `brand.ftl`, under an address that pages' processes know, too (`resource://nivium`,
     not `resource://app`); without it they are empty.

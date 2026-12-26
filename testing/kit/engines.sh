@@ -2,7 +2,7 @@
 # Gecko and Ladybird, the engines that run as helpers (Servo: regress.sh): what each can do, in normal and private tabs.
 # usage: [WORK=dir] [B=browser] [JOBS=n] engines.sh. Exit code: how many failed.
 . "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"
-engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find held held_lady plain plain_lady back back_lady gk_size gk_size_glass size size_servo size_lady gk_storm gk_use use use_servo use_lady lady_kept lady_private"
+engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find held held_lady plain plain_lady back back_lady gk_size gk_size_glass size size_servo size_lady gk_storm gk_finger gk_use use use_servo use_lady lady_kept lady_private"
 # Every run ends by quitting: killed with the browser, Gecko aborts, which counts as a crash.
 bye="ctrl 16; gone 8"
 gk_trackers() { go a gecko "until 20 11x =(blocked|LOADED)$; wait 300; $bye" $U/trackers.html; check "Gecko: trackers blocked, also in workers and frames" "$(count '=blocked')" 9; check "Gecko: other scripts load" "$(has 'jquery)=LOADED') $(has 'own script=LOADED')" "yes yes"; }
@@ -95,6 +95,17 @@ storm_in() {   # ENGINE DATA
   check "$1: many tabs in haste: typing arrives, the page fills the window" "$(has 'use 1 typed still') $(python3 "$K/screen.py" colour "$WORK/storm-$1.raw" 2400 1300 | grep -cv ffffff) $(wc -l < "$WORK/left") left" "yes 1 0 left"
 }
 gk_storm() { storm_in Gecko a; }
+# What a page can tell this computer by: other pictures on another site, only common fonts; with the switch off, the truth.
+gk_finger() {
+  local run="until 25 ^fp done; ctrl 38; wait 300; type http://shop.localhost:$PORT/fp.html; key 28; until 25 2x ^fp done; $bye" k
+  told() { for k in canvas dataurl webgl; do echo "$k $(grep -a "^fp $k=" "$WORK/log" | sort -u | wc -l)"; done | paste -sd' '; }
+  own() { grep -a '^fp fonts=' "$WORK/log" | head -1 | cut -d= -f2 | tr , '\n' | grep -vcxE 'Arial|DejaVu Sans|Noto Sans|Noto Sans Mono|Liberation Sans'; }
+  go a gecko "$run" $U/fp.html; check "Gecko: another fingerprint on another site" "$(told)" "canvas 2 dataurl 2 webgl 2"
+  check "Gecko: no fonts but common ones, and pictures stay usable" "$(own) $(count '^fp (canvas again=same|opaque stays=yes|single pixel=(exact|[1-6] WRONG))')" "0 6"
+  go a gecko "until 20 ^scripts; $bye" $U/scripts.html; check "Gecko: text of other scripts, not boxes (if fonts for them are installed)" "$(grep -a '^scripts' "$WORK/log")" "scripts boxes="
+  config bare "https_only = false\ndefault_engine = \"Gecko\"\nresist_fingerprinting = false\n"
+  go a bare "$run" $U/fp.html; check "Gecko: without the protection, the truth" "$(told) $([ "$(own)" -gt 0 ] && echo fonts)" "canvas 1 dataurl 1 webgl 1 fonts"
+}
 engines_sheet() { sheet 1100 gk_download/g1 gk_dialogs/g2 gk_dialogs/g3 gk_find/g4; mv "$WORK/sheet.png" "$WORK/engines.png"; echo "Look at $WORK/engines.png: finished download, question, open dropdown, found words marked."; }
 new="$new use_lady size_lady held_lady plain_lady back_lady gk_kept gk_private lady_kept lady_private"
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0

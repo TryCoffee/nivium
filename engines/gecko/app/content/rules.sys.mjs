@@ -70,12 +70,45 @@ export function foreignCookies(block, sites) {
   }
 }
 
+/** The fonts of the large distributions, as in our Chromium (`IsCommonFont` in ../../../cef/fingerprint.patch). The engine
+    has such lists only for some distributions; elsewhere pages see every font there is. On macOS it knows the system's. */
+const FONTS = ["Arial", "Courier", "Courier New", "Cousine", "DejaVu Sans", "DejaVu Sans Mono", "DejaVu Serif", "Helvetica", "Liberation Mono",
+  "Liberation Sans", "Liberation Serif", "Noto Color Emoji", "Noto Sans", "Noto Sans CJK JP", "Noto Sans CJK KR", "Noto Sans CJK SC",
+  "Noto Sans CJK TC", "Noto Sans Mono", "Noto Serif", "Times", "Times New Roman"];
+const SCRIPTS = ["ar", "he", "th", "ja", "ko", "zh-CN", "zh-TW", "zh-HK", "x-armn", "x-beng", "x-cans", "x-devanagari", "x-ethi", "x-geor",
+  "x-gujr", "x-guru", "x-khmr", "x-knda", "x-mlym", "x-orya", "x-sinh", "x-tamil", "x-telu", "x-tibt"];
+
+/** Those, and what other scripts need, or their text would be boxes: a font that is not allowed does not exist for the
+    engine. Noto comes with distributions; for a script it does not have here, all fonts that do. */
+let fonts = null;
+function commonFonts() {
+  if (!fonts) {
+    const system = Cc["@mozilla.org/gfx/fontenumerator;1"].createInstance(Ci.nsIFontEnumerator);
+    const some = new Set([...FONTS, ...system.EnumerateAllFonts().filter(name => name.startsWith("Noto "))]);
+    for (const script of SCRIPTS) {
+      // With the names of kinds ("serif") among them, for every script.
+      const able = system.EnumerateFonts(script, "").filter(name => name !== name.toLowerCase());
+      if (!able.some(name => some.has(name))) {
+        able.forEach(name => some.add(name));
+      }
+    }
+    fonts = [...some].filter(name => !name.includes(",")).join(",");
+  }
+  return fonts;
+}
+
 export function fingerprinting(resist, sites) {
-  prefs.setBoolPref("privacy.fingerprintingProtection", resist);
-  prefs.setBoolPref("privacy.fingerprintingProtection.pbmode", resist);
+  for (const name of ["fingerprintingProtection", "fingerprintingProtection.pbmode", "baselineFingerprintingProtection"]) {
+    prefs.setBoolPref(`privacy.${name}`, resist);
+  }
   // More than the engine does by itself, as far as pages stay as they are: which fonts and voices are installed, and
-  // how sound is computed. (Of the graphics card it names only a common one of its kind.)
+  // how sound is computed. (Of the graphics card it names only a common one of its kind.) Its "efficient" way with
+  // canvases leaves out what scripts read as pixels, and WebGL (Mozilla's bug 2013976).
   prefs.setStringPref("privacy.fingerprintingProtection.overrides", resist
-    ? "+FontVisibilityBaseSystem,+FontVisibilityLangPack,+AudioContext,+AudioSampleRate,+JSMathFdlibm,+SpeechSynthesis,+WebGLRandomization" : "");
+    ? "+FontVisibilityBaseSystem,+FontVisibilityLangPack,+AudioContext,+AudioSampleRate,+JSMathFdlibm,+SpeechSynthesis,+WebGLRandomization,+CanvasRandomization,-EfficientCanvasRandomization" : "");
   prefs.setStringPref("privacy.resistFingerprinting.exemptedDomains", sites.flatMap(s => [s, `*.${s}`]).join(","));
+  // For every page alike: the engine has no exceptions here.
+  if (Services.appinfo.OS === "Linux") {
+    prefs.setStringPref("font.system.whitelist", resist ? commonFonts() : "");
+  }
 }
