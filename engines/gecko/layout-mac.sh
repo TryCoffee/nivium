@@ -33,7 +33,7 @@ layer=$app/Contents/Resources/nivium
 rm -rf "$layer"; cp -R "$here/app" "$layer"
 cp -R "$out/parts" "$layer/content/firefox"
 mkdir "$layer/defaults/settings"; mv "$layer/content/firefox/blocked" "$layer/defaults/settings/blocklists"
-cp "$here/../../ui/src/chromium/hide.js" "$layer/content/"
+cp "$here/../../ui/src/chromium/"{hide,logins}.js "$layer/content/"
 cp "$here/system/mac.js" "$layer/defaults/preferences/system.js"
 number "$layer" $VERSION
 cp "$here/browser-gecko-mac" "$out/browser-gecko"

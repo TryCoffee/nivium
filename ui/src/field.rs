@@ -44,7 +44,7 @@ pub fn ask(window: window::Id, menu: &Menu, act: Act) {
 /// `name`: the field's id, too. `value`: what is in it. `whole`: for the text as it is shown, what is to be copied instead when all of it is.
 pub fn field<'a>(window: window::Id, name: &'static str, value: &str, input: iced::widget::TextInput<'a, Message>, look: Look, menu: Option<&Menu>, whole: Option<(&'a str, &'a str)>) -> Element<'a, Message> {
     let menu = menu.filter(|m| m.field == name);
-    let field = Field { content: input.id(name).boxed(), window, name, empty: value.is_empty(), whole, open: menu.is_some() };
+    let field = Field { content: input.id(name).boxed(), window, name, empty: value.is_empty(), whole };
     // The same shape with and without a menu: the field keeps its state.
     stack![field, menu.map(|m| menu_of(m, look))].boxed()
 }
@@ -79,8 +79,6 @@ struct Field<'a> {
     name: &'static str,
     empty: bool,
     whole: Option<(&'a str, &'a str)>,
-    /// Its menu is.
-    open: bool,
 }
 
 /// Whether a field has the keyboard.
@@ -166,9 +164,6 @@ impl Widget<Message, Theme, Renderer> for Field<'_> {
             shell.publish(Message::FieldMenu(Menu { field: self.name, x: at.x, selected: selected || !glance.focused && !self.empty, empty: self.empty }, !glance.focused));
             shell.capture_event();
             return;
-        }
-        if self.open && matches!(event, Event::Mouse(mouse::Event::ButtonPressed(_))) && cursor.is_over(layout.bounds()) {
-            shell.publish(Message::CloseFieldMenu);
         }
         self.pass(tree, event, layout, cursor, renderer, shell, viewport);
     }

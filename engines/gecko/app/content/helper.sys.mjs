@@ -5,6 +5,7 @@ import { count } from "chrome://nivium/content/vary.sys.mjs";
 import * as pipe from "chrome://nivium/content/pipe.sys.mjs";
 import { tabs } from "chrome://nivium/content/tabs.sys.mjs";
 import * as extensions from "chrome://nivium/content/extensions.sys.mjs";
+import * as logins from "chrome://nivium/content/logins.sys.mjs";
 import { register } from "chrome://nivium/content/services.sys.mjs";
 import * as rules from "chrome://nivium/content/rules.sys.mjs";
 
@@ -123,6 +124,9 @@ function receive(message) {
     case "Answered":
       view.reply(value.id, value.text);
       break;
+    case "Login":
+      logins.fill(view, value);
+      break;
     case "Place":
       view.place(value);
       break;
@@ -147,7 +151,8 @@ function listen() {
       try {
         receive(JSON.parse(line));
       } catch (e) {
-        console.error(`gecko: ${line.slice(0, 200)}:`, e);
+        // Never a password.
+        console.error(`gecko: ${line.slice(0, line.startsWith('{"Login"') ? 8 : 200)}:`, e);
       }
     }
   };

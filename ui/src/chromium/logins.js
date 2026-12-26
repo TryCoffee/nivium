@@ -1,8 +1,8 @@
 // Runs in every page before its own scripts: finds login fields, says where they are when one has the
 // keyboard, says what a login form sends, and fills a login the user picked in the browser. It hears
 // nothing of the saved logins until then. Its own references to what it uses, taken before the page
-// can change them.
-(send) => {
+// can change them. `ratio`: how many pixels a CSS pixel has, for engines that tell pages something else.
+(send, ratio = () => window.devicePixelRatio) => {
   const doc = document, win = window, json = JSON.stringify;
   const listen = EventTarget.prototype.addEventListener;
   const valueOf = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
@@ -26,15 +26,24 @@
 
   let focused = null;
   const place = (e) => {
-    const r = rectOf.call(e), k = win.devicePixelRatio;
+    const r = rectOf.call(e), k = ratio();
     return [r.left, r.top, r.width, r.height].map((v) => Math.round(v * k));
   };
+  const say = (typed) => send("focus", json({ at: place(focused), typed, fresh: isPassword(focused) && isNew(focused) }));
   listen.call(doc, "focusin", (ev) => {
     const e = ev.target;
     const password = isPassword(e) ? e : isName(e) ? passwords(scope(e))[0] : null;
     if (!password || !visible(e)) return;
     focused = e;
-    send("focus", json({ at: place(e), password: isPassword(e), fresh: isPassword(e) && isNew(e) }));
+    say("");
+  }, true);
+  // Typing leaves only the names that begin so, and none once there is some of a password: what is offered lies
+  // over the next field.
+  listen.call(doc, "input", (ev) => {
+    if (!ev.isTrusted || !focused || ev.target !== focused) return;
+    const typed = valueOf.get.call(focused);
+    if (isPassword(focused) && typed) send("blur", "");
+    else say(typed);
   }, true);
   const gone = () => { if (focused) { focused = null; send("blur", ""); } };
   listen.call(doc, "focusout", gone, true);

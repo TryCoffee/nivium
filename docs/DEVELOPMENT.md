@@ -150,7 +150,10 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
       `Services.console.registerListener` makes visible: without `SidebarController`, extensions with a shortcut for
       the sidebar start halfway.
     - Missing: the sidebar, bookmarks, history, sessions, the address bar's keywords, developer tools, themes.
-  - Missing: saved passwords, camera and other permissions, server logins (Basic), links to other programs
+  - **Login forms:** `logins.sys.mjs` runs Chromium's `logins.js` beside a page, once it has a password field. The
+    saved logins stay with the browser; the one picked goes to the helper with the origin it was picked for, and into the
+    page only if that is still on screen.
+  - Missing: camera and other permissions, server logins (Basic), links to other programs
     (`mailto:`), printing, DRM, link cleaning.
 - `ui/src/remote.rs`: the helper processes, over `engines/protocol.rs` (JSON lines). Each view is a window in our compositor,
   like Chromium's. One process for normal tabs, one for private ones, started when needed; a crash takes down only that
@@ -194,7 +197,7 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   with a title is a tab an extension opens and becomes a tab of ours (`on_before_browse`). Our tab
   windows have no title either: they are matched in the order asked for, at their first commit.
   Downloads of `.crx` files are left to Chromium's installer.
-- `ui/src/passwords.rs`: the password manager, Chromium pages only. One file,
+- `ui/src/passwords.rs`: the password manager, for Chromium's and Gecko's pages. One file,
   `$XDG_DATA_HOME/browser/passwords`, XChaCha20-Poly1305; the key is in the desktop's keyring (Secret
   Service, `oo7`), made with the first saved password. No keyring, no saving: the passwords page says
   why. `chromium/logins.js` runs in each main frame: it reports where a login field with the keyboard
@@ -530,7 +533,7 @@ In a real page, after that fix, runs interleaved:
   bookmarks (imported ones lose theirs); cursors that are a page's own picture (the arrow stands in).
 - Display scaling other than 1.
 - Gecko: link tracking codes stay in addresses, `mailto:` and other programs' links do nothing, logins that the server
-  itself asks for (HTTP), camera, microphone, location and notifications are refused; no saved passwords, printing; no
+  itself asks for (HTTP), camera, microphone, location and notifications are refused; no printing; no
   extensions in private tabs.
 - macOS: input methods and dead keys in the helper engines. Windows: every engine but Chromium, our own CEF.
 - Linux: Wayland only. Data: `$XDG_DATA_HOME/browser/chromium` (macOS: `~/Library/Application Support/browser`).

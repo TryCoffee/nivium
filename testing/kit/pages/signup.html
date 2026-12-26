@@ -1,0 +1,4 @@
+<!doctype html><title>sign up</title><body style="font:20px sans-serif">
+<form action="/welcome.html" style="position:absolute;left:40px;top:40px">
+<input name=user autocomplete=username style="display:block;font-size:22px;width:400px;margin:10px"><input name=pass type=password autocomplete=new-password style="display:block;font-size:22px;width:400px;margin:10px"><input name=again type=password autocomplete=new-password style="display:block;font-size:22px;width:400px;margin:10px"><button style="font-size:22px;margin:10px">Sign up</button></form>
+<script>addEventListener('submit',e=>{const [user,a,b]=[...new FormData(e.target).values()];navigator.sendBeacon('/log',`signed up ${user}, ${a.length} letters, ${a==b?'the same':'another'} again`)})</script>

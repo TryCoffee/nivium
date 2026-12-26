@@ -26,11 +26,7 @@ quitting() {
   go q plain "until 15 cookie before=; wait 1500; ctrl 16; gone 8" $U/cookie.html; check "nothing left after quitting" "$(wc -l < "$WORK/left")" 0
   go q plain "until 15 ^cookie before=" $U/cookie.html; check "cookie kept over a restart" "$(has 'before=keep=1')" yes
 }
-password() {
-  go p plain "served 15 /login.html; wait 2500; move 260 160; click; wait 300; type me@test.pl; move 260 210; click; wait 300; type hunter2!; key 28; wait 2500; move 352 219; click; wait 2500; ctrl 38; wait 300; type $U/login.html; key 28; wait 3000; move 260 160; click; wait 1200; move 300 225; click; wait 800; key 28; wait 3000" $U/login.html
-  check "password saved and filled" "$(count 'form sent me@test.pl / hunter2!')" 2
-  check "password file sealed" "$(grep -c hunter "$WORK/data-p/browser/passwords")" 0
-}
+password() { password_in plain p; }
 unsaved() {
   go a plain "until 15 daily loaded; wait 800; move 310 147; click; wait 400; ctrl 19; wait 1500; key 28; wait 2500; move 100 240; press; wait 200; move 120 270; wait 100; move 140 310; wait 100; move 160 350; wait 300; release; wait 3000" $U/daily.html
   check "unsaved changes: asked, then reloaded" "$(count 'daily loaded')" 2; check "dragging in a page" "$(has 'dropped dragged')" yes

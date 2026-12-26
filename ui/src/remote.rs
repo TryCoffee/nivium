@@ -10,6 +10,7 @@ pub mod protocol;
 
 use crate::downloads::{Download, State};
 use crate::engine::{Command, DialogKind, EngineKind, Event, Extension, ExtensionButton, ExtensionIcon, ExtensionMore, Manage, MenuItem, ViewId};
+use crate::passwords;
 use crate::pick::{self, Kind, Wanted};
 use iced::futures::channel::mpsc;
 use protocol::{FromHelper, ToHelper};
@@ -78,11 +79,15 @@ fn pipe(mut to: ChildStdin, engine: EngineKind) -> std::io::Result<Pipe> {
     Ok(pipe)
 }
 
+/// The origin of the login field that had the keyboard last, for each view.
+type LoginFields = Arc<Mutex<HashMap<u64, String>>>;
+
 struct Helper {
     child: Child,
     to: Pipe,
     /// Its open views; told if it dies.
     views: Arc<Mutex<HashSet<ViewId>>>,
+    logins: LoginFields,
     _folders: Folders,
 }
 
@@ -190,17 +195,18 @@ impl Helper {
             .map_err(|e| e.to_string())?;
         let to = pipe(child.stdin.take().unwrap(), engine).map_err(|e| e.to_string())?;
         let views: Arc<Mutex<HashSet<ViewId>>> = Arc::default();
+        let logins = LoginFields::default();
         let from = BufReader::new(child.stdout.take().unwrap());
         #[cfg(target_os = "macos")]
         let group = child.id() as i32;
         std::thread::Builder::new()
             .name(format!("from-{}", engine.name()))
             .spawn({
-                let (to, views, uploads) = (to.clone(), views.clone(), folders.uploads.clone());
+                let (to, views, uploads, logins) = (to.clone(), views.clone(), folders.uploads.clone(), logins.clone());
                 move || {
                     for line in from.lines().map_while(Result::ok) {
                         match serde_json::from_str(&line) {
-                            Ok(message) => receive(message, (engine, private), &to, &events, &uploads),
+                            Ok(message) => receive(message, (engine, private), &to, &events, &uploads, &logins),
                             Err(e) => eprintln!("{}: not understood ({e})", engine.name()),
                         }
                     }
@@ -216,7 +222,7 @@ impl Helper {
                 }
             })
             .map_err(|e| e.to_string())?;
-        let helper = Self { child, to, views, _folders: folders };
+        let helper = Self { child, to, views, logins, _folders: folders };
         helper.configure(rules);
         Ok(helper)
     }
@@ -300,7 +306,7 @@ fn hex(text: &str) -> Vec<u8> {
     (0..text.len() / 2).filter_map(|i| u8::from_str_radix(text.get(2 * i..2 * i + 2)?, 16).ok()).collect()
 }
 
-fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe, events: &mpsc::UnboundedSender<(ViewId, Event)>, uploads: &Path) {
+fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe, events: &mpsc::UnboundedSender<(ViewId, Event)>, uploads: &Path, logins: &LoginFields) {
     let (view, event) = match message {
         FromHelper::Url(v, url) => (v, Event::Url(url)),
         FromHelper::Title(v, title) => (v, Event::Title(title)),
@@ -329,6 +335,18 @@ fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe
             (view, Event::Connection(encrypted.then(|| Box::new(connection))))
         }
         FromHelper::Link(v, address) => return crate::chromium::label::hover(ViewId(v), address),
+        FromHelper::LoginField { view, origin, at, typed, fresh } => {
+            let Some(site) = passwords::origin(&origin) else { return };
+            let names = passwords::names(&site, &typed);
+            logins.lock().unwrap().insert(view, origin);
+            (view, Event::LoginField { origin: site, at, names, fresh })
+        }
+        FromHelper::LoginFieldGone(v) => (v, Event::LoginFieldGone),
+        FromHelper::LoginSent { view, origin, username, password } => {
+            let Some(origin) = passwords::origin(&origin) else { return };
+            let Some(update) = passwords::news(&origin, &username, &password) else { return };
+            (view, Event::LoginSent { origin, username, password, update })
+        }
         FromHelper::Blocked(v, n) => (v, Event::Blocked(n)),
         FromHelper::Menu { view, id, at, items } => {
             let items = items
@@ -496,6 +514,19 @@ impl Remotes {
             Command::StopFind if gecko => ToHelper::StopFind(v),
             Command::Extension(id) if gecko => ToHelper::Extension(v, id),
             Command::DismissPopups if gecko => ToHelper::Dismiss(v),
+            Command::FillLogin(name) if gecko => {
+                let Some(origin) = helper.logins.lock().unwrap().get(&v).cloned() else { return };
+                let password = match &name {
+                    Some(name) => {
+                        let Some(site) = passwords::origin(&origin) else { return };
+                        let Some(login) = passwords::for_origin(&site).into_iter().find(|l| l.username == *name) else { return };
+                        passwords::used(&site, name);
+                        login.password
+                    }
+                    None => passwords::generate(),
+                };
+                ToHelper::Login { view: v, origin, username: name, password }
+            }
             Command::Navigate(url) => ToHelper::Navigate(v, url),
             Command::Back => ToHelper::Back(v),
             Command::Forward => ToHelper::Forward(v),
@@ -506,6 +537,7 @@ impl Remotes {
             Command::Reply(id, text) => ToHelper::Answered { view: v, id, text },
             Command::Close => {
                 helper.views.lock().unwrap().remove(&view);
+                helper.logins.lock().unwrap().remove(&v);
                 #[cfg(target_os = "macos")]
                 PIPES.lock().unwrap().remove(&view);
                 if let Some(chromium) = crate::chromium::get() {

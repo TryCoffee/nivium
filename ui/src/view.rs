@@ -33,6 +33,11 @@ const MIN_TAB_WIDTH: f32 = 64.0;
 const GAP: f32 = 8.0;
 pub const PAGE_RADIUS: f32 = 16.0;
 
+/// All of the window under an open menu: a press there closes the menu, and does nothing else.
+fn outside<'a>(close: Message) -> Element<'a, Message> {
+    mouse_area(space().width(Fill).height(Fill)).on_press(close.clone()).on_right_press(close.clone()).on_middle_press(close).boxed()
+}
+
 impl Browser {
     pub fn view<'a>(&'a self, app: &'a Shared) -> Element<'a, Message> {
         let look = app.look();
@@ -60,10 +65,12 @@ impl Browser {
         };
         let body = container(body).width(Fill).height(Fill);
         let body = if look.glass { glass::window(body).boxed() } else { body.boxed() };
-        let body = match &self.tab_menu {
-            Some(menu) => stack![body, self.tab_menu(look, menu)].boxed(),
-            None => body,
+        let menu = match &self.tab_menu {
+            Some(menu) => Some(self.tab_menu(look, menu)),
+            None => self.field_menu.is_some().then(|| outside(Message::CloseFieldMenu)),
         };
+        // The same shape with and without: text fields keep their state.
+        let body = stack![body, menu].boxed();
         let body = if self.maximized || self.fullscreen || cfg!(target_os = "macos") { body } else { stack![body, resize_edges()].boxed() };
         container(body).id(self.root.clone()).boxed()
     }
@@ -121,8 +128,7 @@ impl Browser {
         .spacing(1);
         let width = 220.0;
         let left = menu.at.x.min(self.size.width - width - 4.0).max(0.0);
-        let outside = mouse_area(space().width(Fill).height(Fill)).on_press(Message::ClosePopup).on_right_press(Message::ClosePopup);
-        stack![outside, container(motion::drop_in(look, container(list).padding(4).width(width).style(look.popup()).boxed(), look.popup_radius())).padding(Padding { top: menu.at.y + 4.0, right: 0.0, bottom: 0.0, left })].boxed()
+        stack![outside(Message::ClosePopup), container(motion::drop_in(look, container(list).padding(4).width(width).style(look.popup()).boxed(), look.popup_radius())).padding(Padding { top: menu.at.y + 4.0, right: 0.0, bottom: 0.0, left })].boxed()
     }
 
     /// The tabs in a column on the left, with an edge that changes its width.

@@ -94,7 +94,7 @@ pub fn answer(shared: &Shared, view: ViewId, browser: &Browser, frame: &Frame, m
     match kind.as_str() {
         "focus" => {
             let Some(at) = data["at"].as_array().and_then(|a| a.iter().map(|v| v.as_i64().map(|v| v as i32)).collect::<Option<Vec<_>>>()) else { return true };
-            let names = passwords::for_origin(&origin).into_iter().map(|l| l.username).collect();
+            let names = passwords::names(&origin, data["typed"].as_str().unwrap_or_default());
             let fresh = data["fresh"].as_bool().unwrap_or(false);
             if let Some(v) = shared.views.lock().unwrap().get_mut(&view) {
                 v.login_frame = Some(frame.clone());

@@ -33,6 +33,8 @@ pub enum ToHelper {
     Extension(u64, String),
     /// Closes an extension's popup.
     Dismiss(u64),
+    /// A login the user picked for the field of a [`FromHelper::LoginField`] of this origin; without a name: a new password.
+    Login { view: u64, origin: String, username: Option<String>, password: String },
     Manage { id: String, what: Manage },
     /// For a [`FromHelper::Page`]: CSS (a rule per line), whether to report (more) class names and ids, the
     /// rules that are no CSS, and the script to run before any of the page's.
@@ -106,6 +108,12 @@ pub enum FromHelper {
     Connection { view: u64, protocol: String, chain: Vec<String>, mixed: bool, problem: Option<Problem> },
     /// Where the link under the pointer leads, or nothing.
     Link(u64, String),
+    /// A login field has the keyboard, at this box on the page, in pixels. `typed`: the beginning of a name. `fresh`: it
+    /// wants a new password.
+    LoginField { view: u64, origin: String, at: [i32; 4], typed: String, fresh: bool },
+    LoginFieldGone(u64),
+    /// What a login form sends.
+    LoginSent { view: u64, origin: String, username: String, password: String },
     /// How many hosts were blocked on the page.
     Blocked(u64, u32),
     /// The page opened a dropdown or a menu, which the browser draws: at this box on the page, in

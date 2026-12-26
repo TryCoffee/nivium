@@ -230,6 +230,12 @@ pub fn for_origin(origin: &str) -> Vec<Login> {
     found
 }
 
+/// The names of a page's logins that begin with what has been typed.
+pub fn names(origin: &str, typed: &str) -> Vec<String> {
+    let typed = typed.to_lowercase();
+    for_origin(origin).into_iter().map(|l| l.username).filter(|n| n.to_lowercase().starts_with(&typed)).collect()
+}
+
 pub fn all() -> Vec<Login> {
     let mut all = STORE.lock().unwrap().book.logins.clone();
     all.sort_by(|a, b| (&a.origin, &a.username).cmp(&(&b.origin, &b.username)));

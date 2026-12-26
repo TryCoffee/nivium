@@ -30,11 +30,12 @@ tab_menu() {
 }
 field_menu() {
   local open="move 900 66; rclick; wait 500" pick="tap 850 80 300 300" page="move 300 160; click; wait 200"
-  go a http "until 15 mods loaded; wait 800; $open; shot @/open.raw; $pick Copy; wait 300; $(mark copied); $page; ctrl 47; wait 400; $open; $pick Cut; wait 400; shot @/cut.raw; $open; $pick Paste; wait 300; $open; $pick Select all; wait 300; type zebra; wait 400; shot @/typed.raw; $page; key 14; wait 300; $(mark cut); ctrl 30; type ${U#http://}/mods.html?go; ctrl 30; ctrl 46; wait 300; $open; $pick Paste and go; until 10 2x mods loaded; wait 500; shot @/went.raw; $open; move 1500 1000; click; wait 400; shot @/page.raw; $open; move 1500 1000; rclick; wait 400; shot @/right.raw; key 1; $open; key 1; wait 400; shot @/escape.raw" "$(M)"
+  go a http "until 15 mods loaded; wait 800; $open; shot @/open.raw; $pick Copy; wait 300; $(mark copied); $page; ctrl 47; wait 400; $open; $pick Cut; wait 400; shot @/cut.raw; $open; $pick Paste; wait 300; $open; $pick Select all; wait 300; type zebra; wait 400; shot @/typed.raw; $page; key 14; wait 300; $(mark cut); ctrl 30; type ${U#http://}/mods.html?go; ctrl 30; ctrl 46; wait 300; $open; $pick Paste and go; until 10 2x mods loaded; wait 500; shot @/went.raw; $(mark closing); $open; move 1500 1000; click; wait 400; shot @/page.raw; $(mark closed); click; wait 300; $(mark next); $open; move 1500 1000; rclick; wait 400; shot @/right.raw; key 1; $open; key 1; wait 400; shot @/escape.raw" "$(M)"
   check "the address field's menu opens" "$(reads open 'Paste and go')" 1
   check "Copy there, pasted into the page: the whole address" "$(between copied cut | grep -a '^keydown Backspace' | cut -d' ' -f6)" "$(M)"
   check "Cut leaves nothing in the field; Paste and Select all, then typing: only that is in it" "$(reads cut 'enter an address') $(python3 "$K/screen.py" text "$WORK/typed.raw" 138 50 300 30 | grep -oi zebra)" "1 zebra"
   check "Paste and go" "$(grep -c 'mods.html?go' "$WORK/log.served") $(times 'mods loaded')" "1 2"
+  check "the click that closes it is not the page's, the next one is" "$(between closing closed | grep -c '^click') $(between closed next | grep -c '^click')" "0 1"
   check "it closes: by a click on the page, a right click, Escape" "$(for s in page right escape; do reads $s 'Paste and go'; done | tr '\n' ' ')" "0 0 0 "
 }
 field_menus() {   # the other fields: find bar, a bookmark's name (a box over the page), the settings' search

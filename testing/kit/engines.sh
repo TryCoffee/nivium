@@ -2,7 +2,7 @@
 # Gecko and Ladybird, the engines that run as helpers: what each can do, in normal and private tabs.
 # usage: [WORK=dir] [B=browser] [JOBS=n] engines.sh. Exit code: how many failed.
 . "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"
-engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find gk_signin gk_certificate gk_extension held held_lady plain plain_lady back back_lady gk_size gk_size_glass size size_lady gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_lady lady_kept lady_private"
+engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find gk_signin gk_password gk_certificate gk_extension held held_lady plain plain_lady back back_lady gk_size gk_size_glass size size_lady gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_lady lady_kept lady_private"
 # Every run ends by quitting: killed with the browser, Gecko aborts, which counts as a crash.
 bye="ctrl 16; gone 8"
 gk_trackers() { go a gecko "until 20 11x =(blocked|LOADED)$; wait 300; $bye" $U/trackers.html; check "Gecko: trackers blocked, also in workers and frames" "$(count '=blocked')" 9; check "Gecko: other scripts load" "$(has 'jquery)=LOADED') $(has 'own script=LOADED')" "yes yes"; }
@@ -42,6 +42,10 @@ gk_signin() {
   check "Gecko: sign-in windows" "$(paste -sd'|' "$WORK/log")" "shop ready|window given|popup opened, opener true|shop heard token from its window|window closed|written written|plain opened, opener false"
 }
 # A site whose certificate nobody vouches for: the engine warns, the lock says so, too, and also after going on regardless.
+gk_password() {
+  password_in gecko a "Gecko: "
+  check "Gecko: no password in what the helper says" "$(grep -ac hunter "$WORK/run.app.log")" 0
+}
 gk_certificate() {
   rm -f "$WORK/port-tls"; python3 "$K/tls.py" "$WORK" "$WORK/log" "$WORK/port-tls" & local tls=$! lock="move 196 66; click; wait 700"
   for _ in $(seq 200); do [ -s "$WORK/port-tls" ] && break; sleep .05; done

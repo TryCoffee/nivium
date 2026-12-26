@@ -203,6 +203,11 @@ export function register(tell) {
     parent: { esModuleURI: `${HERE}hideParent.sys.mjs` },
     child: { esModuleURI: `${HERE}hide.sys.mjs`, events: { DOMDocElementInserted: {} } },
   });
+  ChromeUtils.registerWindowActor("NiviumLogins", {
+    messageManagerGroups: ["browsers"],
+    parent: { esModuleURI: `${HERE}logins.sys.mjs` },
+    child: { esModuleURI: `${HERE}logins.sys.mjs`, events: { DOMFormHasPassword: {}, DOMInputPasswordAdded: {} } },
+  });
   ChromeUtils.registerWindowActor("NiviumVary", { ...page, child: { esModuleURI: `${HERE}vary.sys.mjs`, events: { DOMWindowCreated: {} } } });
   Services.ppmm.loadProcessScript(`${HERE}workers.js`, true);
   ChromeUtils.registerWindowActor("NiviumFullscreen", {
