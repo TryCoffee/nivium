@@ -58,7 +58,6 @@ else
 fi
 missing=$(for f in $lib/browser $lib/*.so*; do ldd $f 2>/dev/null | grep "not found"; done | sort -u)
 [ -z "$missing" ] && ok "$how: no library missing" || bad "$how: missing $missing"
-helper=$(ldd -r $lib/browser-servo 2>/dev/null | sed -n "s/^[[:space:]]*\(.*\) => not found/\1/p; s/^undefined symbol: \([^[:space:]]*\).*/\1/p" | sort -u | head -3 | tr "\n" " "); [ -z "$helper" ] || echo "NOTE  $NAME: Servo tabs lack $helper"
 cat > /tmp/run.sh <<END
 export XDG_RUNTIME_DIR=/tmp/rt HOME=/home/tester WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
 mkdir -p -m 700 /tmp/rt; /tmp/sway --unsupported-gpu -c /dev/null > /tmp/sway.log 2>&1 &

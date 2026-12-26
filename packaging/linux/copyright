@@ -18,9 +18,3 @@ License: BSD-3-Clause and others
  The Chromium Embedded Framework, built from source with the changes in engines/cef of Nivium's
  source. Its licence: /usr/share/doc/nivium/CEF-LICENSE.txt. The licences of Chromium and the
  projects it contains: /usr/share/doc/nivium/CHROMIUM-CREDITS.html.
-
-Files: usr/lib/nivium/browser-servo
-Copyright: The Servo Project Developers; TryCoffee
-License: GPL-3.0-only and MPL-2.0
- The Servo engine (MPL-2.0), with the changes in engines/servo/servo.patch of Nivium's source
- (MPL-2.0, as Servo), in a helper program of Nivium (GPL-3.0-only).

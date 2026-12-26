@@ -14,9 +14,7 @@ depends=()
 replaces=(the-browser)
 conflicts=(the-browser)
 provides=("the-browser=$pkgver")
-optdepends=('gst-plugins-base: audio and video in Servo tabs'
-            'gst-plugins-good: more audio and video formats in Servo tabs'
-            'xdg-utils: making it the default browser')
+optdepends=('xdg-utils: making it the default browser')
 options=(!strip !debug)
 source=("nivium-$pkgver-root.tar")
 sha256sums=('SKIP')

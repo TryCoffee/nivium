@@ -1,7 +1,7 @@
 #!/bin/bash
-# Runs inside the build image (Dockerfile.build, see build.sh): builds the browser and its Servo helper once,
-# and lays out what every package installs.
-#   /src   the source tree (read-only; engines/servo/patched laid out by patch.sh beforehand)
+# Runs inside the build image (Dockerfile.build, see build.sh): builds the browser once, and lays out
+# what every package installs.
+#   /src   the source tree (read-only)
 #   /cef   our CEF build: Release/, Resources/, include/ ... (read-only)
 #   /ladybird  Ladybird's engine as packaging/ladybird/build.sh lays it out (read-only)
 #   /gecko     Gecko as engines/gecko/layout.sh lays it out (read-only)
@@ -17,16 +17,12 @@ printf '{"type":"minimal","name":"cef_binary_158.0.7","sha1":""}\n' > "$CEF_PATH
 
 cd /src
 CARGO_TARGET_DIR=/target/ui nice cargo build --release --locked
-CARGO_TARGET_DIR=/target/servo nice cargo build --release --locked --manifest-path engines/servo/Cargo.toml
 
 root=/out/root; lib=$root/usr/lib/nivium
 rm -rf /out/root /out/debug; mkdir -p "$lib/locales" /out/debug "$root/usr/bin"
-# The programs, without their debug information; that goes into debug/, found by its build id.
-for p in /target/ui/release/browser /target/servo/release/browser-servo; do
-    name=$(basename "$p")
-    objcopy --only-keep-debug --compress-debug-sections=zstd "$p" "/out/debug/$name.debug"
-    objcopy --strip-debug --strip-unneeded --add-gnu-debuglink="/out/debug/$name.debug" "$p" "$lib/$name"
-done
+# The program, without its debug information; that goes into debug/, found by its build id.
+objcopy --only-keep-debug --compress-debug-sections=zstd /target/ui/release/browser /out/debug/browser.debug
+objcopy --strip-debug --strip-unneeded --add-gnu-debuglink=/out/debug/browser.debug /target/ui/release/browser "$lib/browser"
 # Chromium's engine as our CEF build has it. Its function names (half of its size) go into debug/ as well.
 objcopy --only-keep-debug /cef/Release/libcef.so /out/debug/libcef.so.debug
 objcopy --strip-unneeded --add-gnu-debuglink=/out/debug/libcef.so.debug /cef/Release/libcef.so "$lib/libcef.so"
@@ -34,7 +30,7 @@ cp /cef/Release/{libvk_swiftshader.so,libvulkan.so.1,vk_swiftshader_icd.json,v8_
 strip --strip-unneeded "$lib/libvk_swiftshader.so" "$lib/libvulkan.so.1" "$lib/chrome-sandbox"
 cp /cef/Resources/{icudtl.dat,resources.pak,chrome_100_percent.pak,chrome_200_percent.pak} "$lib/"
 cp /cef/Resources/locales/*.pak "$lib/locales/"
-chmod 755 "$lib"/browser "$lib"/browser-servo "$lib"/*.so* "$lib"/chrome-sandbox
+chmod 755 "$lib"/browser "$lib"/*.so* "$lib"/chrome-sandbox
 chmod 644 "$lib"/*.json "$lib"/*.bin "$lib"/*.dat "$lib"/*.pak "$lib"/locales/*.pak
 ln -s ../lib/nivium/browser "$root/usr/bin/nivium"
 
@@ -80,7 +76,7 @@ needs "$lib" "$lib/gecko" | sort -u - /out/needed-gecko.txt > /out/needed.txt
 # Those we bring ourselves, for all but Gecko.
 find "$lib" -path "$lib/gecko" -prune -o -name '*.so*' -printf '%f\n' | sort -u > /out/bundled.txt
 # The oldest C library the programs run on.
-for f in "$lib"/browser "$lib"/browser-servo "$lib"/*.so* "$lib"/ladybird/{bin,libexec}/* "$lib"/ladybird/lib/*.so* "$lib"/gecko/engine/{firefox-bin,*.so}; do
+for f in "$lib"/browser "$lib"/*.so* "$lib"/ladybird/{bin,libexec}/* "$lib"/ladybird/lib/*.so* "$lib"/gecko/engine/{firefox-bin,*.so}; do
     [ -f "$f" ] || continue
     echo "$(basename "$f") $(objdump -T "$f" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)"
 done > /out/glibc.txt

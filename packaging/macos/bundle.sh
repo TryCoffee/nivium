@@ -62,9 +62,6 @@ if [ -d "$repo/target-pkg/ladybird/mac" ]; then
     cp -R "$repo/target-pkg/ladybird/mac/Ladybird.app" "$repo/target-pkg/ladybird/mac/browser-ladybird" "$helpers/"
     cp "$repo/target-pkg/ladybird/mac/LICENSES.txt" "$licenses/Ladybird.txt"
 fi
-if [ -x "$repo/engines/servo/target-dev/release/browser-servo" ]; then
-    strip -S -x -o "$helpers/browser-servo" "$repo/engines/servo/target-dev/release/browser-servo"
-fi
 # Programs name the folders they were compiled in, for messages about failures: whose computer that was is nobody's
 # business. As many x as the name has letters, so nothing in the files moves.
 grep -rlaF "$HOME/" "$app" | while read -r file; do

@@ -1,6 +1,6 @@
-# Builds the Linux packages with the same scripts as a local build (packaging/linux/build.sh: the browser and
-# its Servo helper compiled once in a Debian 13 container, then packed four ways; smoke-test.sh installs each
-# on fresh containers and starts it in an invisible desktop). On a v* tag, attaches them to a draft release.
+# Builds the Linux packages with the same scripts as a local build (packaging/linux/build.sh: the browser
+# compiled once in a Debian 13 container, then packed four ways; smoke-test.sh installs each on fresh containers
+# and starts it in an invisible desktop). On a v* tag, attaches them to a draft release.
 #
 # Our CEF build takes hours and 130 GB, more than a runner has, and Ladybird takes long as well: both come
 # from a release of this repository tagged `cef`, as `cef-VERSION.tar.zst` (a tar of the dist-fp/cef_binary_*
@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Room on the disk (Servo's build takes about 15 GB)
+      - name: Room on the disk
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
       - name: Our CEF and Ladybird builds
         env:

@@ -1,8 +1,8 @@
 #!/bin/bash
 # Builds Nivium's Linux packages:
 #   packaging/linux/build.sh [arch|debian|fedora|appimage|all] [OUTDIR]
-# The browser and its Servo helper are compiled once, in a Debian 13 container (the oldest C library of the
-# systems the packages are for), and the same files go into every package. OUTDIR (default dist/) gets the
+# The browser is compiled once, in a Debian 13 container (the oldest C library of the systems the packages are
+# for), and the same files go into every package. OUTDIR (default dist/) gets the
 # packages, nivium-VERSION-debug.tar.zst (the programs' debug data) and build/ (the laid-out tree).
 # Needs docker and our own CEF build: CEF=DIR (default: the one ./cef points to, see setup-cef.sh).
 # The images (nivium-build, -arch, -fedora) are built on first use; cargo's downloads and the build
@@ -24,7 +24,6 @@ image() { no_game; docker build -q --network host -t "nivium-$1" -f "$here/Docke
 
 # The programs, once; build/root is the tree all packages install.
 compile() {
-    "$root/engines/servo/patch.sh"
     image build
     mkdir -p "$root/target-pkg/cargo" "$root/target-pkg/build" "$out/build"
     # Ladybird, unless a built one is named (LADYBIRD=DIR).

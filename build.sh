@@ -1,7 +1,6 @@
 #!/bin/sh
-# Builds the browser and its engine helpers, and puts the helpers next to it, where it looks for them.
-# Close the browser first: its program file is replaced. The first build of Servo takes a while
-# (about 8 minutes on 16 cores, 3 GB).
+# Builds the browser and lays out Gecko next to it, where it looks for it. Close the browser first: its program file is
+# replaced.
 set -eu
 cd "$(dirname "$0")"
 if pgrep -f "^$PWD/target/release/browser" > /dev/null; then
@@ -9,6 +8,5 @@ if pgrep -f "^$PWD/target/release/browser" > /dev/null; then
     exit 1
 fi
 cargo build --release
-engines/servo/patch.sh
-cargo build --release --manifest-path engines/servo/Cargo.toml
-cp --reflink=auto engines/servo/target/release/browser-servo target/release/
+engines/gecko/layout.sh target/gecko
+ln -sfn ../gecko/browser-gecko target/release/browser-gecko

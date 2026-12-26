@@ -48,13 +48,12 @@ if [ -n \"\$APPIMAGE_FILE\" ]; then
     cp /pkg/\$APPIMAGE_FILE /home/tester/app.AppImage; chmod 755 /home/tester/app.AppImage
     run='/home/tester/app.AppImage --appimage-extract-and-run'
 else
-    missing=\$(for f in \$lib/browser \$lib/browser-servo \$lib/*.so* \$lib/ladybird/bin/* \$lib/ladybird/libexec/* \$lib/ladybird/lib/*.so*; do [ -f \$f ] || continue; ldd \$f | grep 'not found' | sed \"s,^,\$f: ,\"; done
+    missing=\$(for f in \$lib/browser \$lib/*.so* \$lib/ladybird/bin/* \$lib/ladybird/libexec/* \$lib/ladybird/lib/*.so*; do [ -f \$f ] || continue; ldd \$f | grep 'not found' | sed \"s,^,\$f: ,\"; done
         # Gecko opens its own ones by itself; the system's must be there.
         for f in \$lib/gecko/engine/firefox-bin \$lib/gecko/engine/*.so; do LD_LIBRARY_PATH=\$lib/gecko/engine ldd \$f | grep 'not found' | sed \"s,^,\$f: ,\"; done)
     [ -z \"\$missing\" ] && ok 'no library missing' || bad \"missing libraries: \$missing\"
     # Started by hand, they say what they are, with all their libraries loaded.
     /usr/lib/nivium/ladybird/bin/browser-ladybird 2>&1 | grep -q 'usage: browser-ladybird' && ok 'Ladybird starts' || bad 'Ladybird'
-    \$lib/browser-servo 2>&1 | grep -q 'part of the browser' && ok 'Servo starts' || bad 'Servo'
     HOME=/tmp \$lib/gecko/engine/firefox-bin -app \$lib/gecko/engine/nivium/application.ini --version 2>&1 | grep -q 'Nivium' && ok 'Gecko starts' || bad 'Gecko'
     [ \"\$(stat -c '%a %U' \$lib/chrome-sandbox)\" = '4755 root' ] && ok 'chrome-sandbox is setuid root' || bad \"chrome-sandbox: \$(stat -c '%a %U' \$lib/chrome-sandbox)\"
     [ \"\$(readlink -f /usr/bin/nivium)\" = \$lib/browser ] && ok '/usr/bin/nivium' || bad '/usr/bin/nivium'

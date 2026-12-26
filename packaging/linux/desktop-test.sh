@@ -32,7 +32,7 @@ go a plain "until 20 cookie; wait 1500; do @/sandbox; shot @/chromium.raw" "$U/c
 sort "$WORK/sandboxed" | uniq -c
 check "a page loads in Chromium" "$(times 'cookie before')" 1
 check "Chromium's page processes are sandboxed" "$(grep -c 'seccomp=2 pidns=own' "$WORK/sandboxed" | sed 's/^[1-9][0-9]*$/yes/')" yes
-for e in servo:Servo lady:Ladybird gecko:Gecko; do
+for e in lady:Ladybird gecko:Gecko; do
   go a ${e%:*} "until 30 cookie; wait 1000; shot @/${e%:*}.raw" "$U/cookie.html?${e%:*}"
   check "a page loads in ${e#*:}" "$(times 'cookie before')" 1
 done

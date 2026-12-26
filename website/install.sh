@@ -183,7 +183,7 @@ debian_install() {
         # What the package would have brought, by Ubuntu 24.04's names (older ones lack the glibc for it anyway).
         root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libnss3 libnspr4 libasound2t64 libcups2t64 libatk-bridge2.0-0t64 \
             libatspi2.0-0t64 libgbm1 libegl1 libsqlite3-0 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libpango-1.0-0 libcairo2 \
-            libgstreamer-gl1.0-0 libgstreamer-plugins-bad1.0-0 > "$tmp/apt.log" 2>&1 || true
+            > "$tmp/apt.log" 2>&1 || true
         appimage_install; return
     fi
     step "Installing"

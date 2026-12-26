@@ -2,7 +2,6 @@
 /cef
 /target-fp
 /engines/*/target*
-/engines/servo/patched
 __pycache__/
 /dist
 /target-pkg

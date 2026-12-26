@@ -46,12 +46,12 @@ Installed-Size: $(du -sk --exclude=DEBIAN "$d" | cut -f1)
 Depends: $deps
 Breaks: the-browser (<< 0.1.3)
 Replaces: the-browser (<< 0.1.3)
-Recommends: gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, libavcodec62 | libavcodec61 | libavcodec60, xdg-utils
+Recommends: libavcodec62 | libavcodec61 | libavcodec60, xdg-utils
 Section: web
 Priority: optional
 Homepage: $url
 Description: $summary
- Chromium for the sites that need it, Ladybird, Gecko or Servo where you prefer them, chosen per site;
+ Chromium for the sites that need it, Ladybird or Gecko where you prefer them, chosen per site;
  ads and trackers blocked before they load. For Linux with a Wayland desktop.
 EOF
     dpkg-deb --root-owner-group -Zzstd -z19 --build "$d" "/out/nivium_${v}_amd64.deb"

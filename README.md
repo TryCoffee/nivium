@@ -18,11 +18,11 @@
   <img src="docs/images/hero.png" alt="Nivium's start page, its tabs opening at the side, the engine menu and the filter lists" width="100%">
 </p>
 
-- **Your engine, per site.** Chromium, Ladybird, Gecko or Servo, switched from the address bar. Nivium remembers
+- **Your engine, per site.** Chromium, Ladybird or Gecko, switched from the address bar. Nivium remembers
   your choice.
 - **Private by default.** Ads and trackers are blocked with uBlock Origin's lists, and nothing calls Google behind
   your back. Other sites' cookies are refused and pages load over HTTPS only (not in Ladybird tabs yet).
-- **A different fingerprint for every site,** in tabs of all four engines, so sites cannot match you up by your computer.
+- **A different fingerprint for every site,** in tabs of all three engines, so sites cannot match you up by your computer.
 - **Made to feel instant.** Pages go straight to your desktop, without a copy in between.
 - **Sync over a server of your own.** Bookmarks, settings and open tabs on all your computers, encrypted, without an
   account. [Run one](docs/SYNC.md) in a few minutes.
@@ -47,7 +47,7 @@ and installs the AppImage anywhere else. To remove it, end the command with `| s
 takes [one more step](docs/INSTALL.md#macos).
 
 > [!IMPORTANT]
-> **This is early software.** Ladybird, Gecko (the engine of Firefox) and Servo are experimental, as is the macOS
+> **This is early software.** Ladybird and Gecko (the engine of Firefox) are experimental, as is the macOS
 > version. A Windows version is being tested.
 
 > [!NOTE]
@@ -67,6 +67,6 @@ You need Rust, the usual build tools and the Chromium Embedded Framework (Arch's
 
 ## License
 
-[GPL-3.0-only](LICENSE). The patches in `engines/` also stay under the licenses of what they change: Chromium and CEF
-(BSD-3-Clause) and Servo (MPL-2.0). Filter lists and uBlock Origin's scripts are not part of this repository; the
+[GPL-3.0-only](LICENSE). The patches in `engines/cef` also stay under the license of what they change, Chromium and CEF
+(BSD-3-Clause), and `engines/gecko/app/content/ext` under that of the code it follows, Mozilla's (MPL-2.0). Filter lists and uBlock Origin's scripts are not part of this repository; the
 browser downloads them. Gecko comes as Mozilla has built it (MPL-2.0); Nivium is not made or endorsed by Mozilla.
