@@ -1,7 +1,7 @@
 #!/bin/bash
 # How long quitting takes (Ctrl+Q until the process is gone), and whether Chromium ended by itself.
 . "$(dirname "$(realpath "$0")")/lib.sh"; serve; trap unserve EXIT
-for c in plain plain servo; do
+for c in ${CONFIGS:-plain plain servo gecko}; do
   rm -rf "$WORK/data-t"; go t $c "wait 100" $U/ok.js   # the first start makes the profile
   ( # The window's own note that it is closing marks the moment.
     for i in $(seq 1500); do grep -q closing "$WORK/data-t/browser/lock" 2>/dev/null || break; sleep .02; done
