@@ -9,6 +9,10 @@ leave_tab() {   # in a new profile
   fresh=l leave "$there; $write; $W; wait 900; shot @/l1.raw; $ESC; wait 600; move 300 160; click; type d; wait 500; $W; wait 900; $ENTER; wait 900; shot @/l2.raw; wait 3000" $U/unsaved.html
   check "asked, stayed, the text is kept" "$(times 'typed abcd')" 1; check "asked again, closed" "$(times 'objects') $(times 'gone')" "2 1"
 }
+leave_other() {   # its window gets the keyboard while the question is open: Chromium did not tell the page
+  leave "$there; $write; ctrl 20; wait 500; type ${U#http://}/unsaved.html?n=b; key 28; until 10 b loaded; wait 1000; mtap 0 0 200 46 unsaved; wait 900; $ESC; wait 600; type d; wait 500" $U/unsaved.html
+  check "closed from another tab, stayed: typing goes on" "$(times 'a typed abcd')" 1
+}
 leave_untouched() { leave "$there; $W; wait 900; shot @/l3.raw; wait 3000" $U/unsaved.html; check "nothing typed: closed at once" "$(times 'objects') $(times 'gone')" "0 1"; }
 leave_quit() {
   leave "$there; $write; $(tab b); $X; wait 1500; shot @/l4.raw; $ESC; wait 2500; shot @/l5.raw; $X; wait 1500; $ENTER; gone 7" $U/unsaved.html
@@ -32,7 +36,7 @@ leave_engine() {
   check "another engine: asked, stayed, asked, loaded" "$(times 'unsaved a objects') $(times 'unsaved gecko loaded')" "2 1"
 }
 new="$new leave_tab"; long="leave_three leave_engine leave_again leave_quit $long"
-leave_jobs="leave_tab leave_untouched leave_quit leave_again leave_plain leave_stuck leave_last leave_three leave_engine"
+leave_jobs="leave_tab leave_other leave_untouched leave_quit leave_again leave_plain leave_stuck leave_last leave_three leave_engine"
 leave_sheet() {
   sheet 1100 leave_tab/l1 leave_tab/l2 leave_untouched/l3 leave_quit/l4 leave_quit/l5 leave_again/l6 leave_again/l7 leave_stuck/l8 leave_three/l9 leave_three/l10 leave_engine/l11 leave_engine/l12 leave_engine/l13; mv "$WORK/sheet.png" "$WORK/leave.png"
   echo "Look at $WORK/leave.png: question; new tab; new tab; question over tab a; both tabs; question; question; new tab; question over c; a and c; leave?; address back; Gecko."

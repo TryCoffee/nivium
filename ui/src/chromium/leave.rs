@@ -66,6 +66,11 @@ impl Shared {
             if !leave {
                 // The address bar already showed where it would have gone.
                 let browser = shared.views.lock().unwrap().get(&view).and_then(|v| v.browser.clone());
+                // If its window was given the keyboard while the question was open, the page never heard of it.
+                #[cfg(target_os = "linux")]
+                if let Some(c) = super::get() {
+                    c.compositor.send(super::compositor::ToCompositor::Refocus(view));
+                }
                 shared.still_here(view, browser);
             }
         });

@@ -63,6 +63,8 @@ pub enum ToCompositor {
     Key(ViewId, u32, bool),
     /// The view on screen in this window of the UI's now. It gets the keyboard if the window has it.
     Shown(WindowId, ViewId),
+    /// Takes the keyboard from the view, if it has it, and gives it back.
+    Refocus(ViewId),
     /// The view is no longer on screen: without the keyboard, until it is again.
     Hidden(ViewId),
     /// The desktop gave this window of the UI's the keyboard.
@@ -446,6 +448,14 @@ impl State {
                 self.screen(window).away = false;
                 self.show_page(window);
                 if self.focused.is_none_or(|f| f == window) {
+                    self.active = Some(view);
+                    self.focus();
+                }
+            }
+            ToCompositor::Refocus(view) => {
+                if self.active == Some(view) {
+                    self.active = None;
+                    self.focus();
                     self.active = Some(view);
                     self.focus();
                 }
