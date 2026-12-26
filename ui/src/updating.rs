@@ -116,20 +116,24 @@ fn download(url: &str, part: &Path, tell: &UnboundedSender<State>) -> Result<(),
 
 /// Checks what is on the disk, not what came over the network, and puts it in place.
 fn put(part: &Path, place: &Path, want: &str) -> Result<(), &'static str> {
-    use std::os::unix::fs::PermissionsExt;
     let mut hash = Sha256::new();
     std::fs::File::open(part).and_then(|mut f| std::io::copy(&mut f, &mut hash)).map_err(|_| NOT_PUT)?;
     if hex(&hash.finalize()) != want {
         return Err(NOT_OURS);
     }
     // The old one, if it is still where it was.
-    let mode = std::fs::metadata(place).map_err(|_| NOT_PUT)?.permissions().mode();
-    std::fs::set_permissions(part, PermissionsExt::from_mode(mode | 0o500)).and_then(|()| std::fs::rename(part, place)).map_err(|_| NOT_PUT)
+    #[cfg_attr(windows, allow(unused_mut))]
+    let mut rights = std::fs::metadata(place).map_err(|_| NOT_PUT)?.permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        rights.set_mode(rights.mode() | 0o500);
+    }
+    std::fs::set_permissions(part, rights).and_then(|()| std::fs::rename(part, place)).map_err(|_| NOT_PUT)
 }
 
 /// Starts the new version once this process is gone: two cannot use the profile at once.
 pub fn start_after_this() {
-    use std::os::unix::process::CommandExt;
     let Installed::AppImage(place) = installed() else { return };
     let mut wait = crate::downloads::program("/bin/sh");
     wait.args(["-c", r#"n=0; while kill -0 "$1" 2> /dev/null && [ $n -lt 300 ]; do sleep 0.1; n=$((n + 1)); done; exec "$2""#, "sh", &std::process::id().to_string()]);
@@ -137,7 +141,9 @@ pub fn start_after_this() {
     for old in ["APPIMAGE", "APPDIR", "ARGV0", "OWD"] {
         wait.env_remove(old);
     }
-    if let Err(e) = wait.arg(place).stdin(std::process::Stdio::null()).process_group(0).spawn() {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut wait, 0);
+    if let Err(e) = wait.arg(place).stdin(std::process::Stdio::null()).spawn() {
         eprintln!("the new version could not be started: {e}");
     }
 }

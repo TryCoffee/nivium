@@ -156,6 +156,11 @@ pub fn program(path: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
 
 /// Opens a file or folder with the program the desktop has for it.
 pub fn open(path: &Path) {
+    #[cfg(windows)]
+    if !crate::windows::open(path) {
+        eprintln!("could not open {}", path.display());
+    }
+    #[cfg(unix)]
     match program(if cfg!(target_os = "macos") { "open" } else { "xdg-open" }).arg(path).stdin(std::process::Stdio::null()).spawn() {
         Ok(mut child) => {
             // Collects it when it ends.

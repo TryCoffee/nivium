@@ -21,6 +21,8 @@ mod keys;
 mod lists;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(windows)]
+mod windows;
 mod motion;
 mod scene;
 mod scriptlets;
@@ -60,6 +62,18 @@ pub const NEW_TAB_SEARCH: &str = "new-tab-search";
 pub const FIND: &str = "find";
 pub const DIALOG: &str = "dialog";
 pub const SETTINGS: &str = "settings";
+
+/// On Windows the program is a library: CEF's starter (Nivium.exe) loads it, having made ready the sandbox for
+/// Chromium's page processes.
+#[cfg(all(windows, feature = "library"))]
+#[unsafe(no_mangle)]
+extern "C" fn RunWinMain(_program: *mut u8, _arguments: *const u16, _show: i32, sandbox: *mut u8, _version: *const u8) -> i32 {
+    use ::windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
+    // SAFETY: a setting of this process. We draw in the screen's own pixels.
+    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    chromium::SANDBOX.store(sandbox, std::sync::atomic::Ordering::Relaxed);
+    main().is_err() as i32
+}
 
 fn main() -> iced::Result {
     #[cfg(target_os = "linux")]
@@ -442,7 +456,7 @@ enum Closed {
 pub struct Browser {
     id: window::Id,
     /// A field was being edited when last looked.
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_os = "linux"))]
     editing_was: bool,
     /// Its widgets are inside this: operations on them must not reach those of other windows.
     root: iced::widget::Id,
@@ -451,7 +465,7 @@ pub struct Browser {
     /// The page area, in logical pixels.
     pub page_size: (f32, f32),
     /// Where the page begins in the window (logical pixels).
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_os = "linux"))]
     page_at: (f32, f32),
     /// The question on screen and since when: one that pops up under a click must not take it.
     asking: Option<(u64, std::time::Instant)>,
@@ -849,6 +863,8 @@ impl App {
             platform_specific: window::settings::PlatformSpecific { application_id: desktop_file::APP_ID.into(), ..Default::default() },
             #[cfg(target_os = "macos")]
             platform_specific: window::settings::PlatformSpecific { title_hidden: true, titlebar_transparent: true, fullsize_content_view: true },
+            #[cfg(windows)]
+            platform_specific: window::settings::PlatformSpecific { undecorated_shadow: true, ..Default::default() },
             ..Default::default()
         });
         let mut browser = Browser::new(id, size);
@@ -1478,7 +1494,7 @@ impl Browser {
             root: iced::widget::Id::unique(),
             opened_behind: 0,
             page_size: (0.0, 0.0),
-            #[cfg(target_os = "macos")]
+            #[cfg(not(target_os = "linux"))]
             page_at: (0.0, 0.0),
             asking: None,
             offers: vec![],
@@ -1516,7 +1532,7 @@ impl Browser {
             grip_held: None,
             scale: 1.0,
             page_focused: false,
-            #[cfg(target_os = "macos")]
+            #[cfg(not(target_os = "linux"))]
             editing_was: false,
             address_pending: None,
             waiting: None,
@@ -2076,7 +2092,7 @@ impl Browser {
         let offering = self.editing.is_some() && !self.offers.is_empty() && tab.page == Page::Web;
         direct::aim(self.id, ready.filter(|_| !drawn), ready.filter(|_| self.page_focused && !ours));
         // The page's window has the keyboard by itself; ours takes it when a field of ours wants it.
-        #[cfg(target_os = "macos")]
+        #[cfg(not(target_os = "linux"))]
         if std::mem::replace(&mut self.editing_was, self.editing.is_some()) != self.editing.is_some()
             && self.editing.is_some()
             && let Some(c) = chromium::get()
@@ -2086,9 +2102,10 @@ impl Browser {
         // The page lies on top of our window only while it is there and nothing of ours is over it.
         // Fullscreen: a page over all of our window would leave it unseen, and the desktop then stops
         // giving it frames (seen with sway): beneath it, the page still shows through the hole.
-        let covered = page.is_none_or(|_| tab.painted.is_none()) || drawn || offering || self.tab_menu.is_some() || self.fullscreen || self.update_open && app.update.is_some() || tab.login_menu.is_some() || tab.save_login.is_some() || self.popup.is_some() || self.find.is_some() || !tab.asks.is_empty() || self.side_over
-            // True glass: our window draws the page's round corners (the Mac: the page's own window has them).
-            || app.settings.glass && !cfg!(target_os = "macos");
+        let covered = page.is_none_or(|_| tab.painted.is_none()) || drawn || offering || self.tab_menu.is_some() || self.fullscreen && !cfg!(windows) || self.update_open && app.update.is_some() || tab.login_menu.is_some() || tab.save_login.is_some() || self.popup.is_some() || self.find.is_some() || !tab.asks.is_empty() || self.side_over
+            // True glass: our window draws the page's round corners (the Mac: the page's own window has them; Windows: ours
+            // is always above).
+            || app.settings.glass && cfg!(target_os = "linux");
         #[cfg(target_os = "macos")]
         chromium::compositor::GLASS.store(app.settings.glass, std::sync::atomic::Ordering::Relaxed);
         let front = tab.asks.first().map(|a| a.id).filter(|_| tab.page == Page::Web);
@@ -2269,7 +2286,7 @@ impl Browser {
                     }
                     EngineEvent::Chord(key, modifiers) => {
                         if let Some(shortcut) = shortcut_for(&key, modifiers) {
-                            #[cfg(target_os = "macos")]
+                            #[cfg(not(target_os = "linux"))]
                             if let Some(c) = chromium::get() {
                                 c.keys_to_ui(self.id);
                             }
@@ -2294,16 +2311,16 @@ impl Browser {
                     }
                 });
                 let search = if self.tab().page == Page::NewTab { self.focus(NEW_TAB_SEARCH) } else { Task::none() };
-                // macOS does not say the scale of a new window by itself.
-                #[cfg(target_os = "macos")]
+                // Only on Linux the scale of a new window comes by itself.
+                #[cfg(not(target_os = "linux"))]
                 return Task::batch([attach.discard(), search, window::scale_factor(id).map(Message::Scale)]);
-                #[cfg(not(target_os = "macos"))]
+                #[cfg(target_os = "linux")]
                 return Task::batch([attach.discard(), search]);
             }
             Message::Scale(scale) => {
                 self.scale = scale;
                 // The page was placed and sized in pixels of the old scale.
-                #[cfg(target_os = "macos")]
+                #[cfg(not(target_os = "linux"))]
                 if self.page_size.0 > 0.0 {
                     if let Some(c) = chromium::get() {
                         c.place(self.id, (self.page_at.0 * scale).round() as i32, (self.page_at.1 * scale).round() as i32);
@@ -2635,7 +2652,7 @@ impl Browser {
                 direct::page_corner(self.id, size.x as f32, size.y as f32);
                 self.top = size.y as f32;
                 self.page_size = (size.width as f32, size.height as f32);
-                #[cfg(target_os = "macos")]
+                #[cfg(not(target_os = "linux"))]
                 {
                     self.page_at = (size.x as f32, size.y as f32);
                 }
@@ -3105,6 +3122,8 @@ fn toggle_site(list: &mut Vec<String>, site: String, on: bool) {
 
 #[cfg(target_os = "macos")]
 use macos::{dark as system_dark, less_motion};
+#[cfg(windows)]
+use windows::{dark as system_dark, less_motion};
 
 /// Whether the desktop asks programs to move less, now and whenever that changes.
 #[cfg(target_os = "linux")]

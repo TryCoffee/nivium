@@ -13,3 +13,6 @@ debug = "line-tables-only"
 # With a fix of ours: see there.
 [patch."https://github.com/iced-rs/iced"]
 iced_wgpu = { path = "vendor/iced_wgpu" }
+
+[patch.crates-io]
+wgpu-hal = { path = "vendor/wgpu-hal" }

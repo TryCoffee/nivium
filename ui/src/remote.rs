@@ -97,14 +97,16 @@ struct Folders {
 
 impl Folders {
     fn new() -> std::io::Result<Self> {
-        use std::os::unix::fs::DirBuilderExt;
         static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // Short: Ladybird puts sockets below it, whose whole path may have 107 bytes.
         let name = format!("nivium-{}-{n}", std::process::id());
         let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
         let folders = Self { temp: runtime.join(&name), uploads: crate::chromium::data_dir().with_file_name("uploads").join(&name) };
-        let make = |path: &PathBuf| std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path);
+        let make = |path: &PathBuf| {
+            std::fs::create_dir_all(path.parent().unwrap())?;
+            crate::import::private_folder(path)
+        };
         make(&folders.temp)?;
         make(&folders.uploads)?;
         Ok(folders)
@@ -169,6 +171,8 @@ impl Helper {
             std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
             command.arg(data);
         }
+        #[cfg(target_os = "macos")]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
         let mut child = command
             .arg(lists)
             .arg(&folders.temp)
@@ -187,6 +191,8 @@ impl Helper {
         let to = pipe(child.stdin.take().unwrap(), engine).map_err(|e| e.to_string())?;
         let views: Arc<Mutex<HashSet<ViewId>>> = Arc::default();
         let from = BufReader::new(child.stdout.take().unwrap());
+        #[cfg(target_os = "macos")]
+        let group = child.id() as i32;
         std::thread::Builder::new()
             .name(format!("from-{}", engine.name()))
             .spawn({
@@ -197,6 +203,12 @@ impl Helper {
                             Ok(message) => receive(message, (engine, private), &to, &events, &uploads),
                             Err(e) => eprintln!("{}: not understood ({e})", engine.name()),
                         }
+                    }
+                    // It is gone; what it had started must not stay (Ladybird's hub would, for good). On Linux they end with it.
+                    #[cfg(target_os = "macos")]
+                    // SAFETY: only a signal, to the group of processes made for this helper.
+                    unsafe {
+                        libc::kill(-group, libc::SIGKILL);
                     }
                     for view in views.lock().unwrap().drain() {
                         let _ = events.unbounded_send((view, Event::Crashed(format!("{} has stopped working", engine.name()))));

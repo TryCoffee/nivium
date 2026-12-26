@@ -199,10 +199,15 @@ fn joined(server: String, secret: Secret) -> Joined {
 
 /// "laptop", as the system calls it.
 fn computer_name() -> String {
-    let mut name = [0u8; 256];
-    // SAFETY: a buffer of this length, of which the last byte stays 0.
-    unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len() - 1) };
-    let name = String::from_utf8_lossy(&name[..name.iter().position(|b| *b == 0).unwrap_or(0)]).into_owned();
+    #[cfg(windows)]
+    let name = std::env::var("COMPUTERNAME").unwrap_or_default();
+    #[cfg(unix)]
+    let name = {
+        let mut name = [0u8; 256];
+        // SAFETY: a buffer of this length, of which the last byte stays 0.
+        unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len() - 1) };
+        String::from_utf8_lossy(&name[..name.iter().position(|b| *b == 0).unwrap_or(0)]).into_owned()
+    };
     let short = name.split('.').next().unwrap_or_default();
     if short.is_empty() { "Computer".into() } else { short.into() }
 }

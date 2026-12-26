@@ -11,7 +11,10 @@ fn local() -> libc::tm {
     unsafe {
         let mut tm: libc::tm = std::mem::zeroed();
         let t = libc::time(std::ptr::null_mut());
+        #[cfg(unix)]
         libc::localtime_r(&t, &mut tm);
+        #[cfg(windows)]
+        libc::localtime_s(&mut tm, &t);
         tm
     }
 }

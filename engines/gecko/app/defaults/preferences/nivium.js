@@ -19,6 +19,8 @@ pref("app.update.enabled", false);
 pref("app.update.auto", false);
 // (The engine's own word for "ask nobody"; heeded because of MOZ_REMOTE_SETTINGS_DEVTOOLS in browser-gecko.)
 pref("services.settings.server", "data:,#remote-settings-dummy/v1");
+// It complains on the console about each list it is not to fetch.
+pref("services.settings.loglevel", "off");
 pref("messaging-system.rsexperimentloader.enabled", false);
 pref("nimbus.rollouts.enabled", false);
 pref("browser.safebrowsing.malware.enabled", false);

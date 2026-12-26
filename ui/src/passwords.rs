@@ -76,7 +76,26 @@ pub fn open(done: impl FnOnce() + Send + 'static) {
 }
 
 /// The keyring, as the user knows it.
-pub const KEYRING: &str = if cfg!(target_os = "macos") { "your Keychain" } else { "your desktop's keyring" };
+pub const KEYRING: &str = if cfg!(target_os = "macos") { "your Keychain" } else if cfg!(windows) { "Windows" } else { "your desktop's keyring" };
+
+/// Next to the passwords, locked by Windows for this user on this computer.
+#[cfg(windows)]
+async fn key(create: bool) -> Result<[u8; 32], String> {
+    let place = file().with_extension("key");
+    match std::fs::read(&place) {
+        Ok(locked) => return crate::windows::unlock(&locked)?.try_into().map_err(|_| "the key to the saved passwords is damaged".to_owned()),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+        Err(_) => {}
+    }
+    // A new key, only if there is no file it would have to open.
+    if !create || file().exists() {
+        return Err("the key to the saved passwords is gone".into());
+    }
+    let mut key = [0; 32];
+    getrandom::fill(&mut key).map_err(|e| e.to_string())?;
+    std::fs::write(place, crate::windows::lock(&key)?).map_err(|e| e.to_string())?;
+    Ok(key)
+}
 
 #[cfg(target_os = "macos")]
 async fn key(create: bool) -> Result<[u8; 32], String> {
@@ -149,9 +168,11 @@ fn write(store: &Store) -> Result<(), String> {
     data.extend(sealed);
     std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
     {
-        use std::os::unix::fs::OpenOptionsExt;
         use std::io::Write;
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp).map_err(|e| e.to_string())?;
+        let mut how = std::fs::OpenOptions::new();
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut how, 0o600);
+        let mut f = how.write(true).create(true).truncate(true).open(&tmp).map_err(|e| e.to_string())?;
         f.write_all(&data).and_then(|_| f.sync_all()).map_err(|e| e.to_string())?;
     }
     std::fs::rename(tmp, path).map_err(|e| e.to_string())

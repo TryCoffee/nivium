@@ -722,6 +722,7 @@ dependencies = [
  "url",
  "wayland-client",
  "wayland-protocols",
+ "windows",
  "x509-parser",
  "zbus 6.6.0",
 ]
@@ -2816,6 +2817,7 @@ version = "0.41.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7afda52a0fe64b054cb7027592478e1121f85e3a81cb767e9920eeb4578572aa"
 dependencies = [
+ "cc",
  "pkg-config",
  "vcpkg",
 ]
@@ -5819,8 +5821,6 @@ dependencies = [
 [[package]]
 name = "wgpu-hal"
 version = "30.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a57452fe453658e141aafdb09de1028afa498805fab518238ddf372a518813ff"
 dependencies = [
  "android_system_properties",
  "arrayvec",

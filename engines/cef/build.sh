@@ -61,7 +61,7 @@ compile() {
 fetch_mac() {
   export DEPOT_TOOLS_UPDATE=0
   say "fetch for macOS"
-  grep -q target_os chromium/.gclient || echo "target_os = ['linux', 'mac']" >> chromium/.gclient
+  grep -q target_os chromium/.gclient || printf "\ntarget_os = ['linux', 'mac']\n" >> chromium/.gclient   # CEF's tool leaves the last line open
   (cd chromium && gclient sync --nohooks --no-history --shallow
    cd src && python3 tools/update_pgo_profiles.py --target=mac-arm update --gs-url-base=chromium-optimization-profiles/pgo_profiles) > fetch-mac.log 2>&1
   # What CEF's build files do not expect: macOS as the target of another system.

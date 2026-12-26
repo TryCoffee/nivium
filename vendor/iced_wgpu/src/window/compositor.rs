@@ -54,11 +54,20 @@ impl Compositor {
         shell: Shell,
     ) -> Result<Self, Error> {
         let instance = wgpu::util::new_instance_with_webgpu_detection(wgpu::InstanceDescriptor {
-            backends: settings.backends,
+            // The Browser: see below; and the others take their time to say what they can do.
+            backends: if cfg!(windows) { wgpu::Backends::DX12 } else { settings.backends },
             flags: if cfg!(feature = "strict-assertions") {
                 wgpu::InstanceFlags::debugging()
             } else {
                 wgpu::InstanceFlags::empty()
+            },
+            // The Browser: on Windows the only way that lets what is behind the window's picture be seen, which is the page.
+            backend_options: wgpu::BackendOptions {
+                dx12: wgpu::Dx12BackendOptions {
+                    presentation_system: wgpu::Dx12SwapchainKind::DxgiFromVisual,
+                    ..Default::default()
+                },
+                ..Default::default()
             },
             ..wgpu::InstanceDescriptor::new_with_display_handle(Box::new(display))
         })

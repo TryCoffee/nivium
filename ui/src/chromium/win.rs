@@ -1,0 +1,478 @@
+//! Pages on Windows. Each is a window of Chromium's own (Chrome style, which extensions need), made a child of ours
+//! and laid over the page area. The UI's picture always lies above it (vendor/wgpu-hal), see-through where nothing of
+//! ours is drawn. So "beneath" is only about input here: while something of ours is over the page, the page's
+//! window is switched off, the system gives us what is meant for it, and what falls on the page goes on from here.
+//! Takes the same orders as the Linux compositor (`compositor.rs`).
+//!
+//! All of it happens on CEF's UI thread, to which the pages' windows belong. Our own windows belong to another, which
+//! must never wait for this one: the system carries messages between a window and its child.
+
+use crate::engine::{Event, ViewId};
+use cef::ImplWindow;
+use iced::window::Id as WindowId;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Graphics::Gdi::MapWindowPoints;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, GetKeyState, IsWindowEnabled, MAPVK_VSC_TO_VK_EX, MapVirtualKeyW, SetFocus, VK_CONTROL, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_SHIFT};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::w;
+
+/// Linux only.
+pub const APP_ID_PREFIX: &str = "";
+/// Linux only: which pages show an extension's popup.
+pub static EXTENSION_POPUPS: Mutex<Vec<ViewId>> = Mutex::new(Vec::new());
+
+/// As on Linux.
+#[allow(dead_code)]
+pub enum ToCompositor {
+    Size(ViewId, u32, u32),
+    Motion(ViewId, f64, f64),
+    Button(ViewId, u32, bool),
+    Wheel(f64, f64),
+    Leave,
+    Key(ViewId, u32, bool),
+    Shown(WindowId, ViewId),
+    Focus(WindowId),
+    Activate(WindowId),
+    Expect(ViewId),
+    /// A window of the UI's exists: its handle.
+    Attach(WindowId, usize, usize),
+    Place(WindowId, i32, i32),
+    Corner(ViewId),
+    DevTools(ViewId),
+    Label(ViewId, Option<super::label::Label>),
+    Beneath(WindowId, bool, std::sync::mpsc::Sender<()>),
+    Detach(WindowId, std::sync::mpsc::Sender<()>),
+    Blur(WindowId, Vec<[i32; 4]>),
+    Dismiss(ViewId),
+    Forget(ViewId),
+    Quit,
+    /// The UI wants the keyboard (its address bar, a field of a menu).
+    KeysToUi(WindowId),
+}
+
+/// A window of the UI's. What it shows and where may be told before the window itself is there.
+#[derive(Default)]
+struct Screen {
+    window: HWND,
+    view: Option<ViewId>,
+    /// Where the page area begins, in pixels.
+    place: (i32, i32),
+    beneath: bool,
+    /// The UI has the keyboard, not the page.
+    typing: bool,
+}
+
+#[derive(Default)]
+struct Page {
+    window: Option<cef::Window>,
+    /// Of the page area, in pixels.
+    size: (u32, u32),
+    /// Which of our windows it is in.
+    on: Option<WindowId>,
+    /// The size the UI has been told of.
+    painted: (u32, u32),
+}
+
+impl Page {
+    fn handle(&self) -> Option<HWND> {
+        self.window.as_ref().map(|w| HWND(w.window_handle().0.cast()))
+    }
+}
+
+#[derive(Default)]
+struct State {
+    screens: HashMap<WindowId, Screen>,
+    pages: HashMap<ViewId, Page>,
+    events: Option<super::Events>,
+    /// The page the pointer is on, and where.
+    pointer: Option<(ViewId, f64, f64)>,
+    /// The last press handed on, for double clicks: when, where, which button.
+    press: Option<(Instant, f64, f64, u32)>,
+}
+
+thread_local! {
+    static STATE: RefCell<State> = RefCell::default();
+    /// Orders given while one is being carried out: a window that is moved or hidden calls back into CEF, and CEF into us.
+    static LATER: RefCell<std::collections::VecDeque<ToCompositor>> = RefCell::default();
+    static BUSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A window nobody sees: the parent of pages that are not shown.
+    static PARK: std::cell::Cell<HWND> = const { std::cell::Cell::new(HWND(std::ptr::null_mut())) };
+}
+
+pub struct Handle {
+    pub socket: String,
+}
+
+/// Once CEF runs.
+pub fn start(events: super::Events) -> Handle {
+    super::on_ui(move || {
+        STATE.with_borrow_mut(|s| s.events = Some(events));
+        // SAFETY: a hook on this very thread, whose function lives as long as the program.
+        let _ = unsafe { SetWindowsHookExW(WH_GETMESSAGE, Some(seen), None, GetCurrentThreadId()) };
+    });
+    Handle { socket: String::new() }
+}
+
+impl Handle {
+    pub fn quit(&self) {
+        self.send(ToCompositor::Quit);
+    }
+
+    pub fn send(&self, message: ToCompositor) {
+        // Nobody draws the page's label yet, and the UI must not wait: see above.
+        match message {
+            ToCompositor::Label(..) => {}
+            ToCompositor::Beneath(id, beneath, done) => {
+                let _ = done.send(());
+                let (tx, _) = std::sync::mpsc::channel();
+                super::on_ui(move || on_main(ToCompositor::Beneath(id, beneath, tx)));
+            }
+            message => super::on_ui(move || on_main(message)),
+        }
+    }
+}
+
+/// Waits for this on the thread of our windows, answering meanwhile what the system asks them on behalf of their children.
+pub fn wait(done: std::sync::mpsc::Receiver<()>, most: Duration) {
+    let until = Instant::now() + most;
+    while let Err(std::sync::mpsc::TryRecvError::Empty) = done.try_recv() {
+        if Instant::now() > until {
+            return;
+        }
+        let mut message = MSG::default();
+        // SAFETY: takes nothing out of the queue; what other threads have sent is delivered by the call.
+        let _ = unsafe { PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE) };
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn park() -> HWND {
+    let known = PARK.get();
+    if !known.is_invalid() {
+        return known;
+    }
+    // SAFETY: a plain window of a class the system has.
+    let made = unsafe {
+        CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), w!(""), WS_POPUP, -32000, -32000, 1, 1, None, None, GetModuleHandleW(None).ok().map(Into::into), None)
+    };
+    let made = made.unwrap_or_default();
+    PARK.set(made);
+    made
+}
+
+/// Chromium has just made the window for this page (on this thread): it becomes a child window before anybody sees it.
+pub fn adopt(view: ViewId, window: &mut cef::Window) {
+    let handle = HWND(window.window_handle().0.cast());
+    // SAFETY: a window of this thread.
+    unsafe {
+        let style = GetWindowLongPtrW(handle, GWL_STYLE) as u32;
+        let style = style & !(WS_POPUP | WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX).0 | WS_CHILD.0;
+        SetWindowLongPtrW(handle, GWL_STYLE, style as isize);
+        let _ = SetParent(handle, Some(park()));
+        let _ = SetWindowPos(handle, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    window.show();
+    let window = window.clone();
+    // After what is going on has ended.
+    super::on_ui(move || {
+        STATE.with_borrow_mut(|s| s.pages.entry(view).or_default().window = Some(window));
+        rearrange(view);
+    });
+}
+
+/// Puts the page where it belongs, if it is on screen.
+fn rearrange(view: ViewId) {
+    let id = STATE.with_borrow(|s| s.screens.iter().find(|(_, screen)| screen.view == Some(view)).map(|(id, screen)| (*id, screen.place)));
+    if let Some((id, (x, y))) = id {
+        on_main(ToCompositor::Place(id, x, y));
+    }
+}
+
+fn on_main(message: ToCompositor) {
+    LATER.with_borrow_mut(|later| later.push_back(message));
+    if BUSY.replace(true) {
+        return;
+    }
+    while let Some(message) = LATER.with_borrow_mut(|later| later.pop_front()) {
+        STATE.with_borrow_mut(|s| carry_out(s, message));
+    }
+    BUSY.set(false);
+}
+
+fn carry_out(s: &mut State, message: ToCompositor) {
+    use ToCompositor as C;
+    let showing = |s: &State, view: ViewId| s.screens.iter().find(|(_, screen)| screen.view == Some(view)).map(|(id, _)| *id);
+    match message {
+        C::Attach(id, _, window) => {
+            s.screens.entry(id).or_default().window = HWND(window as *mut _);
+            arrange(s, id);
+        }
+        C::Shown(id, view) => {
+            s.pages.entry(view).or_default();
+            let before = s.screens.entry(id).or_default().view.replace(view);
+            // Moved here from another window.
+            for (other, screen) in &mut s.screens {
+                if *other != id && screen.view == Some(view) {
+                    screen.view = None;
+                }
+            }
+            if before != Some(view) {
+                s.screens.entry(id).or_default().typing = false;
+                if let Some(page) = before.and_then(|b| s.pages.get_mut(&b)) {
+                    detach(page);
+                }
+            }
+            arrange(s, id);
+            keyboard(s, id);
+        }
+        C::Size(view, width, height) => {
+            s.pages.entry(view).or_default().size = (width, height);
+            if let Some(id) = showing(s, view) {
+                arrange(s, id);
+            }
+        }
+        C::Place(id, x, y) => {
+            s.screens.entry(id).or_default().place = (x, y);
+            arrange(s, id);
+        }
+        C::Beneath(id, beneath, _) => {
+            s.screens.entry(id).or_default().beneath = beneath;
+            arrange(s, id);
+            keyboard(s, id);
+        }
+        C::KeysToUi(id) => {
+            s.screens.entry(id).or_default().typing = true;
+            keyboard(s, id);
+        }
+        // Our window has the keyboard again: the page, if it was the page that had it.
+        C::Focus(id) => keyboard(s, id),
+        C::Activate(id) => {
+            if let Some(screen) = s.screens.get(&id) {
+                // SAFETY: a window of ours, or none.
+                let _ = unsafe { SetForegroundWindow(screen.window) };
+            }
+        }
+        C::Motion(view, x, y) => {
+            s.pointer = Some((view, x, y));
+            pass(s, WM_MOUSEMOVE, 0);
+        }
+        C::Button(view, button, pressed) => {
+            if s.pointer.is_none_or(|p| p.0 != view) {
+                return;
+            }
+            let (_, x, y) = s.pointer.unwrap();
+            // A click on the page gives it the keyboard.
+            if pressed && let Some(id) = showing(s, view) {
+                s.screens.entry(id).or_default().typing = false;
+                if let Some(page) = s.pages.get(&view).and_then(Page::handle) {
+                    // SAFETY: a window of this thread.
+                    let _ = unsafe { SetFocus(Some(page)) };
+                }
+            }
+            let double = pressed && s.press.take_if(|(at, px, py, b)| at.elapsed() < Duration::from_millis(500) && (x - *px).abs() < 4.0 && (y - *py).abs() < 4.0 && *b == button).is_some();
+            if pressed && !double {
+                s.press = Some((Instant::now(), x, y, button));
+            }
+            let (message, more) = match (button, pressed, double) {
+                (0x110, true, false) => (WM_LBUTTONDOWN, 1),
+                (0x110, true, true) => (WM_LBUTTONDBLCLK, 1),
+                (0x110, false, _) => (WM_LBUTTONUP, 0),
+                (0x111, true, false) => (WM_RBUTTONDOWN, 2),
+                (0x111, true, true) => (WM_RBUTTONDBLCLK, 2),
+                (0x111, false, _) => (WM_RBUTTONUP, 0),
+                (0x112, true, false) => (WM_MBUTTONDOWN, 16),
+                (0x112, true, true) => (WM_MBUTTONDBLCLK, 16),
+                (0x112, false, _) => (WM_MBUTTONUP, 0),
+                (b, true, _) => (WM_XBUTTONDOWN, if b == 0x116 { 1 << 16 | 0x20 } else { 2 << 16 | 0x40 }),
+                (b, false, _) => (WM_XBUTTONUP, if b == 0x116 { 1 << 16 } else { 2 << 16 }),
+            };
+            pass(s, message, more);
+        }
+        C::Wheel(dx, dy) => {
+            // 40 pixels are a line here, three of them a notch (120).
+            if dy != 0.0 {
+                pass(s, WM_MOUSEWHEEL, (dy.clamp(-3000.0, 3000.0) as i16 as u16 as usize) << 16);
+            }
+            if dx != 0.0 {
+                pass(s, WM_MOUSEHWHEEL, (-dx.clamp(-3000.0, 3000.0) as i16 as u16 as usize) << 16);
+            }
+        }
+        C::Leave => s.pointer = None,
+        C::Key(view, code, pressed) => {
+            let Some(page) = s.pages.get(&view).and_then(Page::handle) else { return };
+            if let Some(id) = showing(s, view) {
+                s.screens.entry(id).or_default().typing = false;
+                keyboard(s, id);
+            }
+            let (scan, extended) = scan_code(code);
+            // SAFETY: messages of the keyboard's, to a window of this thread.
+            unsafe {
+                let key = MapVirtualKeyW(scan | if extended { 0xe000 } else { 0 }, MAPVK_VSC_TO_VK_EX);
+                let details = 1 | scan << 16 | (extended as u32) << 24 | if pressed { 0 } else { 3 << 30 };
+                let _ = PostMessageW(Some(page), if pressed { WM_KEYDOWN } else { WM_KEYUP }, WPARAM(key as usize), LPARAM(details as i32 as isize));
+            }
+        }
+        C::Detach(id, done) => {
+            if let Some(screen) = s.screens.remove(&id)
+                && let Some(page) = screen.view.and_then(|v| s.pages.get_mut(&v))
+            {
+                detach(page);
+            }
+            let _ = done.send(());
+        }
+        C::Forget(view) => {
+            if let Some(mut page) = s.pages.remove(&view) {
+                detach(&mut page);
+            }
+            for screen in s.screens.values_mut().filter(|screen| screen.view == Some(view)) {
+                screen.view = None;
+            }
+        }
+        C::Quit => {
+            s.pages.values_mut().for_each(detach);
+            s.pages.clear();
+            s.screens.clear();
+        }
+        _ => {}
+    }
+}
+
+/// evdev's number of a key to the one Windows' keyboards send.
+fn scan_code(code: u32) -> (u32, bool) {
+    match code {
+        96 => (0x1c, true),
+        97 => (0x1d, true),
+        98 => (0x35, true),
+        99 => (0x37, true),
+        100 => (0x38, true),
+        102..=111 => ([0x47, 0x48, 0x49, 0x4b, 0x4d, 0x4f, 0x50, 0x51, 0x52, 0x53][code as usize - 102], true),
+        125 => (0x5b, true),
+        126 => (0x5c, true),
+        127 => (0x5d, true),
+        code => (code, false),
+    }
+}
+
+/// Hands on to the page what our window got in its place: a message of the mouse's, at the pointer.
+fn pass(s: &State, message: u32, more: usize) {
+    let Some((view, x, y)) = s.pointer else { return };
+    let Some(page) = s.pages.get(&view).and_then(Page::handle) else { return };
+    let mut at = POINT { x: x as i32, y: y as i32 };
+    // SAFETY: messages of the mouse's, to a window of this thread.
+    unsafe {
+        // The wheel's say where on the screen, all others where in the window.
+        if message == WM_MOUSEWHEEL || message == WM_MOUSEHWHEEL {
+            MapWindowPoints(Some(page), None, std::slice::from_mut(&mut at));
+        }
+        let held = [(VK_LBUTTON, 1), (VK_RBUTTON, 2), (VK_SHIFT, 4), (VK_CONTROL, 8), (VK_MBUTTON, 16)];
+        let held = held.iter().filter(|(key, _)| GetKeyState(key.0 as i32) < 0).fold(0, |all, (_, bit)| all | bit);
+        let at = (at.x as i16 as u16 as u32 | (at.y as i16 as u16 as u32) << 16) as i32 as isize;
+        let _ = PostMessageW(Some(page), message, WPARAM(more | held), LPARAM(at));
+    }
+}
+
+/// The keyboard to the page or to the UI, if our window is the one in use.
+fn keyboard(s: &State, id: WindowId) {
+    let Some(screen) = s.screens.get(&id).filter(|s| !s.window.is_invalid()) else { return };
+    let page = screen.view.and_then(|v| s.pages.get(&v)).filter(|p| p.on == Some(id)).and_then(Page::handle);
+    // SAFETY: windows of ours, or none.
+    unsafe {
+        if GetForegroundWindow() != screen.window {
+            return;
+        }
+        let ours = screen.typing || !IsWindowEnabled(page.unwrap_or_default()).as_bool();
+        let to = page.filter(|_| !ours).unwrap_or(screen.window);
+        let now = GetFocus();
+        // Within the page is fine, too.
+        if now != to && (to == screen.window || !IsChild(to, now).as_bool()) {
+            let _ = SetFocus(Some(to));
+        }
+    }
+}
+
+fn detach(page: &mut Page) {
+    let (Some(handle), Some(window)) = (page.handle(), &mut page.window) else { return };
+    if page.on.take().is_some() {
+        // SAFETY: a window of this thread.
+        unsafe {
+            let _ = SetParent(handle, Some(park()));
+        }
+        window.hide();
+    }
+}
+
+/// Puts the page of this window where it belongs.
+fn arrange(s: &mut State, id: WindowId) {
+    let Some(screen) = s.screens.get(&id) else { return };
+    let Some(view) = screen.view.filter(|_| !screen.window.is_invalid()) else { return };
+    let Some(page) = s.pages.get_mut(&view) else { return };
+    let ((x, y), (w, h)) = (screen.place, page.size);
+    let Some(handle) = page.handle().filter(|_| w > 0 && h > 0) else { return };
+    // SAFETY: two live windows, one of them of this thread.
+    unsafe {
+        if page.on != Some(id) {
+            let _ = SetParent(handle, Some(screen.window));
+        }
+        let _ = SetWindowPos(handle, Some(HWND_TOP), x, y, w as i32, h as i32, SWP_NOACTIVATE);
+        let _ = EnableWindow(handle, !screen.beneath);
+        if page.on.replace(id) != Some(id) {
+            page.window.as_mut().unwrap().show();
+        }
+    }
+    // The UI leaves a hole for the page from here on.
+    if std::mem::replace(&mut page.painted, (w, h)) != (w, h) {
+        tell(&s.events, view, Event::Painted(w, h));
+    }
+}
+
+fn tell(events: &Option<super::Events>, view: ViewId, event: Event) {
+    if let Some(events) = events
+        && let Some(to) = events.lock().unwrap().as_ref()
+    {
+        let _ = to.unbounded_send((view, event));
+    }
+}
+
+/// A window of Chromium's own that is about to be closed: not to be seen or clicked meanwhile.
+pub fn hide(window: usize) {
+    // SAFETY: a window of this thread.
+    unsafe {
+        let _ = SetWindowPos(HWND(window as *mut _), None, -32000, -32000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW);
+    }
+}
+
+/// Every message this thread takes out of its queue. A press on a page: the UI is told, which does not see it.
+unsafe extern "system" fn seen(code: i32, taken: WPARAM, message: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 && taken.0 == PM_REMOVE.0 as usize {
+        // SAFETY: the system says so of this argument.
+        let message = unsafe { &*(message.0 as *const MSG) };
+        if [WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN, WM_XBUTTONDOWN].contains(&message.message) {
+            pressed(message.hwnd);
+        }
+    }
+    // SAFETY: as every hook must.
+    unsafe { CallNextHookEx(None, code, taken, message) }
+}
+
+fn pressed(on: HWND) {
+    STATE.with(|s| {
+        let Ok(mut s) = s.try_borrow_mut() else { return };
+        // SAFETY: a question about two windows.
+        let page = s.pages.iter().find(|(_, p)| p.handle().is_some_and(|h| h == on || unsafe { IsChild(h, on) }.as_bool())).map(|(v, p)| (*v, p.on));
+        let Some((view, Some(id))) = page else { return };
+        if s.screens.get(&id).is_none_or(|screen| screen.beneath) {
+            // It came from the UI, which knows.
+            return;
+        }
+        if let Some(screen) = s.screens.get_mut(&id) {
+            screen.typing = false;
+        }
+        tell(&s.events, view, Event::Pressed);
+    });
+}

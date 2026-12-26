@@ -25,12 +25,16 @@ plist() {   # FOLDER EXECUTABLE IDENTIFIER MORE
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSEnvironment</key><dict><key>MallocNanoZone</key><string>0</string></dict>
 $4
 </dict></plist>
 P
 }
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/Resources"
+# Without its debug information, as it is there six times.
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+strip -S -x -o "$work/browser" "$bin"; bin=$work/browser
 cp "$bin" "$app/Contents/MacOS/Nivium"
 # docs/images/icon.svg on Apple's grid (824 of 1024 pixels), made with iconutil from 128 pixels up: macOS puts
 # smaller pictures of its own on a grey plate, and scales these well.
@@ -43,12 +47,23 @@ for h in "Helper" "Helper (GPU)" "Helper (Renderer)" "Helper (Plugin)" "Helper (
     cp "$bin" "$helper/Contents/MacOS/Nivium $h"
     plist "$helper" "Nivium $h" org.nivium.Nivium.helper "<key>LSUIElement</key><string>1</string>"
 done
-# The other engines, each a program of its own: Gecko (engines/gecko/layout-mac.sh) and Ladybird, if they are built.
+# The other engines, each a program of its own: Gecko (engines/gecko/layout-mac.sh) and Ladybird
+# (packaging/ladybird/mac.sh), if they are there.
 helpers="$app/Contents/Helpers"; licenses="$app/Contents/Resources/licenses"; mkdir -p "$helpers" "$licenses"
 cp "$repo/LICENSE" "$licenses/Nivium.txt"
+[ ! -f "$repo/cef/own/CREDITS.html" ] || { cp "$repo/cef/own/LICENSE.txt" "$licenses/CEF.txt"; cp "$repo/cef/own/CREDITS.html" "$licenses/Chromium.html"; }
 if [ -d "$repo/target-pkg/gecko/mac" ]; then
     cp -R "$repo/target-pkg/gecko/mac/Gecko.app" "$repo/target-pkg/gecko/mac/browser-gecko" "$helpers/"
     cp "$repo/target-pkg/gecko/mac/LICENSES.html" "$licenses/Gecko.html"
+    sed -e "s/@VERSION@/$(cat "$repo/target-pkg/gecko/mac/VERSION")/g" -e 's/GECKO-LICENSES.html/Gecko.html/' \
+        -e 's|lib/nivium/gecko/engine/nivium|Helpers/Gecko.app/Contents/Resources/nivium|' "$repo/engines/gecko/SOURCE.txt" > "$licenses/Gecko-source.txt"
+fi
+if [ -d "$repo/target-pkg/ladybird/mac" ]; then
+    cp -R "$repo/target-pkg/ladybird/mac/Ladybird.app" "$repo/target-pkg/ladybird/mac/browser-ladybird" "$helpers/"
+    cp "$repo/target-pkg/ladybird/mac/LICENSES.txt" "$licenses/Ladybird.txt"
+fi
+if [ -x "$repo/engines/servo/target-dev/release/browser-servo" ]; then
+    strip -S -x -o "$helpers/browser-servo" "$repo/engines/servo/target-dev/release/browser-servo"
 fi
 codesign -s - --force --deep "$app"
 echo "$app"

@@ -106,7 +106,7 @@ tick();
 clock.hidden = false;
 
 // The same page in another engine. Shown once by itself when it comes into sight, unless the reader is quicker.
-const stage = find(".window"), engines = ["chromium", "ladybird", "servo"];
+const stage = find(".window"), engines = ["chromium", "ladybird", "gecko", "servo"];
 let turn = 0;
 function engine(name) {
   const on = stage.querySelector(".on"), next = stage.querySelector(`[data-engine="${name}"]`);
@@ -124,6 +124,6 @@ new IntersectionObserver(([e], self) => {
   for (const i of stage.querySelectorAll("img")) i.loading = "eager";
   if (still.matches) return;
   let n = 0;
-  const go = () => { if (turn === -1) return; engine(engines[++n % 3]); if (n < 3) turn = setTimeout(go, 2600); };
+  const go = () => { if (turn === -1) return; engine(engines[++n % engines.length]); if (n < engines.length) turn = setTimeout(go, 2600); };
   if (turn !== -1) turn = setTimeout(go, 1600);
 }, { threshold: 0.45 }).observe(stage);

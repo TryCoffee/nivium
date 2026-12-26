@@ -14,16 +14,17 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 const MAC: bool = cfg!(target_os = "macos");
+const LINUX: bool = cfg!(target_os = "linux");
 
 /// Their folders in the config folder, their names, and who they are to the desktop's keyring.
 const BROWSERS: [(&str, &str, Owner); 7] = [
     ("BraveSoftware/Brave-Browser", "Brave", BRAVE),
     ("BraveSoftware/Brave-Origin", "Brave Origin", BRAVE),
     ("BraveSoftware/Brave-Origin-Nightly", "Brave Origin Nightly", BRAVE),
-    (if MAC { "Google/Chrome" } else { "google-chrome" }, "Google Chrome", Owner { application: "chrome", wallet: &["Chrome"] }),
-    (if MAC { "Chromium" } else { "chromium" }, "Chromium", Owner { application: "chromium", wallet: &["Chromium"] }),
-    (if MAC { "Vivaldi" } else { "vivaldi" }, "Vivaldi", Owner { application: "vivaldi", wallet: &["Vivaldi", "Chrome"] }),
-    (if MAC { "Microsoft Edge" } else { "microsoft-edge" }, "Microsoft Edge", Owner { application: "microsoft-edge", wallet: &["Microsoft Edge", "Chromium"] }),
+    (if !LINUX { "Google/Chrome" } else { "google-chrome" }, "Google Chrome", Owner { application: "chrome", wallet: &["Chrome"] }),
+    (if !LINUX { "Chromium" } else { "chromium" }, "Chromium", Owner { application: "chromium", wallet: &["Chromium"] }),
+    (if !LINUX { "Vivaldi" } else { "vivaldi" }, "Vivaldi", Owner { application: "vivaldi", wallet: &["Vivaldi", "Chrome"] }),
+    (if MAC { "Microsoft Edge" } else if !LINUX { "Microsoft/Edge" } else { "microsoft-edge" }, "Microsoft Edge", Owner { application: "microsoft-edge", wallet: &["Microsoft Edge", "Chromium"] }),
 ];
 
 const BRAVE: Owner = Owner { application: "brave", wallet: &["Brave"] };
@@ -76,6 +77,9 @@ fn config_dir() -> PathBuf {
     if MAC {
         return std::env::home_dir().unwrap_or_default().join("Library/Application Support");
     }
+    if cfg!(windows) {
+        return std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default();
+    }
     std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(".config"))
 }
 
@@ -88,6 +92,7 @@ pub fn found() -> Vec<Profile> {
 fn found_in(config: &Path) -> Vec<Profile> {
     let mut found = vec![];
     for (place, browser, owner) in BROWSERS {
+        let place = &if cfg!(windows) { format!("{place}/User Data") } else { place.to_owned() };
         let entries = std::fs::read_dir(config.join(place)).into_iter().flatten().flatten();
         let mut names: Vec<String> = entries.filter_map(|e| e.file_name().into_string().ok()).filter(|n| n == "Default" || n.starts_with("Profile ")).collect();
         names.retain(|n| [BOOKMARKS, HISTORY].iter().chain(&LOGINS).any(|file| config.join(place).join(n).join(file).is_file()));
@@ -296,15 +301,14 @@ fn copies() -> String {
 }
 
 fn temporary() -> Option<PathBuf> {
-    if MAC { Some(std::env::temp_dir()) } else { std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) }
+    if !cfg!(target_os = "linux") { Some(std::env::temp_dir()) } else { std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) }
 }
 
 impl Copied {
     fn of(file: &Path) -> Result<Self, Box<dyn Error>> {
-        use std::os::unix::fs::DirBuilderExt;
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let folder = temporary().ok_or("no folder for temporary files")?.join(format!("{}{}-{}", copies(), std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-        std::fs::DirBuilder::new().mode(0o700).create(&folder)?;
+        private_folder(&folder)?;
         let copy = Self(folder);
         // The changes not yet in the file itself lie next to it.
         let parts = ["", "-journal", "-wal"].map(|end| {
@@ -339,14 +343,30 @@ impl Drop for Copied {
     }
 }
 
+/// One that only the user may enter. (On Windows the user's own folders are that already.)
+pub fn private_folder(path: &Path) -> std::io::Result<()> {
+    #[cfg_attr(windows, allow(unused_mut))]
+    let mut make = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+    make.create(path)
+}
+
+#[cfg(unix)]
+fn alive(process: i32) -> bool {
+    // SAFETY: no signal is sent, only asked whether one could be.
+    unsafe { libc::kill(process, 0) == 0 }
+}
+#[cfg(windows)]
+use crate::windows::alive;
+
 /// Deletes copies left by a browser that ended in the middle of reading them.
 fn clean_up() {
     let Some(folder) = temporary() else { return };
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let name = entry.file_name();
         let Some(process) = name.to_str().and_then(|n| n.strip_prefix(&copies())?.split('-').next()?.parse().ok()) else { continue };
-        // SAFETY: no signal is sent, only asked whether one could be.
-        if unsafe { libc::kill(process, 0) } != 0 {
+        if !alive(process) {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
@@ -364,12 +384,17 @@ enum Keyring {
     SecretService,
     #[cfg(target_os = "macos")]
     Keychain,
+    /// Windows locks them; not read yet.
+    #[cfg(windows)]
+    Locked,
 }
 
 /// How passwords begin whose key is there, and how many rounds make that key of the secret.
 const KEPT: &[u8] = if MAC { b"v10" } else { b"v11" };
 const ROUNDS: u32 = if MAC { 1003 } else { 1 };
 
+#[cfg(windows)]
+const KEYRINGS: [Keyring; 1] = [Keyring::Locked];
 #[cfg(target_os = "macos")]
 const KEYRINGS: [Keyring; 1] = [Keyring::Keychain];
 #[cfg(target_os = "linux")]
@@ -433,6 +458,11 @@ impl Keyring {
     /// The secrets it has for this browser, or why we cannot have them.
     async fn secrets(self, owner: Owner) -> Result<Vec<Vec<u8>>, Refusal> {
         match self {
+            #[cfg(windows)]
+            Keyring::Locked => {
+                let _ = owner;
+                Err(Refusal::Unusable)
+            }
             #[cfg(target_os = "macos")]
             Keyring::Keychain => {
                 /// `errSecUserCanceled`, `errSecAuthFailed`: the user said no.

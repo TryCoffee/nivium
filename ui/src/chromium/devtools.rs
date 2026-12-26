@@ -5,11 +5,14 @@
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::net::UnixStream;
+#[cfg(unix)]
+use std::os::{fd::AsRawFd, unix::net::UnixStream};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, mpsc};
 use std::time::Duration;
+
+#[cfg(windows)]
+type UnixStream = std::fs::File;
 
 struct Line {
     to: Mutex<UnixStream>,
@@ -21,8 +24,40 @@ struct Line {
 
 static LINE: OnceLock<Line> = OnceLock::new();
 
+#[cfg(windows)]
+static ENDS: OnceLock<String> = OnceLock::new();
+
+/// The numbers of Chromium's two ends, as its switch wants them.
+#[cfg(windows)]
+pub fn ends() -> String {
+    ENDS.get().cloned().unwrap_or_default()
+}
+
+/// First thing in the browser process.
+#[cfg(windows)]
+pub fn prepare() -> std::io::Result<()> {
+    use std::os::windows::io::{FromRawHandle, IntoRawHandle};
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Pipes::CreatePipe;
+    // A pipe: where one reads, and where one writes. Not for our child processes.
+    let pipe = || -> std::io::Result<(std::fs::File, std::fs::File)> {
+        let (mut read, mut write) = (HANDLE::default(), HANDLE::default());
+        // SAFETY: two places for the answer, which are ours from then on.
+        unsafe {
+            CreatePipe(&mut read, &mut write, None, 0)?;
+            Ok((std::fs::File::from_raw_handle(read.0), std::fs::File::from_raw_handle(write.0)))
+        }
+    };
+    let ((reads, to), (from, writes)) = (pipe()?, pipe()?);
+    let _ = ENDS.set(format!("{},{}", reads.into_raw_handle() as usize, writes.into_raw_handle() as usize));
+    let _ = LINE.set(Line { to: Mutex::new(to), waiting: Default::default(), pages: Default::default() });
+    std::thread::Builder::new().name("devtools".into()).spawn(move || listen(from))?;
+    Ok(())
+}
+
 /// First thing in the browser process: Chromium expects its ends at these two numbers, which
 /// anything else opened could take. The other ends stay with us.
+#[cfg(unix)]
 pub fn prepare() -> std::io::Result<()> {
     let (to, reads) = UnixStream::pair()?;
     let (from, writes) = UnixStream::pair()?;

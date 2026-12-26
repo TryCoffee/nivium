@@ -1,0 +1,74 @@
+; The installer for Windows (Inno Setup 6.3 or newer), from what package.sh laid out:
+;   ISCC.exe /DVersion=0.3.0 nivium.iss      in the folder that has Nivium\ and nivium.ico
+; For the user alone, without administrator rights, unless they choose otherwise.
+#ifndef Version
+  #error /DVersion is missing
+#endif
+
+[Setup]
+AppId={{0E7B8B0F-5D0A-4B6B-9C27-3D0B0C1B6A53}
+AppName=Nivium
+AppVersion={#Version}
+AppVerName=Nivium {#Version}
+AppPublisher=Nivium
+AppPublisherURL=https://nivium.org
+DefaultDirName={autopf}\Nivium
+DisableProgramGroupPage=yes
+DisableDirPage=auto
+PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog commandline
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0.17763
+OutputDir=.
+OutputBaseFilename=nivium-{#Version}-windows-x86_64-setup
+SetupIconFile=nivium.ico
+UninstallDisplayIcon={app}\Nivium.exe
+UninstallDisplayName=Nivium
+Compression=lzma2/max
+SolidCompression=yes
+WizardStyle=modern
+; An update closes the running browser, and says so.
+CloseApplications=yes
+RestartApplications=no
+ChangesAssociations=yes
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "polish"; MessagesFile: "compiler:Languages\Polish.isl"
+Name: "german"; MessagesFile: "compiler:Languages\German.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+
+[InstallDelete]
+Type: filesandordirs; Name: "{app}\locales"
+
+[Files]
+Source: "Nivium\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
+
+[Icons]
+Name: "{autoprograms}\Nivium"; Filename: "{app}\Nivium.exe"; AppUserModelID: "org.nivium.Nivium"
+Name: "{autodesktop}\Nivium"; Filename: "{app}\Nivium.exe"; AppUserModelID: "org.nivium.Nivium"; Tasks: desktopicon
+
+; Windows offers it as a browser (Settings, Default apps).
+[Registry]
+Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "Nivium"; ValueData: "Software\Clients\StartMenuInternet\Nivium\Capabilities"; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Clients\StartMenuInternet\Nivium"; ValueType: string; ValueData: "Nivium"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Clients\StartMenuInternet\Nivium\DefaultIcon"; ValueType: string; ValueData: "{app}\Nivium.exe,0"
+Root: HKA; Subkey: "Software\Clients\StartMenuInternet\Nivium\shell\open\command"; ValueType: string; ValueData: """{app}\Nivium.exe"""
+Root: HKA; Subkey: "Software\Clients\StartMenuInternet\Nivium\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "Nivium"
+Root: HKA; Subkey: "Software\Clients\StartMenuInternet\Nivium\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "A small, private browser with a choice of engine for every tab"
+Root: HKA; Subkey: "Software\Clients\StartMenuInternet\Nivium\Capabilities"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: "{app}\Nivium.exe,0"
+Root: HKA; Subkey: "Software\Clients\StartMenuInternet\Nivium\Capabilities\StartMenu"; ValueType: string; ValueName: "StartMenuInternet"; ValueData: "Nivium"
+Root: HKA; Subkey: "Software\Clients\StartMenuInternet\Nivium\Capabilities\URLAssociations"; ValueType: string; ValueName: "http"; ValueData: "NiviumURL"
+Root: HKA; Subkey: "Software\Clients\StartMenuInternet\Nivium\Capabilities\URLAssociations"; ValueType: string; ValueName: "https"; ValueData: "NiviumURL"
+Root: HKA; Subkey: "Software\Clients\StartMenuInternet\Nivium\Capabilities\FileAssociations"; ValueType: string; ValueName: ".html"; ValueData: "NiviumURL"
+Root: HKA; Subkey: "Software\Clients\StartMenuInternet\Nivium\Capabilities\FileAssociations"; ValueType: string; ValueName: ".htm"; ValueData: "NiviumURL"
+Root: HKA; Subkey: "Software\Classes\NiviumURL"; ValueType: string; ValueData: "Nivium Document"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\NiviumURL"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\NiviumURL\DefaultIcon"; ValueType: string; ValueData: "{app}\Nivium.exe,0"
+Root: HKA; Subkey: "Software\Classes\NiviumURL\shell\open\command"; ValueType: string; ValueData: """{app}\Nivium.exe"" ""%1"""
+
+[Run]
+Filename: "{app}\Nivium.exe"; Description: "{cm:LaunchProgram,Nivium}"; Flags: nowait postinstall skipifsilent

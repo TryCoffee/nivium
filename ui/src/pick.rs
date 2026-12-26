@@ -40,6 +40,8 @@ pub fn set_window(handle: Option<String>) {
 
 #[cfg(target_os = "macos")]
 pub use crate::macos::pick;
+#[cfg(windows)]
+pub use crate::windows::pick;
 
 /// Shows the dialog; `done` gets what was picked, nothing if it was cancelled, on another thread.
 #[cfg(target_os = "linux")]

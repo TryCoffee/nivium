@@ -54,7 +54,10 @@ pub fn installed() -> &'static Installed {
     static INSTALLED: LazyLock<Installed> = LazyLock::new(|| {
         if let Some(file) = appimage() {
             let folder = file.parent().and_then(|p| std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).ok());
+            #[cfg(windows)]
+            let ours = folder.is_some();
             // SAFETY: a call with a string that ends in 0.
+            #[cfg(unix)]
             let ours = folder.is_some_and(|f| unsafe { libc::access(f.as_ptr(), libc::W_OK) } == 0);
             return if ours { Installed::AppImage(file) } else { Installed::Elsewhere };
         }
