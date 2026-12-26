@@ -104,11 +104,13 @@ export function fingerprinting(resist, sites) {
   // More than the engine does by itself, as far as pages stay as they are: which fonts and voices are installed, and
   // how sound is computed. (Of the graphics card it names only a common one of its kind.) Its "efficient" way with
   // canvases leaves out what scripts read as pixels, and WebGL (Mozilla's bug 2013976).
+  // Of the engine's own lists of fonts the one with those for other languages; none on Linux, where ours is the list.
+  const linux = Services.appinfo.OS === "Linux";
   prefs.setStringPref("privacy.fingerprintingProtection.overrides", resist
-    ? "+FontVisibilityBaseSystem,+FontVisibilityLangPack,+AudioContext,+AudioSampleRate,+JSMathFdlibm,+SpeechSynthesis,+WebGLRandomization,+CanvasRandomization,-EfficientCanvasRandomization" : "");
+    ? `-FontVisibilityBaseSystem,${linux ? "-" : "+"}FontVisibilityLangPack,+AudioContext,+AudioSampleRate,+JSMathFdlibm,+SpeechSynthesis,+WebGLRandomization,+CanvasRandomization,-EfficientCanvasRandomization` : "");
   prefs.setStringPref("privacy.resistFingerprinting.exemptedDomains", sites.flatMap(s => [s, `*.${s}`]).join(","));
   // For every page alike: the engine has no exceptions here.
-  if (Services.appinfo.OS === "Linux") {
+  if (linux) {
     prefs.setStringPref("font.system.whitelist", resist ? commonFonts() : "");
   }
 }
