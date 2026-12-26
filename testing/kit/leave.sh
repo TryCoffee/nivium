@@ -35,8 +35,11 @@ leave_last() {   # Gecko sends no fetch from a page being closed (but if it is l
 }
 leave_three() {   # Tab a listens but does not object, b and c do: a closes silently, b is given up, the user stays with c.
   leave "$there; move 300 160; click; type saved; wait 500; $(tab b); $write; $(tab c); $write; $X; wait 1500; $ENTER; wait 1500; shot @/l9.raw; $ESC; wait 2500; shot @/l10.raw; wait 5000" "$U/unsaved.html?fine"
-  check "quitting: the tab with nothing to say is back" "$(times 'unsaved a loaded')" 2; local kept="1 1 0"; [ -z "$end" ] || kept="1 2 1"   # (Asked again at the end.)
-  check "the one given up is gone, the other kept" "$(times 'unsaved b gone') $(times 'unsaved c objects') $(times 'unsaved c gone')" "$kept"
+  check "quitting: the tab with nothing to say is back" "$(times 'unsaved a loaded')" 2
+  # Gecko is asked to quit once more at the end: c, still there, objects again. Whether it can then say that it is gone is
+  # chance: the engine cuts scripts off when the last tab of a process closes (Firefox's does, too).
+  local kept="1 1 0" now; now="$(times 'unsaved b gone') $(times 'unsaved c objects') $(times 'unsaved c gone')"; [ -z "$end" ] || { kept="1 2"; now=${now% *}; }
+  check "the one given up is gone, the other kept" "$now" "$kept"
 }
 leave_engine() {
   local other="move 900 64; click; wait 300; ctrl 30; type 127.0.0.1:$PORT/unsaved.html?n=gecko; key 28; wait 2000"

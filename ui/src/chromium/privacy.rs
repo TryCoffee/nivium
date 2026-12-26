@@ -109,6 +109,8 @@ fn looks_unencrypted(error: Errorcode) -> bool {
     [
         E::SSL_PROTOCOL_ERROR, E::SSL_VERSION_OR_CIPHER_MISMATCH, E::CONNECTION_REFUSED, E::CONNECTION_CLOSED, E::CONNECTION_RESET,
         E::CONNECTION_FAILED, E::CONNECTION_TIMED_OUT, E::TIMED_OUT, E::EMPTY_RESPONSE, E::TOO_MANY_REDIRECTS,
+        // The server has https, but not for this name.
+        E::SSL_UNRECOGNIZED_NAME_ALERT,
     ]
     .contains(&error)
 }
