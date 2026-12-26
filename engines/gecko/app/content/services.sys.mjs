@@ -173,7 +173,7 @@ export function register(tell) {
     child: {
       esModuleURI: `${HERE}page.sys.mjs`,
       events: {
-        DOMContentLoaded: {}, DOMLinkAdded: {}, DOMLinkChanged: {},
+        DOMContentLoaded: {}, DOMLinkAdded: {}, DOMLinkChanged: {}, pageshow: {},
         chromelinkclick: { capture: true, ...system }, contextmenu: system,
       },
     },

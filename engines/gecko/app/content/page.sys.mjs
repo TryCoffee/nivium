@@ -9,6 +9,12 @@ ChromeUtils.defineESModuleGetters(lazy, {
 export class NiviumPageChild extends JSWindowActorChild {
   handleEvent(event) {
     switch (event.type) {
+      case "pageshow":
+        // Brought back from memory: its icon counts again.
+        if (!event.persisted) {
+          break;
+        }
+      // falls through
       case "DOMContentLoaded":
       case "DOMLinkAdded":
       case "DOMLinkChanged":

@@ -3284,6 +3284,24 @@ fn shortcuts(event: iced::Event, status: iced::event::Status, window: window::Id
 fn shortcut_for(key: &Key, m: keyboard::Modifiers) -> Option<Shortcut> {
     use Shortcut as S;
     let ctrl = m.command();
+    if cfg!(target_os = "macos") {
+        match key.as_ref() {
+            Key::Character("[") if ctrl && !m.shift() => return Some(S::Back),
+            Key::Character("]") if ctrl && !m.shift() => return Some(S::Forward),
+            Key::Character("[" | "{") if ctrl => return Some(S::PreviousTab),
+            Key::Character("]" | "}") if ctrl => return Some(S::NextTab),
+            Key::Character("f") if ctrl && m.control() => return Some(S::Fullscreen),
+            Key::Character("y") if ctrl => return Some(S::History),
+            Key::Named(Named::Tab) if m.control() => return Some(if m.shift() { S::PreviousTab } else { S::NextTab }),
+            Key::Named(Named::ArrowLeft) if ctrl && m.alt() => return Some(S::PreviousTab),
+            Key::Named(Named::ArrowRight) if ctrl && m.alt() => return Some(S::NextTab),
+            // The system's own, for hiding the program.
+            Key::Character("h") if ctrl => return None,
+            // Option belongs to text: with an arrow it goes a word on, with a letter it types another.
+            _ if m.alt() => return None,
+            _ => {}
+        }
+    }
     Some(match key.as_ref() {
         Key::Character(c) if ctrl => match (c.to_lowercase().as_str(), m.shift()) {
             ("t", false) => S::NewTab,
@@ -3354,6 +3372,15 @@ mod tests {
 
     fn send(app: &mut App, window: window::Id, message: Message) {
         let _ = app.update(Message::In(window, Box::new(message)));
+    }
+
+    #[test]
+    fn option_belongs_to_text_on_a_mac() {
+        use keyboard::Modifiers as M;
+        let back = |m| shortcut_for(&Key::Named(Named::ArrowLeft), m).is_some();
+        assert_eq!((back(M::ALT), back(M::empty()), back(M::ALT | M::COMMAND)), (cfg!(not(target_os = "macos")), false, true));
+        assert_eq!(shortcut_for(&Key::Character("[".into()), M::COMMAND).is_some(), cfg!(target_os = "macos"));
+        assert!(shortcut_for(&Key::Character("t".into()), M::COMMAND).is_some());
     }
 
     #[test]

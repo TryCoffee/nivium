@@ -383,7 +383,7 @@ impl Browser {
             }
         }
         if lines.is_empty() {
-            lines.push(text(if query.is_empty() { "No bookmarks yet. The star in the address bar, or Ctrl+D, keeps a page here." } else { "Nothing found." }).size(13).color(look.muted).boxed());
+            lines.push(text(if query.is_empty() { crate::view::keys_here("No bookmarks yet. The star in the address bar, or Ctrl+D, keeps a page here.") } else { "Nothing found.".into() }).size(13).color(look.muted).boxed());
         }
         let list = column(lines).spacing(2);
         let new = button(text("New folder").size(12)).padding(Padding::from([5, 10])).style(look.row(false)).on_press(m(Act::NewFolder));

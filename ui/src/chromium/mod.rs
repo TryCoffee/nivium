@@ -1384,8 +1384,7 @@ fn chord(shared: &Shared, view: ViewId, event: Option<&KeyEvent>) -> std::os::ra
     modifiers.set(Modifiers::SHIFT, has(SHIFT));
     modifiers.set(Modifiers::CTRL, has(CONTROL));
     modifiers.set(Modifiers::LOGO, has(COMMAND));
-    // (On the Mac Option belongs to the page: with an arrow it goes a word on.)
-    modifiers.set(Modifiers::ALT, has(ALT) && cfg!(windows));
+    modifiers.set(Modifiers::ALT, has(ALT));
     let named = match event.windows_key_code {
         9 => Some(Named::Tab),
         0x21 => Some(Named::PageUp),

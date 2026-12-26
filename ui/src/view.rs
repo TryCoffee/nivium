@@ -1137,7 +1137,7 @@ impl Browser {
 
     fn menu<'a>(&'a self, app: &'a Shared, look: Look) -> Element<'a, Message> {
         let item = |label: &'static str, keys: &'static str, message: Message| {
-            button(row![text(label).size(13).width(Fill), text(keys).size(12).color(look.muted)].align_y(Alignment::Center))
+            button(row![text(label).size(13).width(Fill), text(keys_here(keys)).size(12).color(look.muted)].align_y(Alignment::Center))
                 .padding(Padding { top: 7.0, right: 10.0, bottom: 7.0, left: 10.0 })
                 .width(Fill)
                 .style(look.row(false))
@@ -1177,7 +1177,7 @@ impl Browser {
                 item("Page source", "Ctrl+U", Message::ViewSource),
                 item("Developer tools", "F12", Message::DevTools),
                 zoom_row,
-                item("History", "Ctrl+H", Message::OpenSettings(Category::History)),
+                item("History", if cfg!(target_os = "macos") { "Ctrl+Y" } else { "Ctrl+H" }, Message::OpenSettings(Category::History)),
                 item("Bookmarks", "Ctrl+Shift+O", Message::OpenSettings(Category::Bookmarks)),
                 item("Passwords", "", Message::OpenSettings(Category::Passwords)),
                 sync::view().others.iter().any(|(_, c)| !c.windows.is_empty()).then(|| item("Tabs of other computers", "", Message::OpenSettings(Category::Sync))),
@@ -1384,7 +1384,7 @@ impl Browser {
                         motion::switch(look, s.side_slim).on_toggle(|on| Message::Set(SettingChange::SideSlim(on))).boxed()),
                     setting(look, "True glass", "Smoked glass over a soft background, made from the start page's picture.",
                         motion::switch(look, s.glass).on_toggle(|on| Message::Set(SettingChange::Glass(on))).boxed()),
-                    setting(look, "Bookmarks bar", "Under the toolbar. Ctrl+Shift+B shows or hides it.",
+                    setting(look, "Bookmarks bar", keys_here("Under the toolbar. Ctrl+Shift+B shows or hides it."),
                         pick_list(Some(s.bookmarks_bar), settings::BookmarksBar::ALL, settings::BookmarksBar::to_string).on_select(|b| Message::Set(SettingChange::BookmarksBar(b))).text_size(13).boxed()),
                     setting(look, "Compact", "A lower tab strip.",
                         motion::switch(look, s.compact).on_toggle(|on| Message::Set(SettingChange::Compact(on))).boxed()),
@@ -1575,6 +1575,11 @@ fn place_line<'a>(look: Look, title: &str, url: &str, remove: (Message, Message)
         .style(look.row(false))
         .on_press(remove.0);
     row![open, icon_button(look, Icon::Close, 12.0).on_press(remove.1)].spacing(4).align_y(Alignment::Center).boxed()
+}
+
+/// Shortcuts named in a text, with the signs of this system: on a Mac, Ctrl's part is Command's.
+pub fn keys_here(text: &str) -> String {
+    if cfg!(target_os = "macos") { text.replace("Ctrl+Shift+", "⇧⌘").replace("Ctrl+", "⌘") } else { text.into() }
 }
 
 /// "12,345"

@@ -223,7 +223,7 @@ export class View {
     browser.view = this;
     this.browser = browser;
     document.documentElement.append(browser);
-    browser.addEventListener("pagetitlechanged", () => tell("Title", [this.id, browser.contentTitle]));
+    browser.addEventListener("pagetitlechanged", () => this.#tellTitle());
     browser.addEventListener("DOMWindowClose", event => {
       event.preventDefault();
       tell("Closed", this.id);
@@ -271,6 +271,7 @@ export class View {
     } else if (flags & STATE_STOP) {
       this.#tellProgress(null);
       this.#tellHistory();
+      this.#tellTitle();
     }
   }
 
@@ -301,6 +302,16 @@ export class View {
     }
     tell("Url", [this.id, location.spec]);
     this.#tellHistory();
+    // A page brought back from memory has its title already, and announces none.
+    if (this.browser.contentTitle) {
+      this.#tellTitle();
+    }
+  }
+
+  #tellTitle() {
+    if (this.browser) {
+      tell("Title", [this.id, this.browser.contentTitle]);
+    }
   }
 
   #tellHistory() {
