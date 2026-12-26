@@ -324,8 +324,9 @@ fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe
                 protocol::Problem::Certificate => "Not safe: this site's certificate is not in order",
                 protocol::Problem::NotLoaded => "This page did not load",
             });
+            let encrypted = !protocol.is_empty() || problem.is_some();
             let connection = crate::certificate::Connection::new(protocol, problem, mixed, chain.iter().map(|c| hex(c)));
-            (view, Event::Connection(Some(Box::new(connection))))
+            (view, Event::Connection(encrypted.then(|| Box::new(connection))))
         }
         FromHelper::Link(v, address) => return crate::chromium::label::hover(ViewId(v), address),
         FromHelper::Blocked(v, n) => (v, Event::Blocked(n)),

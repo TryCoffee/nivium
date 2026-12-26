@@ -134,6 +134,8 @@ pref("network.protocol-handler.expose-all", true);
 pref("media.peerconnection.mtransport_process", true);
 pref("privacy.authPromptSpoofingProtection", true);
 pref("security.certerrors.mitm.priming.enabled", false);
+// Going on past a warning about a certificate counts until the browser closes. (Without this line the button does nothing.)
+pref("security.certerrors.permanentOverride", false);
 // Asking the user for these is not connected yet: refused, or the page would wait forever.
 pref("permissions.default.camera", 2);
 pref("permissions.default.microphone", 2);

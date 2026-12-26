@@ -426,6 +426,9 @@ export class View {
     if (flags & LOCATION_CHANGE_ERROR_PAGE) {
       const problem = this.browser.documentURI?.spec.startsWith("about:certerror") ? "Certificate" : "NotLoaded";
       tell("Connection", { view: this.id, protocol: "", chain: [], mixed: false, problem });
+    } else if (!(flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT) && !location.schemeIs("https")) {
+      // Back from a warning, for one: what was said of that is over.
+      tell("Connection", { view: this.id, protocol: "", chain: [], mixed: false, problem: null });
     }
     this.#tellHistory();
     // A page brought back from memory has its title already, and announces none.
@@ -451,7 +454,8 @@ export class View {
     if (!info) {
       return;
     }
-    const chain = info.succeededCertChain.length ? info.succeededCertChain : info.failedCertChain;
+    // Neither has it when the user let it through.
+    const chain = [info.succeededCertChain, info.failedCertChain].find(c => c?.length) ?? [info.serverCert].filter(Boolean);
     // The user may have gone on past the engine's warning.
     const problem = info.overridableErrorCategory === Ci.nsITransportSecurityInfo.ERROR_UNSET ? null : "Certificate";
     tell("Connection", { view: this.id, protocol: PROTOCOLS[info.protocolVersion] ?? "TLS", chain: chain.map(c => hex(c.getRawDER())), mixed: !!(state & MIXED), problem });

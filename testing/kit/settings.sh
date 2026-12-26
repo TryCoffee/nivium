@@ -6,6 +6,7 @@
 . "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"
 # id:title:y in the column (x 60); in a window under 900 px, icons at x 28, 35 px apart from y 143, and no search.
 CATEGORIES="general:General:187 engines:Engines:223 extensions:Extensions:258 privacy:Privacy:294 filters:Filter_lists:330 passwords:Passwords:366 bookmarks:Bookmarks:402 history:History:438 sync:Sync:473 appearance:Appearance:509"
+AWAY="ctrl 16; gone 8"   # Settings > Extensions starts Gecko, which counts as crashed when the browser is killed
 SEARCH_AT="110 143"; RIGHT="240 70 2320 1370"   # right of the column
 OPEN="until 15 cookie; wait 800; ctrl 51; wait 1500"; MENU="move 2536 65; click; wait 700"
 S() { python3 "$K/screen.py" "$@"; }
@@ -18,8 +19,8 @@ titles() { local c t; for c in $CATEGORIES; do t=$(title "$1-${c%%:*}"); echo -n
 want_titles() { local c t; for c in $CATEGORIES; do t=$(name "$c"); echo -n "${t,,}|"; done; }
 settings_click() {
   local c y off= s="$OPEN; shot @/open.raw"; for c in $CATEGORIES; do s+="; $(at "${c%%:*}"); wait 700; shot @/click-${c%%:*}.raw"; done
-  go a plain "$s" $U/cookie.html
-  for c in $CATEGORIES; do y=$(S find "$WORK/open.raw" "$(name "$c")" 0 70 220 440 | cut -d' ' -f2); [ -n "$y" ] && [ $((y - ${c##*:})) -ge -8 ] && [ $((y - ${c##*:})) -le 8 ] || off+=" $(name "$c")"; done
+  go a plain "$s; $AWAY" $U/cookie.html
+  for c in $CATEGORIES; do y=$(S find "$WORK/open.raw" "$(name "$c")" 0 70 220 480 | cut -d' ' -f2); [ -n "$y" ] && [ $((y - ${c##*:})) -ge -8 ] && [ $((y - ${c##*:})) -le 8 ] || off+=" $(name "$c")"; done
   [ "$(S find "$WORK/open.raw" "Search settings" 0 70 220 100 | wc -l)" = 1 ] || off+=" search"
   check "the column: all categories and the search field, where the table says" "${off# }" ""
   check "each category by a click" "$(titles click)" "$(want_titles)"
@@ -28,7 +29,7 @@ settings_address() {
   local c s="until 15 cookie; wait 800"
   for c in $CATEGORIES; do s+="; ctrl 38; wait 300; type browser://settings/${c%%:*}; key 28; wait 1200; shot @/address-${c%%:*}.raw"; done
   for c in passwords filters history bookmarks; do s+="; ctrl 38; wait 300; type browser://$c; key 28; wait 1200; shot @/old-$c.raw"; done
-  go a plain "$s" $U/cookie.html; check "each category by its address" "$(titles address)" "$(want_titles)"
+  go a plain "$s; $AWAY" $U/cookie.html; check "each category by its address" "$(titles address)" "$(want_titles)"
   check "the old addresses" "$(for c in passwords filters history bookmarks; do echo -n "$(title old-$c)|"; done)" "Passwords|Filter lists|History|Bookmarks|"
 }
 settings_one_tab() {   # from the menu, the keys and the address bar, also typed in the tab of a page

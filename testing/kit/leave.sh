@@ -28,7 +28,7 @@ leave_three() {   # Tab a listens but does not object, b and c do: a closes sile
 }
 leave_engine() {
   local other="move 900 64; click; wait 300; ctrl 30; type 127.0.0.1:$PORT/unsaved.html?n=gecko; key 28; wait 2000"
-  leave "$there; $write; $other; shot @/l11.raw; $ESC; wait 500; shot @/l12.raw; $other; $ENTER; wait 5000; shot @/l13.raw; wait 3000" $U/unsaved.html
+  leave "$there; $write; $other; shot @/l11.raw; $ESC; wait 500; shot @/l12.raw; $other; $ENTER; wait 5000; shot @/l13.raw; wait 3000; key 1; ctrl 16; gone 8" $U/unsaved.html
   check "another engine: asked, stayed, asked, loaded" "$(times 'unsaved a objects') $(times 'unsaved gecko loaded')" "2 1"
 }
 new="$new leave_tab"; long="leave_three leave_engine leave_again leave_quit $long"

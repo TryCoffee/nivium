@@ -102,7 +102,7 @@ pub enum FromHelper {
     /// `behind`: the tab on screen stays.
     NewTab { view: u64, url: String, behind: bool },
     /// How the page is encrypted: the protocol, and the certificates (hexadecimal), the site's first. `mixed`: parts of it
-    /// are not. `problem`: what is wrong.
+    /// are not. `problem`: what is wrong. Neither protocol nor problem: it is not encrypted.
     Connection { view: u64, protocol: String, chain: Vec<String>, mixed: bool, problem: Option<Problem> },
     /// Where the link under the pointer leads, or nothing.
     Link(u64, String),

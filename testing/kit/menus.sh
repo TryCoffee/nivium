@@ -11,14 +11,14 @@ told() { between "$1" "$2" | grep -aE '^keydown Backspace|^click HTML' | sed -E 
 stuck() {   # NAME-OF-THE-SETTINGS ENGINE
   echo "swaymsg kill > /dev/null" > "$WORK/kill"
   local new="ctrl 49; wait 1500; ctrl 38; wait 300; type ${U#http://}/mods.html; key 28; until 20 2x mods loaded; wait 800; move 1580 160; click; wait 300"
-  go a "$1" "until 20 mods loaded; wait 800; move 300 160; click; type a; wait 300; $PROBE; $new; $(mark super); down 125; mods 64; wait 100; do @/kill; wait 600; up 125; mods 0; wait 300; $PROBE; $(mark ctrl); ctrl 38; wait 300; down 97; mods 4; wait 100; move 500 900; click; wait 200; up 97; mods 0; wait 200; $PROBE; $(mark shift); ctrl 38; wait 300; down 54; mods 1; wait 100; move 500 900; click; wait 200; up 54; mods 0; wait 200; $PROBE; $(mark end)" "$(M)"
+  go a "$1" "until 20 mods loaded; wait 800; move 300 160; click; type a; wait 300; $PROBE; $new; $(mark super); down 125; mods 64; wait 100; do @/kill; wait 600; up 125; mods 0; wait 300; $PROBE; $(mark ctrl); ctrl 38; wait 300; down 97; mods 4; wait 100; move 500 900; click; wait 200; up 97; mods 0; wait 200; $PROBE; $(mark shift); ctrl 38; wait 300; down 54; mods 1; wait 100; move 500 900; click; wait 200; up 54; mods 0; wait 200; $PROBE; $(mark end); ctrl 16; gone 8" "$(M)"
   check "a window closed while the Super key is down: no page thinks it still is ($2)" "$(told super ctrl)" "none none "
   check "the right Ctrl held over a click counts for that click only ($2)" "$(told ctrl shift)" "ctrl none none "
   check "the same with the right Shift ($2)" "$(told shift end)" "shift none none "
 }
 stuck_chromium() { stuck http Chromium; }; stuck_gecko() { stuck gecko Gecko; }; stuck_lady() { local WORK="${XDG_RUNTIME_DIR:-/tmp}/nm-$BASHPID"; mkdir -p "$WORK"; configs; serve; stuck lady Ladybird; unserve; rm -rf "${WORK:?}"; }   # a short path, as in engines.sh `cookies_stay`
 super_click() {   # the Super key says nothing about a link: Gecko took it for the Mac's Cmd
-  go a gecko "served 15 /links.html; wait 1500; down 125; mods 64; wait 100; tap 0 90 1280 400 plain link; wait 300; up 125; mods 0; wait 1500; shot @/one.raw" "$U/links.html"
+  go a gecko "served 15 /links.html; wait 1500; down 125; mods 64; wait 100; tap 0 90 1280 400 plain link; wait 300; up 125; mods 0; wait 1500; shot @/one.raw; ctrl 16; gone 8" "$U/links.html"
   check "a click with the Super key down: no new tab (Gecko)" "$(grep -c 'widgets.html?plain' "$WORK/log.served") $(python3 "$K/screen.py" text "$WORK/one.raw" 0 0 600 46 | grep -oE 'links|widgets' | tr '\n' ' ')" "1 widgets "
 }
 reads() { python3 "$K/screen.py" many "$WORK/$1.raw" "$2" 0 0 2560 700; }
