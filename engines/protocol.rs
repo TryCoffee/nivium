@@ -142,6 +142,8 @@ pub enum FromHelper {
     /// alert(), confirm() or prompt().
     Dialog { view: u64, id: u64, kind: DialogKind, message: String },
     Files { view: u64, id: u64, many: bool, folder: bool, extensions: Vec<String> },
+    /// A page has a link for another program ("mailto:..."). `site`: whose it is; `clicked`: the user has just clicked or typed.
+    Outside { view: u64, site: String, url: String, clicked: bool },
     /// The page went fullscreen (a video), or left it.
     Fullscreen(u64, bool),
     Found { view: u64, matches: u32, active: u32 },

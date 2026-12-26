@@ -359,6 +359,7 @@ fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe
             let Some(update) = passwords::news(&origin, &username, &password) else { return };
             (view, Event::LoginSent { origin, username, password, update })
         }
+        FromHelper::Outside { view, site, url, clicked } => (view, Event::Outside { site, url, clicked }),
         FromHelper::Ask { view, id, site, wishes } => (view, Event::Ask(Ask { id, site, wishes: wishes.into_iter().map(permission).collect() })),
         FromHelper::Permissions { view, list } => (view, Event::Permissions(list.into_iter().map(|(w, given)| (permission(w), given)).collect())),
         FromHelper::Recording(v, on) => (v, Event::Recording(on)),

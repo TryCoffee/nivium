@@ -1121,6 +1121,19 @@ wrap_load_handler! {
     }
 }
 
+impl Shared {
+    /// Whether this is a link for another program. The user is asked about it then, and the page stays as it is.
+    fn outside(&self, view: ViewId, url: &str, browser: Option<&Browser>, frame: Option<&Frame>, clicked: bool) -> bool {
+        if crate::outside::scheme(url).is_none() {
+            return false;
+        }
+        let host = |frame: &Frame| url::Url::parse(&CefString::from(&frame.url()).to_string()).ok().and_then(|u| Some(u.host_str()?.to_owned()));
+        let site = frame.and_then(host).or_else(|| browser.and_then(|b| b.main_frame()).and_then(|f| host(&f))).unwrap_or_default();
+        self.send(view, Event::Outside { site, url: url.to_owned(), clicked });
+        true
+    }
+}
+
 wrap_request_handler! {
     struct PageNavigation {
         view: ViewId,
@@ -1128,13 +1141,16 @@ wrap_request_handler! {
     }
 
     impl RequestHandler {
-        // A page Chromium opened next to ours, for an extension: a tab of ours takes over.
-        fn on_before_browse(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, request: Option<&mut Request>, _user_gesture: ::std::os::raw::c_int, _is_redirect: ::std::os::raw::c_int) -> ::std::os::raw::c_int {
+        // Links for other programs; and a page Chromium opened next to ours, for an extension: a tab of ours takes over.
+        fn on_before_browse(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, request: Option<&mut Request>, user_gesture: ::std::os::raw::c_int, _is_redirect: ::std::os::raw::c_int) -> ::std::os::raw::c_int {
             let (Some(browser), Some(frame), Some(request)) = (browser, frame, request) else { return 0 };
-            if self.shared.owns(self.view, browser) || frame.is_main() != 1 || self.shared.is_parting(browser) {
+            let url = CefString::from(&request.url()).to_string();
+            if self.shared.owns(self.view, browser) {
+                return self.shared.outside(self.view, &url, Some(browser), Some(frame), user_gesture == 1).into();
+            }
+            if frame.is_main() != 1 || self.shared.is_parting(browser) {
                 return 0;
             }
-            let url = CefString::from(&request.url()).to_string();
             let browser = browser.clone();
             // Its window goes at once on Linux, where our compositor never shows it; here it is made
             // see-through before Chromium puts it on screen.
@@ -1167,13 +1183,16 @@ wrap_request_handler! {
         fn on_open_urlfrom_tab(
             &self,
             browser: Option<&mut Browser>,
-            _frame: Option<&mut Frame>,
+            frame: Option<&mut Frame>,
             target_url: Option<&CefString>,
             target_disposition: WindowOpenDisposition,
-            _user_gesture: ::std::os::raw::c_int,
+            user_gesture: ::std::os::raw::c_int,
         ) -> ::std::os::raw::c_int {
             use WindowOpenDisposition as W;
             let Some(url) = target_url else { return 0 };
+            if self.shared.outside(self.view, &url.to_string(), browser.as_deref(), frame.as_deref(), user_gesture == 1) {
+                return 1;
+            }
             match target_disposition {
                 W::NEW_BACKGROUND_TAB => self.shared.send(self.view, Event::NewTab { url: url.to_string(), behind: true }),
                 W::NEW_FOREGROUND_TAB => self.shared.send(self.view, Event::NewTab { url: url.to_string(), behind: false }),
@@ -1245,13 +1264,13 @@ wrap_life_span_handler! {
         // asks for one with window features.
         fn on_before_popup(
             &self,
-            _browser: Option<&mut Browser>,
-            _frame: Option<&mut Frame>,
+            browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
             _popup_id: ::std::os::raw::c_int,
             target_url: Option<&CefString>,
             _target_frame_name: Option<&CefString>,
             target_disposition: WindowOpenDisposition,
-            _user_gesture: ::std::os::raw::c_int,
+            user_gesture: ::std::os::raw::c_int,
             _popup_features: Option<&PopupFeatures>,
             _window_info: Option<&mut WindowInfo>,
             _client: Option<&mut Option<Client>>,
@@ -1260,7 +1279,9 @@ wrap_life_span_handler! {
             _no_javascript_access: Option<&mut ::std::os::raw::c_int>,
         ) -> ::std::os::raw::c_int {
             use WindowOpenDisposition as W;
-            if let Some(url) = target_url.map(|u| u.to_string()) {
+            if let Some(url) = target_url.map(|u| u.to_string())
+                && !self.shared.outside(self.view, &url, browser.as_deref(), frame.as_deref(), user_gesture == 1)
+            {
                 self.shared.send(self.view, match target_disposition {
                     W::NEW_WINDOW | W::NEW_POPUP => Event::NewWindow(url),
                     _ => Event::NewTab { url, behind: target_disposition == W::NEW_BACKGROUND_TAB },

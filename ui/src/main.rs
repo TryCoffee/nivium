@@ -28,6 +28,7 @@ mod macos;
 mod windows;
 mod motion;
 mod notify;
+mod outside;
 mod scene;
 mod scriptlets;
 mod session;
@@ -223,6 +224,9 @@ pub struct PageDialog {
     pub text: String,
     /// The password of a login.
     pub secret: String,
+    pub since: Instant,
+    /// The browser's own question, about this link for another program.
+    pub link: Option<String>,
 }
 
 /// The saved logins offered under a login field.
@@ -288,6 +292,8 @@ pub struct Tab {
     recorded: String,
     pub login_menu: Option<LoginMenu>,
     pub save_login: Option<SaveLogin>,
+    /// Its page has asked for another program.
+    outside: bool,
     /// The engine the user picked for this tab.
     pub picked: Option<EngineKind>,
     pub menu: Option<PageMenu>,
@@ -626,6 +632,8 @@ pub enum Message {
     DialogSecret(String),
     /// From the name of a login on to the password, or back.
     DialogField(bool),
+    /// The answer of `outside::question` for a tab's page.
+    Outside { tab: TabId, url: String, title: String, open: Option<&'static str>, clicked: bool },
     /// With OK, or cancelled.
     DialogDone(u64, bool),
     Answer(u64, engine::Answer),
@@ -1723,6 +1731,7 @@ impl Browser {
             recorded: String::new(),
             login_menu: None,
             save_login: None,
+            outside: false,
             picked: None,
             menu: None,
             opened: Instant::now(),
@@ -2213,7 +2222,7 @@ impl Browser {
                 EngineEvent::Closed | EngineEvent::Crashed(_) => return self.page_closed(app, view),
                 EngineEvent::Dialog { id, kind, message } => {
                     let which = self.leaving.iter().position(|l| l.tab.view == Some(view)).unwrap();
-                    self.bring_back(app, which, PageDialog { id, kind, message, text: String::new(), secret: String::new() });
+                    self.bring_back(app, which, PageDialog { id, kind, message, text: String::new(), secret: String::new(), since: Instant::now(), link: None });
                 }
                 _ => {}
             },
@@ -2244,6 +2253,7 @@ impl Browser {
                             tab.recorded.clone_from(&url);
                         }
                         tab.shown = address::display(&url);
+                        tab.outside &= tab.url == url;
                         tab.url = url;
                     }
                     EngineEvent::Icon(png) => {
@@ -2306,7 +2316,7 @@ impl Browser {
                             // Asked again: what was typed before was wrong.
                             tab.save_login = None;
                         }
-                        tab.dialog = Some(PageDialog { id, kind, message, text, secret });
+                        tab.dialog = Some(PageDialog { id, kind, message, text, secret, since: Instant::now(), link: None });
                         if tab.leaving {
                             let id = tab.id;
                             let at = self.tabs.iter().position(|t| t.id == id).unwrap_or(0);
@@ -2354,6 +2364,28 @@ impl Browser {
                             self.select(app, index - 1);
                         }
                         return task;
+                    }
+                    EngineEvent::Outside { site, url, clicked } => {
+                        let Some(scheme) = outside::scheme(&url) else { return Task::none() };
+                        let mut id = tab.id;
+                        // Without a click, a page may ask only once.
+                        if tab.dialog.is_some() || (tab.outside && !clicked) {
+                            return Task::none();
+                        }
+                        // A tab made just for the link: it is asked about in the one it was opened from, which is the one before.
+                        let mut back = Task::none();
+                        let at = self.tabs.iter().position(|t| t.id == id).unwrap_or(0);
+                        if at > 0 && (outside::scheme(&self.tabs[at].url).is_some() || matches!(self.tabs[at].url.as_str(), "" | "about:blank")) {
+                            id = self.tabs[at - 1].id;
+                            back = self.handle(app, Message::Engine(view, EngineEvent::NothingToShow));
+                        }
+                        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id) {
+                            tab.outside = true;
+                        }
+                        let (to, from) = iced::futures::channel::oneshot::channel();
+                        std::thread::spawn(move || to.send(outside::question(&site, &scheme)));
+                        let ask = Task::future(from).then(move |q| q.map_or(Task::none(), |(title, open)| Task::done(Message::Outside { tab: id, url: url.clone(), title, open, clicked })));
+                        return Task::batch([back, ask]);
                     }
                     EngineEvent::NewTab { url, behind } => {
                         let id = tab.id;
@@ -2864,13 +2896,32 @@ impl Browser {
                     d.secret = secret;
                 }
             }
+            Message::Outside { tab, url, title, open, clicked } => {
+                // Nothing opens it: worth a word only if the user wanted it.
+                if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab && t.dialog.is_none()).filter(|_| open.is_some() || clicked) {
+                    let kind = engine::DialogKind::Question { title, yes: open.unwrap_or("OK").into(), no: if open.is_some() { "Cancel".into() } else { String::new() } };
+                    let message = url.chars().take(500).collect();
+                    tab.dialog = Some(PageDialog { id: outside::number(), kind, message, text: String::new(), secret: String::new(), since: Instant::now(), link: Some(url) });
+                }
+            }
             Message::DialogField(secret) => {
                 let field = if secret { DIALOG_SECRET } else { DIALOG };
                 return Task::batch([self.focus(field), self.select_all(field)]);
             }
             Message::DialogDone(id, ok) => {
                 let tab = self.tab_mut();
+                // An Enter meant for the page must not agree to what has just come up.
+                if ok && tab.dialog.as_ref().is_some_and(|d| d.id == id && matches!(d.kind, engine::DialogKind::Question { .. }) && d.since.elapsed().as_millis() < 500) {
+                    return Task::none();
+                }
                 if let Some(d) = tab.dialog.take_if(|d| d.id == id) {
+                    if let Some(link) = &d.link {
+                        // With nothing to refuse, it only told that no program opens it.
+                        if ok && matches!(&d.kind, engine::DialogKind::Question { no, .. } if !no.is_empty()) {
+                            downloads::open(std::path::Path::new(link));
+                        }
+                        return Task::none();
+                    }
                     let leaving = tab.leaving;
                     if leaving {
                         (tab.leaving, tab.agreed) = (ok, ok);

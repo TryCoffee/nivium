@@ -2,7 +2,7 @@
 # Gecko and Ladybird, the engines that run as helpers: what each can do, in normal and private tabs.
 # usage: [WORK=dir] [B=browser] [JOBS=n] engines.sh. Exit code: how many failed.
 . "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"
-engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find gk_signin gk_password gk_media gk_media_frame gk_notify gk_login gk_certificate gk_extension held held_lady plain plain_lady back back_lady gk_size gk_size_glass size size_lady gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_lady lady_kept lady_private"
+engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find gk_signin gk_password gk_media gk_media_frame gk_notify gk_login outside gk_outside gk_certificate gk_extension held held_lady plain plain_lady back back_lady gk_size gk_size_glass size size_lady gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_lady lady_kept lady_private"
 # Every run ends by quitting: killed with the browser, Gecko aborts, which counts as a crash.
 bye="ctrl 16; gone 8"
 gk_trackers() { go a gecko "until 20 11x =(blocked|LOADED)$; wait 300; $bye" $U/trackers.html; check "Gecko: trackers blocked, also in workers and frames" "$(count '=blocked')" 9; check "Gecko: other scripts load" "$(has 'jquery)=LOADED') $(has 'own script=LOADED')" "yes yes"; }
@@ -78,6 +78,21 @@ gk_login() {
   go a gecko "until 20 ^locked; wait 900; key 28; until 5 locked: right; wait 600; $bye" "$U/locked?a"; check "Gecko: the saved login is filled in" "$(paste -sd'|' "$WORK/log")" "locked: nothing|locked: right"
   go a gecko "until 20 ^locked; wait 900; key 1; wait 900; shot @/out.raw; $bye" "$U/locked?a"; check "Gecko: a server's login cancelled" "$(python3 "$K/screen.py" text "$WORK/out.raw" 0 90 400 120 | grep -o outside) $(times locked)" "outside 1"
 }
+# Links for other programs: asked about, opened, refused; none that opens it; in a new tab, which must not stay; a page that asks by
+# itself, just after a click and long after. The desktop's own tools are stand-ins: no real program starts.
+outside_in() {   # ENGINE NAME
+  local d="$WORK/desk"; mkdir -p "$d/bin" "$d/share/applications"; printf '#!/bin/bash\necho "$*" >> "%s/opened"\n' "$d" > "$d/bin/xdg-open"
+  printf '#!/bin/bash\n[ "$3" = x-scheme-handler/mailto ] && echo letters.desktop\ntrue\n' > "$d/bin/xdg-mime"; chmod +x "$d"/bin/*
+  printf '[Desktop Entry]\nName=Letters\nExec=letters\n[Desktop Action new]\nName=Another\n' > "$d/share/applications/letters.desktop"
+  local -x PATH="$d/bin:$PATH" XDG_DATA_DIRS="$d/share:/usr/local/share:/usr/share"
+  go a $1 "until 20 ^outside loaded; wait 900; move 80 150; click; wait 1000; shot @/ask.raw; key 28; wait 400; move 80 220; click; wait 1000; shot @/none.raw; key 28; wait 400; move 90 360; click; wait 1200; key 1; wait 500; move 120 290; click; wait 2600; key 28; wait 400; move 100 430; click; wait 7300; shot @/late.raw; $bye" $U/outside.html
+  local ask="1080 126 400 26"
+  check "$2: a link for another program is asked about" "$(python3 "$K/screen.py" text "$WORK/ask.raw" $ask | grep -o 'wants to open Letters') $(python3 "$K/screen.py" text "$WORK/none.raw" $ask | grep -o 'No program')" "wants to open Letters No program"
+  check "$2: opened if agreed to, not if refused" "$(paste -sd'|' "$d/opened")" "mailto:ada@example.org?subject=Hello%20there|mailto:late@example.org"
+  check "$2: its page stays, and no empty tab" "$(paste -sd'|' "$WORK/log")" "outside loaded|click mail|click nobody's|click new tab|click later, by itself|click much later"
+  check "$2: no question long after a click" "$(python3 "$K/screen.py" text "$WORK/late.raw" $ask | grep -c 'wants')" 0
+}
+outside() { outside_in plain Chromium; }; gk_outside() { outside_in gecko Gecko; }
 # A site whose certificate nobody vouches for: the engine warns, the lock says so, too, and also after going on regardless.
 gk_password() {
   password_in gecko a "Gecko: "

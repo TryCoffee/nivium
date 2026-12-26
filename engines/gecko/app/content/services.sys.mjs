@@ -29,6 +29,36 @@ const EXTENSIONS = new Map([
   [Ci.nsIFilePicker.filterPDF, "pdf"],
 ]);
 
+/** Which programs there are, only the browser can see. The engine drops links it knows no program for: here it knows one
+ *  for each, so that they all come to the Chooser, and the browser says if there is none. */
+function allSchemes() {
+  const app = Cc["@mozilla.org/uriloader/web-handler-app;1"].createInstance(Ci.nsIWebHandlerApp);
+  app.name = "Nivium";
+  app.uriTemplate = "https://nivium.invalid/%s";
+  const { prototype } = ChromeUtils.importESModule("resource://gre/modules/ExtHandlerService.sys.mjs").HandlerService;
+  const { exists, fillHandlerInfo } = prototype;
+  prototype.exists = function (info) {
+    return !this._isMIMEInfo(info) || exists.call(this, info);
+  };
+  prototype.fillHandlerInfo = function (info, type) {
+    if (this._isMIMEInfo(info) || exists.call(this, info)) {
+      fillHandlerInfo.call(this, info, type);
+    } else {
+      info.possibleApplicationHandlers.appendElement(app);
+    }
+  };
+}
+
+/** A link for another program ("mailto:"): the browser asks, and opens it. */
+class Chooser {
+  QueryInterface = ChromeUtils.generateQI(["nsIContentDispatchChooser"]);
+
+  handleURI(handler, uri, principal, context) {
+    const view = context?.top.embedderElement?.view;
+    view?.outside(uri.spec, principal?.isContentPrincipal ? principal.host : "");
+  }
+}
+
 /** The browser asks the user for the files, and hands over copies this process may read. */
 class FilePicker {
   QueryInterface = ChromeUtils.generateQI(["nsIFilePicker"]);
@@ -227,6 +257,8 @@ export function register(tell) {
 
   provide("{5c4f8f0a-6b0e-4d53-9d7c-0e1a3c1f7a01}", "@mozilla.org/filepicker;1", FilePicker);
   provide("{5c4f8f0a-6b0e-4d53-9d7c-0e1a3c1f7a02}", "@mozilla.org/helperapplauncherdialog;1", Save);
+  allSchemes();
+  provide("{5c4f8f0a-6b0e-4d53-9d7c-0e1a3c1f7a05}", "@mozilla.org/content-dispatch-chooser;1", Chooser);
   provide("{5c4f8f0a-6b0e-4d53-9d7c-0e1a3c1f7a03}", "@mozilla.org/content-permission/prompt;1", Prompt);
   provide("{5c4f8f0a-6b0e-4d53-9d7c-0e1a3c1f7a04}", "@mozilla.org/system-alerts-service;1", Alerts);
   if (AppConstants.platform !== "linux") {

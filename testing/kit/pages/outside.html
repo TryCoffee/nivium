@@ -1,3 +1,10 @@
-<!doctype html><meta charset=utf-8><title>outside</title><style>a{position:absolute;left:20px;font:30px sans-serif}</style>
-<a style="top:20px" href="mailto:a@example.com">mail</a><a style="top:100px" href="https://expired.badssl.com/">expired</a><a style="top:180px" href="http://neverssl.com/">no https</a><a style="top:260px" href="https://nothing.invalid/">no such host</a>
-<script>navigator.sendBeacon('/log','outside ready');setTimeout(()=>{const w=open('/welcome.html');navigator.sendBeacon('/log','popup '+(w?'opened':'blocked'))},300)</script>
+<!doctype html><meta charset=utf-8><title>outside</title><style>body{font:30px/40px sans-serif}a{position:absolute;left:40px}</style>
+<a style=top:40px href="mailto:ada@example.org?subject=Hello%20there">mail</a>
+<a style=top:110px href="nobody:here">nobody's</a>
+<a style=top:180px href="javascript:void setTimeout(()=>location='mailto:late@example.org',1500)">later, by itself</a>
+<a style=top:250px target=_blank href="mailto:tab@example.org">new tab</a>
+<a style=top:320px href="javascript:void setTimeout(()=>location='mailto:much@example.org',6500)">much later</a>
+<script>
+const rep=s=>navigator.sendBeacon('/log',s);rep('outside loaded');
+addEventListener('click',e=>rep('click '+e.target.textContent));
+</script>

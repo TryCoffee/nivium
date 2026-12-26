@@ -18,10 +18,23 @@ fn data_home() -> Option<PathBuf> {
     std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| std::env::home_dir().map(|h| h.join(".local/share")))
 }
 
+/// Where an entry of this name may be, apart from the user's own.
+fn places(entry: &str) -> Vec<PathBuf> {
+    let dirs = std::env::var("XDG_DATA_DIRS").ok().filter(|d| !d.is_empty()).unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    dirs.split(':').map(|d| PathBuf::from(d).join("applications").join(entry)).collect()
+}
+
 /// The entry a package installed, if one did.
 fn installed() -> Option<PathBuf> {
-    let dirs = std::env::var("XDG_DATA_DIRS").ok().filter(|d| !d.is_empty()).unwrap_or_else(|| "/usr/local/share:/usr/share".into());
-    dirs.split(':').map(|d| PathBuf::from(d).join("applications").join(entry_name())).find(|p| p.is_file())
+    places(&entry_name()).into_iter().find(|p| p.is_file())
+}
+
+/// What the program of this entry ("thunderbird.desktop") calls itself.
+pub fn name(entry: &str) -> Option<String> {
+    let own = data_home().map(|d| d.join("applications").join(entry));
+    let text = own.into_iter().chain(places(entry)).find_map(|p| std::fs::read_to_string(p).ok())?;
+    let first = text.split("\n[").next()?;
+    first.lines().find_map(|l| l.strip_prefix("Name=")).map(|n| n.trim().chars().take(60).collect())
 }
 
 pub fn make_default() -> Result<(), String> {

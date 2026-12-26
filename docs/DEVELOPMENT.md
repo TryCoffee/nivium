@@ -160,8 +160,14 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
     stands in for the desktop's service, which the helper cannot reach: the browser shows them (`ui/src/notify.rs`, Linux
     only), with the site's name and without the page's formatting. A click goes back to the page or its worker; a page that
     asks for the focus gets its tab in front, and the window with the desktop's leave (the token the click came with).
-  - Missing: location, sharing the screen, server logins (Basic), links to other programs
-    (`mailto:`), printing, DRM, link cleaning.
+  - **Logins that a server itself asks for** (Basic): the engine's prompt service lands in `pageParent.sys.mjs`; the
+    browser's box starts with the saved login that was used last. The helper never writes such an answer into its log.
+  - Missing: location, sharing the screen, printing, DRM, link cleaning.
+- `ui/src/outside.rs`: links for other programs (`mailto:`). An engine only says that a page wants one
+  (`Event::Outside`); the browser asks each time, without a click once per page, and starts the program itself.
+  Chromium: `on_before_browse`; without it the link's error page took the page's place (up to 0.4.0). Gecko: `Chooser` in
+  `services.sys.mjs`, and `allSchemes`, as the engine drops links it knows no program for. A tab opened just for such a link
+  is closed again. Ladybird opens `mailto:` itself after a click and ignores the others (`ExternalURLHandler.cpp`).
 - `ui/src/remote.rs`: the helper processes, over `engines/protocol.rs` (JSON lines). Each view is a window in our compositor,
   like Chromium's. One process for normal tabs, one for private ones, started when needed; a crash takes down only that
   engine's tabs. Dropdowns, context menus and alert() are drawn by our UI.
@@ -539,8 +545,8 @@ In a real page, after that fix, runs interleaved:
 - Location, clicks on a page's notifications (they show as "Chromium"), resuming downloads after a restart. Helpers' pages are not asked about unsaved changes. Clearing data without closing; folders for
   bookmarks (imported ones lose theirs); cursors that are a page's own picture (the arrow stands in).
 - Display scaling other than 1.
-- Gecko: link tracking codes stay in addresses, `mailto:` and other programs' links do nothing, logins that the server
-  itself asks for (HTTP), location and sharing the screen are refused; no printing; no
+- Gecko: link tracking codes stay in addresses; location and sharing the screen are refused; no printing; no
   extensions in private tabs. Which camera or microphone is used, the engine decides.
+- Ladybird: links for other programs do nothing, except `mailto:`, which is opened without asking.
 - macOS: input methods and dead keys in the helper engines. Windows: every engine but Chromium, our own CEF.
 - Linux: Wayland only. Data: `$XDG_DATA_HOME/browser/chromium` (macOS: `~/Library/Application Support/browser`).

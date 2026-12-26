@@ -369,6 +369,8 @@ pub enum Event {
     Menu { id: u64, at: [i32; 4], items: Vec<MenuItem> },
     /// The page shows a message and waits.
     Dialog { id: u64, kind: DialogKind, message: String },
+    /// A page has a link for another program ("mailto:..."). `site`: whose it is; `clicked`: the user has just clicked or typed.
+    Outside { site: String, url: String, clicked: bool },
     /// That menu or dialog has become pointless.
     Gone(u64),
     /// The site seems to have no https. `url`: its address without. `left`: the page before is gone

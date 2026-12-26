@@ -52,6 +52,8 @@ export class View {
   /// What the page waits on: number -> function that takes the browser's answer.
   #waiting = new Map();
   #decided = 0;
+  /// When the user last clicked or typed here.
+  #touched = -Infinity;
   #recording = new Set();
   #closed = false;
   #input = null;
@@ -292,6 +294,9 @@ export class View {
     }
     // The page wants to be in front, after a click on its notification for one.
     window.addEventListener("framefocusrequested", () => this.activate());
+    for (const type of ["mousedown", "keydown"]) {
+      window.addEventListener(type, () => (this.#touched = ChromeUtils.now()), true);
+    }
     this.#renew();
     tabs.emit("created", this);
     if (this.#wanted !== null) {
@@ -554,6 +559,11 @@ export class View {
       entry?.run?.();
       dismissed(!entry?.run);
     });
+  }
+
+  /** A link for another program. */
+  outside(url, site) {
+    tell("Outside", { view: this.id, site, url, clicked: ChromeUtils.now() - this.#touched < 5000 });
   }
 
   /** What its site has been given or refused. */
