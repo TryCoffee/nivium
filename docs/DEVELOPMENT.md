@@ -450,7 +450,10 @@ CEF's preferences `cef.fingerprint_protection` and `cef.fingerprint_exceptions` 
 (`chromium/privacy.rs`); the UI shows the switches only if the CEF has them. `testing/kit/fingerprint.sh`
 shows what a page sees with and without, after a restart and on another site. Not covered: SVG text sizes, byte-sized sound data, screen size, time zone, languages, browser version. Cover Your
 Tracks says "randomized" if four of five values differ between two of its sites: ours are picture, WebGL,
-sound and threads. About one time in six both sites get the same thread count and it says "unique". A script that works against this
+sound and threads. About one time in six both sites get the same thread count and it says "unique". In Ladybird the
+same rules are in our fork (`Libraries/LibWeb/Bindings/Rust/src/fingerprint.rs`; the helper gets the switch and the
+excepted sites as `Fingerprinting`), without tiny changes to text and box sizes: 9 ms per million pixels, not 1.6. Servo
+cannot finish that test: it lacks `document.fonts.check`, and `DynamicsCompressorNode` for the sound. A script that works against this
 very protection can get past some of it; ones that only hash what they read cannot. Reading back a
 picture where every pixel differs takes 10 ms per million pixels, not 4.
 
@@ -472,7 +475,7 @@ published (yet).
 - `upgrade.sh OLD NEW`: a profile made by one version works in a newer one.
 - `engines.sh`: what the helper engines Gecko and Ladybird can do, in normal and private tabs; in every engine the size of
   pages, and everyday use of several tabs.
-- `fingerprint.sh`: what sites can tell this computer by (`ENGINE=Servo` or `Gecko` for those). `foreign.sh ENGINE`:
+- `fingerprint.sh`: what sites can tell this computer by (`ENGINE=Servo`, `Gecko` or `Ladybird` for those; Ladybird needs a short path as `WORK`). `foreign.sh ENGINE`:
   cookies and storage of sites embedded in a page. `quit.sh`: how long quitting takes. `speedometer.sh ROUNDS NAME=BROWSER...`: scores, taking turns.
 
 Below it:

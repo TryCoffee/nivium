@@ -22,7 +22,7 @@
   your choice.
 - **Private by default.** Ads and trackers are blocked with uBlock Origin's lists, and nothing calls Google behind
   your back. Other sites' cookies are refused and pages load over HTTPS only (not in Ladybird tabs yet).
-- **A different fingerprint for every site,** in Chromium, Gecko and Servo tabs, so sites cannot match you up by your computer.
+- **A different fingerprint for every site,** in tabs of all four engines, so sites cannot match you up by your computer.
 - **Made to feel instant.** Pages go straight to your desktop, without a copy in between.
 - **Sync over a server of your own.** Bookmarks, settings and open tabs on all your computers, encrypted, without an
   account. [Run one](docs/SYNC.md) in a few minutes.
