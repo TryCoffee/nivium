@@ -63,6 +63,8 @@ pub enum ToCompositor {
     Key(ViewId, u32, bool),
     /// The view on screen in this window of the UI's now. It gets the keyboard if the window has it.
     Shown(WindowId, ViewId),
+    /// The view is no longer on screen: without the keyboard, until it is again.
+    Hidden(ViewId),
     /// The desktop gave this window of the UI's the keyboard.
     Focus(WindowId),
     /// This window has something to ask: to the front with it, if the desktop allows.
@@ -110,11 +112,13 @@ struct Screen {
     /// Where the page area begins.
     place: (i32, i32),
     beneath: bool,
+    /// One of the browser's own pages is on screen in its place.
+    away: bool,
 }
 
 impl Default for Screen {
     fn default() -> Self {
-        Self { view: None, place: (0, 0), beneath: true }
+        Self { view: None, place: (0, 0), beneath: true, away: false }
     }
 }
 
@@ -336,7 +340,7 @@ impl State {
             toplevel.send_pending_configure();
         }
         self.windows.insert(view, Window { toplevel, page: None, painted: None, answered: None, layer: Layer::new(), popups: vec![] });
-        if self.active.is_none() || self.active == Some(view) {
+        if self.active == Some(view) || (self.active.is_none() && self.screens.values().any(|s| s.view == Some(view) && !s.away)) {
             self.active = Some(view);
             self.focus();
         }
@@ -439,16 +443,27 @@ impl State {
                     }
                 }
                 self.screen(window).view = Some(view);
+                self.screen(window).away = false;
                 self.show_page(window);
                 if self.focused.is_none_or(|f| f == window) {
                     self.active = Some(view);
                     self.focus();
                 }
             }
+            ToCompositor::Hidden(view) => {
+                if let Some(window) = self.screen_of(view) {
+                    self.screen(window).away = true;
+                }
+                if self.active == Some(view) {
+                    self.active = None;
+                    self.focus();
+                }
+            }
             ToCompositor::Focus(window) => {
                 self.focused = Some(window);
                 crate::pick::set_window(self.handles.get(&window).cloned());
-                if let Some(view) = self.screen(window).view {
+                let screen = self.screen(window);
+                if let Some(view) = screen.view.filter(|_| !screen.away) {
                     self.active = Some(view);
                     self.focus();
                 }

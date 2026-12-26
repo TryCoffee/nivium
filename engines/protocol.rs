@@ -35,6 +35,8 @@ pub enum ToHelper {
     Dismiss(u64),
     /// The answer to a [`FromHelper::Ask`]; none: not now.
     Allow { view: u64, id: u64, yes: Option<bool> },
+    /// What became of a [`FromHelper::Notify`].
+    Notified { id: u64, what: Notice },
     /// The site of the page must ask for this again.
     AskAgain { view: u64, what: Wish },
     /// A login the user picked for the field of a [`FromHelper::LoginField`] of this origin; without a name: a new password.
@@ -124,6 +126,10 @@ pub enum FromHelper {
     Permissions { view: u64, list: Vec<(Wish, bool)> },
     /// The page uses the camera or the microphone.
     Recording(u64, bool),
+    /// A page's or an extension's notification. `site`: where it is from, empty for an extension; `icon`: a PNG,
+    /// hexadecimal, or nothing; `stays`: until the user closes it.
+    Notify { id: u64, site: String, title: String, text: String, icon: String, silent: bool, stays: bool },
+    NotifyOver(u64),
     /// How many hosts were blocked on the page.
     Blocked(u64, u32),
     /// The page opened a dropdown or a menu, which the browser draws: at this box on the page, in
@@ -180,6 +186,14 @@ pub enum DialogKind {
 pub enum Wish {
     Camera,
     Microphone,
+    Notifications,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Notice {
+    Shown,
+    Clicked,
+    Closed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

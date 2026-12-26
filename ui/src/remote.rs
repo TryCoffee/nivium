@@ -82,6 +82,9 @@ fn pipe(mut to: ChildStdin, engine: EngineKind) -> std::io::Result<Pipe> {
 /// The origin of the login field that had the keyboard last, for each view.
 type LoginFields = Arc<Mutex<HashMap<u64, String>>>;
 
+/// The notifications on the desktop. They go with the helper.
+type Notes = HashMap<u64, crate::notify::Hold>;
+
 struct Helper {
     child: Child,
     to: Pipe,
@@ -204,9 +207,10 @@ impl Helper {
             .spawn({
                 let (to, views, uploads, logins) = (to.clone(), views.clone(), folders.uploads.clone(), logins.clone());
                 move || {
+                    let mut notes = Notes::new();
                     for line in from.lines().map_while(Result::ok) {
                         match serde_json::from_str(&line) {
-                            Ok(message) => receive(message, (engine, private), &to, &events, &uploads, &logins),
+                            Ok(message) => receive(message, (engine, private), &to, &events, &uploads, &logins, &mut notes),
                             Err(e) => eprintln!("{}: not understood ({e})", engine.name()),
                         }
                     }
@@ -302,6 +306,7 @@ fn permission(wish: Wish) -> Permission {
     match wish {
         Wish::Camera => Permission::Camera,
         Wish::Microphone => Permission::Microphone,
+        Wish::Notifications => Permission::Notifications,
     }
 }
 
@@ -313,7 +318,7 @@ fn hex(text: &str) -> Vec<u8> {
     (0..text.len() / 2).filter_map(|i| u8::from_str_radix(text.get(2 * i..2 * i + 2)?, 16).ok()).collect()
 }
 
-fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe, events: &mpsc::UnboundedSender<(ViewId, Event)>, uploads: &Path, logins: &LoginFields) {
+fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe, events: &mpsc::UnboundedSender<(ViewId, Event)>, uploads: &Path, logins: &LoginFields, notes: &mut Notes) {
     let (view, event) = match message {
         FromHelper::Url(v, url) => (v, Event::Url(url)),
         FromHelper::Title(v, title) => (v, Event::Title(title)),
@@ -357,6 +362,16 @@ fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe
         FromHelper::Ask { view, id, site, wishes } => (view, Event::Ask(Ask { id, site, wishes: wishes.into_iter().map(permission).collect() })),
         FromHelper::Permissions { view, list } => (view, Event::Permissions(list.into_iter().map(|(w, given)| (permission(w), given)).collect())),
         FromHelper::Recording(v, on) => (v, Event::Recording(on)),
+        #[cfg(target_os = "linux")]
+        FromHelper::Notify { id, site, title, text, icon, silent, stays } => {
+            let to = to.clone();
+            let note = crate::notify::Note { site, title, text, icon: hex(&icon), silent, stays };
+            notes.insert(id, crate::notify::show(note, move |what| send(&to, &ToHelper::Notified { id, what })));
+            return;
+        }
+        #[cfg(not(target_os = "linux"))]
+        FromHelper::Notify { .. } => return,
+        FromHelper::NotifyOver(id) => return drop(notes.remove(&id)),
         FromHelper::Blocked(v, n) => (v, Event::Blocked(n)),
         FromHelper::Menu { view, id, at, items } => {
             let items = items
@@ -534,7 +549,7 @@ impl Remotes {
                 },
             },
             Command::ForgetPermission(p) if gecko => {
-                let Some(what) = [Wish::Camera, Wish::Microphone].into_iter().find(|w| permission(*w) == p) else { return };
+                let Some(what) = [Wish::Camera, Wish::Microphone, Wish::Notifications].into_iter().find(|w| permission(*w) == p) else { return };
                 ToHelper::AskAgain { view: v, what }
             }
             Command::FillLogin(name) if gecko => {

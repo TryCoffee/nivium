@@ -27,6 +27,7 @@ mod macos;
 #[cfg(windows)]
 mod windows;
 mod motion;
+mod notify;
 mod scene;
 mod scriptlets;
 mod session;
@@ -1089,7 +1090,7 @@ impl App {
                     let task = w.handle(&mut self.shared, Message::Engine(view, event)).map(of(id));
                     // Over a page in another window than the one in use: to the front with it, or at least the
                     // desktop points to it.
-                    if asks && self.used != Some(id) {
+                    if asks && (self.used != Some(id) || notify::clicked()) {
                         if let Some(c) = chromium::get() {
                             c.activate(id);
                         }

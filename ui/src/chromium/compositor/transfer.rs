@@ -211,7 +211,13 @@ impl Desk {
     /// Asks the desktop to bring this window to the front, on behalf of the one that has the keyboard
     /// (`from`), if any.
     pub fn activate(&self, target: wl_surface::WlSurface, from: Option<&wl_surface::WlSurface>) {
-        let (Some(activation), Some(serial)) = (&self.activation, self.serial) else { return };
+        let Some(activation) = &self.activation else { return };
+        // After a click on a page's notification the desktop has given its leave already.
+        if let Some(token) = crate::notify::token() {
+            activation.activate(token, &target);
+            return self.flush();
+        }
+        let Some(serial) = self.serial else { return };
         let token = activation.get_activation_token(&self.qh, target);
         token.set_serial(serial, &self.seat);
         if let Some(from) = from {

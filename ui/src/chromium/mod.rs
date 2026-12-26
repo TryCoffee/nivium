@@ -1675,7 +1675,12 @@ impl Chromium {
                 comp(ToCompositor::Size(view, *width, *height))
             }
             Command::Visible(Some(window)) => comp(ToCompositor::Shown(*window, view)),
-            Command::Visible(None) | Command::DismissPopups => comp(ToCompositor::Dismiss(view)),
+            Command::Visible(None) => {
+                comp(ToCompositor::Dismiss(view));
+                #[cfg(target_os = "linux")]
+                comp(ToCompositor::Hidden(view));
+            }
+            Command::DismissPopups => comp(ToCompositor::Dismiss(view)),
             Command::Input(input) => {
                 comp(match *input {
                     Input::MouseMove { x, y } => ToCompositor::Motion(view, x as f64, y as f64),

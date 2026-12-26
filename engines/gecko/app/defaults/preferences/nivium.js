@@ -140,7 +140,6 @@ pref("security.certerrors.mitm.priming.enabled", false);
 pref("security.certerrors.permanentOverride", false);
 // Asking the user for these is not connected yet: refused, or the page would wait forever.
 pref("permissions.default.geo", 2);
-pref("permissions.default.desktop-notification", 2);
 pref("permissions.default.xr", 2);
 pref("media.videocontrols.picture-in-picture.enabled", false);
 pref("media.videocontrols.picture-in-picture.video-toggle.enabled", false);

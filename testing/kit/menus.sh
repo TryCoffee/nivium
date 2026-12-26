@@ -39,7 +39,7 @@ field_menu() {
   check "it closes: by a click on the page, a right click, Escape" "$(for s in page right escape; do reads $s 'Paste and go'; done | tr '\n' ' ')" "0 0 0 "
 }
 field_menus() {   # the other fields: find bar, a bookmark's name (a box over the page), the settings' search
-  go a http "until 15 mods loaded; wait 800; ctrl 33; wait 400; type link; wait 300; move 2200 116; rclick; wait 500; shot @/find.raw; tap 2150 130 300 200 Select all; wait 300; type zebra; wait 300; shot @/found.raw; key 1; wait 200; key 1; wait 300; ctrl 32; wait 700; move 2360 146; rclick; wait 500; shot @/name.raw; tap 2300 150 260 200 Cut; wait 300; type new; key 28; wait 500; ctrl 51; wait 900; move 80 140; rclick; wait 500; shot @/search.raw" "$(M)"
+  go a http "until 15 mods loaded; wait 800; ctrl 33; wait 400; type link; wait 300; move 2200 116; rclick; wait 500; shot @/find.raw; tap 2150 130 300 200 Select all; wait 300; type zebra; wait 300; shot @/found.raw; key 1; wait 200; key 1; wait 300; ctrl 32; wait 700; move 2360 146; rclick; wait 500; shot @/name.raw; tap 2300 150 260 200 Cut; wait 300; type new; key 28; wait 500; ctrl 51; wait 900; move 80 140; rclick; wait 500; shot @/search.raw; ctrl 16; gone 8" "$(M)"
   check "the find bar's menu; Select all there" "$(reads find 'Select all') $(python3 "$K/screen.py" text "$WORK/found.raw" 2157 114 100 24 | grep -oi zebra)" "1 zebra"
   check "the bookmark box' menu: Cut its name, another typed" "$(reads name 'Select all') $(python3 "$K/bookmarks.py" "$WORK/data-a/browser/places.json" | cut -f1)" "1 new"
   check "the settings' search field has one" "$(reads search 'Select all')" 1

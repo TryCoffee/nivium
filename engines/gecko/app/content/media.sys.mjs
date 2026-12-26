@@ -2,7 +2,8 @@
 // process with pages says what a page wants, the browser asks the user, and the answer is kept in the engine's own list
 // of permissions, so that pages that check see the truth.
 
-const TYPES = { Camera: "camera", Microphone: "microphone" };
+const CAPTURE = { Camera: "camera", Microphone: "microphone" };
+const TYPES = { ...CAPTURE, Notifications: "desktop-notification" };
 /** Lets the engine open the camera; no permission of the user's. */
 const OPEN = "MediaManagerVideo";
 
@@ -67,7 +68,7 @@ export class NiviumCaptureChild extends JSWindowActorChild {
     const wishes = [camera && "Camera", microphone && "Microphone"].filter(Boolean);
     // A frame the page has let use whatever it likes ("*") asks for itself.
     const delegates = this.document.permDelegateHandler.QueryInterface(Ci.nsIPermissionDelegateHandler);
-    const itself = delegates.maybeUnsafePermissionDelegate(wishes.map(w => TYPES[w]));
+    const itself = delegates.maybeUnsafePermissionDelegate(wishes.map(w => CAPTURE[w]));
     const { callID } = request;
     this.sendQuery("Capture", { wishes, itself }).then(yes => answer(callID, yes ? found : null), () => answer(callID, null));
   }
@@ -90,8 +91,8 @@ const until = principal => (principal.privateBrowsingId ? perms.EXPIRE_SESSION :
 
 /** Asks the user for what is not decided yet; true if the page may have all of it. `gone`: given a function to call when
  *  the page needs no answer any more. */
-export async function allowed(view, principal, wishes, types, gone) {
-  const before = wishes.map(w => perms.testExactPermissionFromPrincipal(principal, types[w]));
+export async function allowed(view, principal, wishes, gone = () => {}) {
+  const before = wishes.map(w => perms.testExactPermissionFromPrincipal(principal, TYPES[w]));
   if (before.includes(perms.DENY_ACTION)) {
     return false;
   }
@@ -108,7 +109,7 @@ export async function allowed(view, principal, wishes, types, gone) {
   });
   if (typeof yes === "boolean") {
     for (const wish of open) {
-      perms.addFromPrincipal(principal, types[wish], yes ? perms.ALLOW_ACTION : perms.DENY_ACTION, until(principal));
+      perms.addFromPrincipal(principal, TYPES[wish], yes ? perms.ALLOW_ACTION : perms.DENY_ACTION, until(principal));
     }
     view.permissions();
   }
@@ -138,9 +139,9 @@ export class NiviumCaptureParent extends JSWindowActorParent {
       }
       return undefined;
     }
-    const wishes = data.wishes.filter(w => Object.hasOwn(TYPES, w));
+    const wishes = data.wishes.filter(w => Object.hasOwn(CAPTURE, w));
     let over;
-    const yes = wishes.length && await allowed(view, data.itself ? this.manager.documentPrincipal : page, wishes, TYPES, gone => this.#gone.add((over = gone)));
+    const yes = wishes.length && await allowed(view, data.itself ? this.manager.documentPrincipal : page, wishes, gone => this.#gone.add((over = gone)));
     this.#gone.delete(over);
     if (yes && wishes.includes("Camera")) {
       perms.addFromPrincipal(page, OPEN, perms.ALLOW_ACTION, perms.EXPIRE_SESSION);

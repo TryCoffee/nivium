@@ -16,7 +16,7 @@ let count = 0;
 let mac = null;
 let numbers = 0;
 
-const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+export const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
 
 export class View {
   id;
@@ -290,6 +290,8 @@ export class View {
     for (const type of ["MozDOMFullscreen:Entered", "MozDOMFullscreen:Exited"]) {
       window.addEventListener(type, () => this.#fullscreen(type.endsWith("Entered")), true);
     }
+    // The page wants to be in front, after a click on its notification for one.
+    window.addEventListener("framefocusrequested", () => this.activate());
     this.#renew();
     tabs.emit("created", this);
     if (this.#wanted !== null) {

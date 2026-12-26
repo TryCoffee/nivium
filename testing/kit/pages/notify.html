@@ -1,0 +1,11 @@
+<!doctype html><meta charset=utf-8><title>notify</title><body style="font:30px sans-serif;margin:40px">
+<button id=ask style="font:30px sans-serif;width:300px;height:60px">ask</button> <button id=show style="font:30px sans-serif;width:300px;height:60px">show</button> <button id=over style="font:30px sans-serif;width:300px;height:60px">close it</button> <button id=worker style="font:30px sans-serif;width:300px;height:60px">by its worker</button>
+<script>
+const rep=s=>fetch('/log',{method:'POST',body:s,keepalive:true});let n;
+rep('notify loaded; '+Notification.permission);
+Notification.requestPermission().then(p=>rep('unasked: '+p));
+ask.onclick=()=>Notification.requestPermission().then(p=>rep('asked: '+p));
+show.onclick=()=>{n=new Notification('A <b>title</b>',{body:'1 < 2 & so on',icon:'/picture.svg',tag:'t'});for(const e of ['show','click','close','error'])n['on'+e]=()=>rep('page heard '+e)};
+over.onclick=()=>n.close();
+worker.onclick=async()=>{await navigator.serviceWorker.register('/notify.js');const r=await navigator.serviceWorker.ready;await r.showNotification('From the worker',{body:'hello'});rep('worker showed it')};
+</script>

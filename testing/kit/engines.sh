@@ -2,7 +2,7 @@
 # Gecko and Ladybird, the engines that run as helpers: what each can do, in normal and private tabs.
 # usage: [WORK=dir] [B=browser] [JOBS=n] engines.sh. Exit code: how many failed.
 . "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"
-engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find gk_signin gk_password gk_media gk_media_frame gk_certificate gk_extension held held_lady plain plain_lady back back_lady gk_size gk_size_glass size size_lady gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_lady lady_kept lady_private"
+engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find gk_signin gk_password gk_media gk_media_frame gk_notify gk_certificate gk_extension held held_lady plain plain_lady back back_lady gk_size gk_size_glass size size_lady gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_lady lady_kept lady_private"
 # Every run ends by quitting: killed with the browser, Gecko aborts, which counts as a crash.
 bye="ctrl 16; gone 8"
 gk_trackers() { go a gecko "until 20 11x =(blocked|LOADED)$; wait 300; $bye" $U/trackers.html; check "Gecko: trackers blocked, also in workers and frames" "$(count '=blocked')" 9; check "Gecko: other scripts load" "$(has 'jquery)=LOADED') $(has 'own script=LOADED')" "yes yes"; }
@@ -59,6 +59,15 @@ gk_media_frame() {
   go a gecko "until 20 2x peers; wait 700; move 650 380; click; until 5 ^not mic; move 650 160; click; wait 1200; shot @/ask.raw; move 309 234; click; until 5 ^let mic; wait 300; $bye" $U/mediaframe.html
   check "Gecko: a frame may ask only where the page lets it" "$(grep mic: "$WORK/log" | paste -sd'|')" "not mic: NotAllowedError; denied denied|let mic: got audio live; denied granted"
   go a gecko "until 20 ^peers; $bye" $U/media.html; check "Gecko: and it asks in the page's name" "$(has 'loaded; prompt granted')" yes
+}
+# Notifications: only after a click, asked for, shown by the desktop (a stand-in for it, which clicks on each after a second)
+# with the site's name and no formatting of the page's; the click reaches the page, or its worker, and brings the tab forward.
+gk_notify() {
+  { echo '#!/bin/bash'; echo "python3 '$K/notifier.py' '$WORK/shown' > '$WORK/notifier.out' 2>&1 & sleep .5"; } > "$WORK/key"; chmod +x "$WORK/key"; local -x BEFORE="$WORK/key"
+  go a gecko "until 20 ^unasked; wait 500; move 190 160; click; wait 1200; move 309 234; click; until 5 ^asked; move 498 160; click; until 5 heard click; move 806 160; click; until 5 heard close; move 498 160; click; until 5 2x heard show; ctrl 20; until 5 2x heard click; wait 700; move 1115 160; click; until 8 ^worker heard; wait 300; $bye" $U/notify.html
+  check "Gecko: notifications: no question without a click, then shown, clicked, closed" "$(paste -sd'|' "$WORK/log")" "notify loaded; default|unasked: default|asked: granted|page heard show|page heard click|page heard close|page heard show|page heard click|worker showed it|worker heard click"
+  check "Gecko: what the desktop is asked to show" "$(sed -n 1p "$WORK/shown" | sed 's/:[0-9]*\\n/ - /'; grep -c '^closed [13]' "$WORK/shown")" "Nivium: A <b>title</b>: sub.news.localhost - 1 &lt; 2 &amp; so on; picture 128x128
+2"
 }
 # A site whose certificate nobody vouches for: the engine warns, the lock says so, too, and also after going on regardless.
 gk_password() {

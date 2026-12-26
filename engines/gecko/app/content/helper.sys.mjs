@@ -3,6 +3,7 @@
 
 import { count } from "chrome://nivium/content/vary.sys.mjs";
 import * as media from "chrome://nivium/content/media.sys.mjs";
+import { notified } from "chrome://nivium/content/notify.sys.mjs";
 import * as pipe from "chrome://nivium/content/pipe.sys.mjs";
 import { tabs } from "chrome://nivium/content/tabs.sys.mjs";
 import * as extensions from "chrome://nivium/content/extensions.sys.mjs";
@@ -55,6 +56,9 @@ function receive(message) {
       return;
     case "CancelDownload":
       services.cancelDownload(value);
+      return;
+    case "Notified":
+      notified(value.id, value.what);
       return;
     case "Open":
       tabs.add(value);

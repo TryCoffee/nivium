@@ -156,6 +156,10 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   - **Camera and microphone:** `media.sys.mjs`. The engine announces what a page wants in the page's process; the browser
     asks, and the answer is kept as the engine's own permission, for the site of the page (also when a frame asks that the
     page lets). Tests use the engine's made-up devices (`media.navigator.streams.fake`).
+  - **Notifications:** `notify.sys.mjs` answers the engine's question (only after a click or key; never in private tabs) and
+    stands in for the desktop's service, which the helper cannot reach: the browser shows them (`ui/src/notify.rs`, Linux
+    only), with the site's name and without the page's formatting. A click goes back to the page or its worker; a page that
+    asks for the focus gets its tab in front, and the window with the desktop's leave (the token the click came with).
   - Missing: location, sharing the screen, server logins (Basic), links to other programs
     (`mailto:`), printing, DRM, link cleaning.
 - `ui/src/remote.rs`: the helper processes, over `engines/protocol.rs` (JSON lines). Each view is a window in our compositor,
@@ -536,7 +540,7 @@ In a real page, after that fix, runs interleaved:
   bookmarks (imported ones lose theirs); cursors that are a page's own picture (the arrow stands in).
 - Display scaling other than 1.
 - Gecko: link tracking codes stay in addresses, `mailto:` and other programs' links do nothing, logins that the server
-  itself asks for (HTTP), location, notifications and sharing the screen are refused; no printing; no
+  itself asks for (HTTP), location and sharing the screen are refused; no printing; no
   extensions in private tabs. Which camera or microphone is used, the engine decides.
 - macOS: input methods and dead keys in the helper engines. Windows: every engine but Chromium, our own CEF.
 - Linux: Wayland only. Data: `$XDG_DATA_HOME/browser/chromium` (macOS: `~/Library/Application Support/browser`).

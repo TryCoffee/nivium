@@ -1,6 +1,8 @@
 // What the engine expects of an interface around it, by name: actors, file choosing, where downloads go.
 
+import { AppConstants } from "resource://gre/modules/AppConstants.sys.mjs";
 import { events as fullscreenEvents } from "chrome://nivium/content/fullscreen.sys.mjs";
+import { Alerts, Prompt } from "chrome://nivium/content/notify.sys.mjs";
 
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
@@ -171,7 +173,7 @@ export function register(tell) {
   // (The engine has these switches for its tests, and for companies' rules.)
   const { Utils } = ChromeUtils.importESModule("resource://services-settings/Utils.sys.mjs");
   const { SERVER_URL } = Utils;
-  const { REMOTE_SETTINGS_SERVER_URLS } = ChromeUtils.importESModule("resource://gre/modules/AppConstants.sys.mjs").AppConstants;
+  const { REMOTE_SETTINGS_SERVER_URLS } = AppConstants;
   Object.defineProperty(Utils, "shouldSkipRemoteActivity", { get: () => mozilla !== "asking" });
   Object.defineProperty(Utils, "SERVER_URL", { get: () => (mozilla ? REMOTE_SETTINGS_SERVER_URLS[0] : SERVER_URL) });
   // The engine's own actors (dropdowns, autoscroll, error pages ...); two of them must talk to us.
@@ -225,6 +227,12 @@ export function register(tell) {
 
   provide("{5c4f8f0a-6b0e-4d53-9d7c-0e1a3c1f7a01}", "@mozilla.org/filepicker;1", FilePicker);
   provide("{5c4f8f0a-6b0e-4d53-9d7c-0e1a3c1f7a02}", "@mozilla.org/helperapplauncherdialog;1", Save);
+  provide("{5c4f8f0a-6b0e-4d53-9d7c-0e1a3c1f7a03}", "@mozilla.org/content-permission/prompt;1", Prompt);
+  provide("{5c4f8f0a-6b0e-4d53-9d7c-0e1a3c1f7a04}", "@mozilla.org/system-alerts-service;1", Alerts);
+  if (AppConstants.platform !== "linux") {
+    // The browser shows them on Linux only.
+    Services.prefs.getDefaultBranch("").setIntPref("permissions.default.desktop-notification", 2);
+  }
 
   const folder = Services.env.get("NIVIUM_DOWNLOADS");
   if (folder) {
