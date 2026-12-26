@@ -35,8 +35,10 @@ compile() {
         ladybird=$root/target-pkg/ladybird/out/ladybird
     fi
     [ -x "$ladybird/bin/browser-ladybird" ] || { echo "no Ladybird build at $ladybird" >&2; exit 1; }
+    # Gecko: Mozilla's own build, with our layer.
+    "$root/engines/gecko/layout.sh" "$root/target-pkg/gecko/laid-out"
     no_game
-    docker run --rm --network host --user "$user" -e HOME=/tmp -v "$ladybird:/ladybird:ro" \
+    docker run --rm --network host --user "$user" -e HOME=/tmp -v "$ladybird:/ladybird:ro" -v "$root/target-pkg/gecko/laid-out:/gecko:ro" \
         -v "$root:/src:ro" -v "$cef:/cef:ro" -v "$root/target-pkg/cargo:/cargo" -v "$root/target-pkg/build:/target" -v "$out/build:/out" \
         nivium-build bash /src/packaging/linux/build-in-container.sh
     tar -C "$out/build/debug" --zstd -cf "$out/nivium-$version-debug.tar.zst" .

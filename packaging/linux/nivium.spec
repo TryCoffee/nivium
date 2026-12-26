@@ -10,7 +10,7 @@ ExclusiveArch:  x86_64
 # Its name until 0.1.2.
 Obsoletes:      the-browser < 0.1.3
 Provides:       the-browser = %{version}-%{release}
-Recommends:     gstreamer1-plugins-base gstreamer1-plugins-good xdg-utils
+Recommends:     gstreamer1-plugins-base gstreamer1-plugins-good xdg-utils libavcodec-free
 
 # The programs come stripped, their debug data is a separate archive.
 %global debug_package %{nil}
@@ -21,7 +21,7 @@ Recommends:     gstreamer1-plugins-base gstreamer1-plugins-good xdg-utils
 %global __requires_exclude %{bundled}
 
 %description
-Chromium for the sites that need it, Servo or Ladybird where you prefer them, chosen per site;
+Chromium for the sites that need it, Ladybird, Gecko or Servo where you prefer them, chosen per site;
 ads and trackers blocked before they load. For Linux with a Wayland desktop.
 
 %install

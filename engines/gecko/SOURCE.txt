@@ -1,0 +1,10 @@
+Gecko, the engine of Firefox, version @VERSION@, comes with Nivium as Mozilla has built it. Files that only Firefox's
+own interface needs were left out; none was changed. It is under the Mozilla Public License 2.0 (GECKO-LICENSES.html,
+which also has the licences of what Gecko is made of).
+
+Its source code: https://archive.mozilla.org/pub/firefox/releases/@VERSION@/source/firefox-@VERSION@.source.tar.xz
+
+What Nivium adds is in lib/nivium/gecko/engine/nivium, under Nivium's own licence (GPL-3.0-only):
+https://github.com/TryCoffee/nivium
+
+Nivium is not made or endorsed by Mozilla. Firefox is a trademark of the Mozilla Foundation.

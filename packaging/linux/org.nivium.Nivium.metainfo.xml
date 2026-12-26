@@ -11,11 +11,11 @@
   <description>
     <p>
       Nivium lets you choose the engine for each site, and remembers it: Chromium where a site only works
-      there, Ladybird or Servo where you would rather not use Google's engine. Either way, ads and trackers
+      there, Ladybird, Gecko or Servo where you would rather not use Google's engine. Either way, ads and trackers
       are blocked before they load.
     </p>
     <ul>
-      <li>Chromium, Ladybird or Servo per tab, remembered per site</li>
+      <li>Chromium, Ladybird, Gecko or Servo per tab, remembered per site</li>
       <li>Ads and trackers blocked with uBlock Origin's lists; other sites' cookies refused; HTTPS only</li>
       <li>A fingerprint of its own for every site</li>
       <li>Passwords kept on your computer, encrypted, with the key in your desktop's keyring</li>

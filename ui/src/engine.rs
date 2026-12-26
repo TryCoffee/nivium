@@ -45,8 +45,8 @@ impl EngineKind {
     pub fn resists_fingerprinting(self) -> bool {
         match self {
             EngineKind::Chromium => crate::chromium::privacy::can_resist_fingerprinting(),
-            EngineKind::Servo => true,
-            _ => false,
+            EngineKind::Servo | EngineKind::Gecko => true,
+            EngineKind::Ladybird => false,
         }
     }
 

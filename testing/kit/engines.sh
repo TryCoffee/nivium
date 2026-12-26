@@ -37,7 +37,7 @@ gk_dialogs() {
 }
 gk_find() { go a gecko "until 20 daily loaded; wait 700; ctrl 33; wait 400; type plain words; wait 900; shot @/g4.raw; key 1; wait 300; $bye" $U/daily.html; }
 engines_sheet() { sheet 1100 gk_download/g1 gk_dialogs/g2 gk_dialogs/g3 gk_find/g4; mv "$WORK/sheet.png" "$WORK/engines.png"; echo "Look at $WORK/engines.png: finished download, question, open dropdown, found words marked."; }
+new="$new gk_kept gk_private lady_kept lady_private"
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 rm -rf "$WORK"/data-*
-new="$new gk_kept gk_private lady_kept lady_private"
 together ${ONLY:-$engines_jobs}; no_crashes() { check "no crashes" "$(coredumpctl list --since "@$KIT_START" --no-pager 2>/dev/null | grep -cE 'gecko|firefox|ladybird')" 0; }; no_crashes; [ -n "$ONLY" ] || engines_sheet; echo "$fails failed, after $SECONDS s."; exit "$fails"

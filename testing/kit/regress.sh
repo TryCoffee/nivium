@@ -63,7 +63,7 @@ typing() { local -x SETTLE=4;   # measures time: only when nothing else runs
 }
 new="$new password quitting extension"; long="$long traffic password rules extension no_https unsaved"
 regress_jobs="trackers sockets trackers_servo boxes_servo third_servo rules boxes third download no_https menu fullscreen quitting password unsaved dark light extension"
-no_crashes() { check "no crashes" "$(coredumpctl list --since "$since" --no-pager 2>/dev/null | grep -cF "$B")" 0; }
+no_crashes() { check "no crashes" "$(coredumpctl list --since "$since" --no-pager 2>/dev/null | grep -cF -e "$B" -e gecko/engine -e browser-ladybird)" 0; }
 regress_sheet() { sheet 1100 no_https/s1 menu/s2 extension/s3 extension/s4; mv "$WORK/sheet.png" "$WORK/regress.png"; echo "Look at $WORK/regress.png: no-https question, context menu, popup, opened tab."; }
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 rm -rf "$WORK"/data-*

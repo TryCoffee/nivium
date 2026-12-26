@@ -73,5 +73,9 @@ export function foreignCookies(block, sites) {
 export function fingerprinting(resist, sites) {
   prefs.setBoolPref("privacy.fingerprintingProtection", resist);
   prefs.setBoolPref("privacy.fingerprintingProtection.pbmode", resist);
+  // More than the engine does by itself, as far as pages stay as they are: which fonts and voices are installed, and
+  // how sound is computed. (Of the graphics card it names only a common one of its kind.)
+  prefs.setStringPref("privacy.fingerprintingProtection.overrides", resist
+    ? "+FontVisibilityBaseSystem,+FontVisibilityLangPack,+AudioContext,+AudioSampleRate,+JSMathFdlibm,+SpeechSynthesis,+WebGLRandomization" : "");
   prefs.setStringPref("privacy.resistFingerprinting.exemptedDomains", sites.flatMap(s => [s, `*.${s}`]).join(","));
 }

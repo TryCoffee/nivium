@@ -4,6 +4,7 @@
 #   /src   the source tree (read-only; engines/servo/patched laid out by patch.sh beforehand)
 #   /cef   our CEF build: Release/, Resources/, include/ ... (read-only)
 #   /ladybird  Ladybird's engine as packaging/ladybird/build.sh lays it out (read-only)
+#   /gecko     Gecko as engines/gecko/layout.sh lays it out (read-only)
 #   /cargo cargo's downloads, kept between builds
 #   /target the build folders, kept between builds
 #   /out   gets root/ (the installed tree, under /usr), debug/ and needed.txt (the libraries it needs)
@@ -40,6 +41,9 @@ ln -s ../lib/nivium/browser "$root/usr/bin/nivium"
 # Ladybird, with the libraries of its own; the browser looks for its helper beside itself.
 cp -a /ladybird "$lib/ladybird"
 ln -s ladybird/bin/browser-ladybird "$lib/browser-ladybird"
+# Gecko, likewise; Mozilla's files as they are.
+cp -a /gecko "$lib/gecko"; rm "$lib/gecko/LICENSES.html"
+ln -s gecko/browser-gecko "$lib/browser-gecko"
 
 # Desktop entry, icons, AppStream metadata.
 share=$root/usr/share; id=org.nivium.Nivium
@@ -61,6 +65,9 @@ cp /cef/CREDITS.html /out/licenses/CHROMIUM-CREDITS.html
 # Ladybird's (BSD-2-Clause) with those of what it is built of, and Qt's (LGPL-3.0), which comes with it.
 cp /src/packaging/ladybird/LICENSES-Qt.txt /out/licenses/QT-LICENSE.txt
 cp "$lib/ladybird/LICENSES.txt" /out/licenses/LADYBIRD-CREDITS.txt
+# Gecko's (MPL-2.0), and where its source is.
+cp /gecko/LICENSES.html /out/licenses/GECKO-LICENSES.html
+sed "s/@VERSION@/$(cat /gecko/VERSION)/g" /src/engines/gecko/SOURCE.txt > /out/licenses/GECKO-SOURCE.txt
 
 # The libraries the programs need from the system: all but our own and the C library's loader.
 find "$lib" -type f \( -name '*.so*' -o -perm -u+x \) -exec sh -c 'file -b "$1" | grep -q ELF && readelf -d "$1"' _ {} \; \
@@ -68,7 +75,7 @@ find "$lib" -type f \( -name '*.so*' -o -perm -u+x \) -exec sh -c 'file -b "$1" 
 # Those we bring ourselves.
 find "$lib" -name '*.so*' -printf '%f\n' | sort -u > /out/bundled.txt
 # The oldest C library the programs run on.
-for f in "$lib"/browser "$lib"/browser-servo "$lib"/*.so* "$lib"/ladybird/{bin,libexec}/* "$lib"/ladybird/lib/*.so*; do
+for f in "$lib"/browser "$lib"/browser-servo "$lib"/*.so* "$lib"/ladybird/{bin,libexec}/* "$lib"/ladybird/lib/*.so* "$lib"/gecko/engine/{firefox-bin,*.so}; do
     [ -f "$f" ] || continue
     echo "$(basename "$f") $(objdump -T "$f" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)"
 done > /out/glibc.txt

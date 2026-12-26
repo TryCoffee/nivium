@@ -11,7 +11,7 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   its id. An engine's events go to the window that has the page.
 - `ui/src/view.rs`: everything on screen. No system window frame: the tab strip is the title bar.
 - `ui/src/engine.rs`: **the engine contract.** One view per tab; the UI sends `Command`s, engines
-  answer `Event`s on a channel from their own threads. `engine::mock` stands in for Servo, Ladybird.
+  answer `Event`s on a channel from their own threads. The others than Chromium are helper processes (`remote.rs`, `engines/protocol.rs`).
 - `ui/src/chromium/`: CEF in this process, one Chromium window per tab, drawing into
   `compositor.rs`, our own small Wayland compositor (Smithay). `desktop.rs` hands its finished
   frames to the desktop as they are, as a layer (subsurface) on top of our window: no copy, no UI
@@ -91,6 +91,28 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   that applies. It listens for the first change only, then looks at the whole page once it is idle: looking
   at every change cost 11 % in Speedometer. CEF traps: a native function without a name is never called, and `eval` without a place
   for the exception does nothing; neither says so. EasyList exempts `localhost` from hiding.
+- `engines/gecko`: Gecko as a helper process, without building it: Mozilla's own Firefox ESR, started as
+  `firefox-bin -app nivium/application.ini`, which runs our layer (`app/`, 1000 lines of the engine's own
+  JavaScript) instead of Firefox's interface. `layout.sh` fetches it (pinned by SHA-256), leaves out `browser/`,
+  the updater and the crash reporter, and puts our layer in; a newer ESR is a new version and sum there. `ui/src/remote.rs`
+  starts `browser-gecko` locked in (`confined.rs`); Gecko's own sandbox works inside that.
+  - Each view is a bare chrome window with a `<browser>` in it, app id `browser-view-N`. `hidechrome` is needed:
+    GTK's invisible title bar otherwise moves every click down by 47 pixels.
+  - Messages come through a worker that calls `read` itself: the engine's own streams wait until 32 KB are there.
+    They go out through a pipe of their own (3), as pages can print.
+  - **Trackers:** Gecko has a blocker of its own (Brave's `adblock` crate, as ours) that takes our `combined.txt` under
+    the name of its test list. It loads the list only when told to while running (`onListsChanged`), and says when
+    it is ready only with the pref for tests; pages wait for that. It compares with the tab's page, not the frame's.
+  - **Ad boxes, the user's own rules, the lists' scripts:** `hide.sys.mjs` holds back each document
+    (`blockParsing`) until the browser has answered (`Page` in `protocol.rs`, about 4 ms), then runs the lists' script in the page and
+    Chromium's `hide.js` beside it. CSS goes in as a user sheet, which the page cannot see.
+  - Fullscreen: every document between the window and the video must agree, by process (`fullscreen.sys.mjs`).
+  - Texts of the engine's own pages need a `brand.ftl`, under an address that pages' processes know, too (`resource://nivium`,
+    not `resource://app`); without it they are empty.
+  - Killed with the browser, GTK aborts: its lost display. Tests must quit; memory dumps are off.
+  - Mozilla is never asked for anything (`nivium.js`, and `shouldSkipRemoteActivity` in `services.sys.mjs`).
+  - Missing: extensions, saved passwords, camera and other permissions, server logins (Basic), links to other programs
+    (`mailto:`), printing, DRM, link cleaning.
 - `engines/servo`: Servo 0.9 as a helper process, its own workspace (about 880 crates). Each view is a window
   in our compositor, like Chromium's; everything else goes over `engines/protocol.rs` (JSON lines on
   standard input and output). One process for normal tabs, one for private ones, started when needed;
@@ -244,6 +266,7 @@ cargo test --release
 cargo test --manifest-path server/Cargo.toml --target-dir server/target   # the sync server
 ./target/release/browser [address]
 ./build.sh                 # all of it, with the Servo helper
+engines/gecko/layout.sh target/gecko && ln -s ../gecko/browser-gecko target/release/   # Gecko (240 MB)
 ```
 
 To replace the browser in use by a finished, tested build, its engine included, once it is closed:
@@ -283,7 +306,7 @@ SHA-256 (`build.sh`, `tools`); update information for AppImageUpdate is in the A
 The smoke test starts the browser in a headless sway without a GPU (pixman) and checks its window and app id;
 Chromium needs a GPU to hand its frames to the desktop, so there it only says that it is not available.
 `desktop-test.sh` runs the unpacked package (or the AppImage itself) in the test kit's desktop with the GPU: a
-page in Chromium and in Servo, and Chromium's page processes in their sandbox (seccomp, namespaces of their
+page in every engine, and Chromium's page processes in their sandbox (seccomp, namespaces of their
 own). The AppImage's runtime unmounts it when the program closes a descriptor of the runtime's, which sat where
 the DevTools pipe goes (`chromium/devtools.rs` moves it aside).
 
@@ -384,7 +407,8 @@ published (yet).
   kit stops everything at the first driver error. It waits while a game runs (`FORCE=1` does not), at nice 10.
   Each script also runs alone. `film.sh`: eight shots of a movement.
 - `upgrade.sh OLD NEW`: a profile made by one version works in a newer one.
-- `fingerprint.sh`: what sites can tell this computer by (`ENGINE=Servo` for Servo). `foreign.sh ENGINE`:
+- `engines.sh`: what the helper engines Gecko and Ladybird can do, in normal and private tabs.
+- `fingerprint.sh`: what sites can tell this computer by (`ENGINE=Servo` or `Gecko` for those). `foreign.sh ENGINE`:
   cookies and storage of sites embedded in a page. `quit.sh`: how long quitting takes. `speedometer.sh ROUNDS NAME=BROWSER...`: scores, taking turns.
 
 Below it:
@@ -421,8 +445,8 @@ In a real page, after that fix, runs interleaved:
 ## Not there yet
 
 - Protected media does nothing on real pages (the UI says so).
-- Trackers in WebSockets and behind a site's own subdomain (CNAME) are blocked in Chromium tabs only, not in Servo's
-  and Ladybird's. WebTransport is not checked.
+- Trackers in WebSockets and behind a site's own subdomain (CNAME) are blocked in Chromium tabs only, not in the
+  others'. WebTransport is not checked.
   Ad boxes with scrambled class names stay (wp.pl). The tab's own address is never blocked.
 - Location, clicks on a page's notifications (they show as "Chromium"), resuming downloads after a restart. Servo's pages are not asked about unsaved changes, nor do they drag to or from other programs. Clearing data without closing; folders for
   bookmarks (imported ones lose theirs); cursors that are a page's own picture (the arrow stands in).
