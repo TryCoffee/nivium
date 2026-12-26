@@ -53,9 +53,9 @@ impl EngineKind {
         self.prints()
     }
 
-    /// Whether it can show developer tools. (Gecko's are not tried on macOS yet.)
+    /// Whether it can show developer tools.
     pub fn has_tools(self) -> bool {
-        self == EngineKind::Chromium || cfg!(target_os = "linux") && self == EngineKind::Gecko
+        matches!(self, EngineKind::Chromium | EngineKind::Gecko)
     }
 
     /// Whether it can search in the page.

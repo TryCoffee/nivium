@@ -69,7 +69,7 @@ export class NiviumPageParent extends JSWindowActorParent {
     if (theirs.length) {
       groups.push(theirs);
     }
-    if (!popup && Services.appinfo.OS === "Linux") {
+    if (!popup) {
       groups.push([{ label: "Inspect", run: () => inspect(view, element) }]);
     }
     view.menu([...at, 0, 0], groups.flatMap((g, i) => (i ? [null, ...g] : g)), global?.menusGone);
