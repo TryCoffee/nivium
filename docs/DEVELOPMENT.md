@@ -168,7 +168,9 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
     page waits until that is gone. Up to ten pages take the engine about half a second each: it pauses between them.
     Not through `ashpd`, which refuses a dialog's answer that leaves a value out. Ctrl+P goes to the page first; the
     engine hands back what the page leaves alone (`Unused`). Test stand-in: `testing/kit/printer.py`.
-  - Missing: location, sharing the screen, saving a page, developer tools, DRM, link cleaning.
+  - **Tracking codes in addresses:** `address.sys.mjs` holds back a page (or frame) whose address has a query until the
+    browser's rules (`$removeparam`) have looked at it. Not at `http-on-opening-request`: there a request cannot wait yet.
+  - Missing: location, sharing the screen, saving a page, developer tools, DRM.
 - `ui/src/outside.rs`: links for other programs (`mailto:`). An engine only says that a page wants one
   (`Event::Outside`); the browser asks each time, without a click once per page, and starts the program itself.
   Chromium: `on_before_browse`; without it the link's error page took the page's place (up to 0.4.0). Gecko: `Chooser` in
@@ -551,7 +553,7 @@ In a real page, after that fix, runs interleaved:
 - Location, clicks on a page's notifications (they show as "Chromium"), resuming downloads after a restart. Helpers' pages are not asked about unsaved changes. Clearing data without closing; folders for
   bookmarks (imported ones lose theirs); cursors that are a page's own picture (the arrow stands in).
 - Display scaling other than 1.
-- Gecko: link tracking codes stay in addresses; location and sharing the screen are refused; a page cannot be saved; no
+- Gecko: location and sharing the screen are refused; a page cannot be saved; no
   extensions in private tabs. Which camera or microphone is used, the engine decides.
 - Ladybird: links for other programs do nothing, except `mailto:`, which is opened without asking.
 - macOS: input methods and dead keys in the helper engines. Windows: every engine but Chromium, our own CEF.

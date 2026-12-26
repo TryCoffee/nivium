@@ -437,6 +437,13 @@ fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe
             let (to, uploads) = (to.clone(), uploads.join(view.to_string()));
             return pick::pick(wanted, move |paths| send(&to, &ToHelper::Files { view, id, paths: hand_over(paths, &uploads, id) }));
         }
+        FromHelper::Address { ask, page, url, source, frame } => {
+            let url = match crate::blocker::check(&url, &page, &source, if frame { "sub_frame" } else { "document" }, "GET") {
+                crate::blocker::Verdict::Instead(clean) => Some(clean),
+                _ => None,
+            };
+            return send(to, &ToHelper::Address { ask, url });
+        }
         FromHelper::Page { ask, page, url, classes, ids } => {
             let to = to.clone();
             // On the first start the rules may still be on their way.

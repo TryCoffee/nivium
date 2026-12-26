@@ -2,7 +2,7 @@
 # Gecko and Ladybird, the engines that run as helpers: what each can do, in normal and private tabs.
 # usage: [WORK=dir] [B=browser] [JOBS=n] engines.sh. Exit code: how many failed.
 . "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"
-engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find gk_signin gk_password gk_media gk_media_frame gk_notify gk_login gk_print outside gk_outside gk_certificate gk_extension held held_lady plain plain_lady back back_lady gk_size gk_size_glass size size_lady gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_lady lady_kept lady_private"
+engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_address gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find gk_signin gk_password gk_media gk_media_frame gk_notify gk_login gk_print outside gk_outside gk_certificate gk_extension held held_lady plain plain_lady back back_lady gk_size gk_size_glass size size_lady gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_lady lady_kept lady_private"
 # Every run ends by quitting: killed with the browser, Gecko aborts, which counts as a crash.
 bye="ctrl 16; gone 8"
 gk_trackers() { go a gecko "until 20 11x =(blocked|LOADED)$; wait 300; $bye" $U/trackers.html; check "Gecko: trackers blocked, also in workers and frames" "$(count '=blocked')" 9; check "Gecko: other scripts load" "$(has 'jquery)=LOADED') $(has 'own script=LOADED')" "yes yes"; }
@@ -11,6 +11,13 @@ gk_foreign() { go a gecko "until 20 7x ^(own|third-party|server got) ; wait 300;
 gk_rules() {
   local s=sub.news.localhost; config rules "default_engine = \"Gecko\"\nhttps_only = false\nown_rules = [\"$s##.card:has-text(Sponsored)\", \"$s##.mark:upward(2)\", '$s##.card:matches-attr(\"data-kind\"=\"/^promo-/\")', \"$s##.gone:remove()\", \"$s##.loud:style(color: red)\", \"$s##.plain\"]\n"
   go a rules "wait 1500; $bye" $U/ok.js; go a rules "until 20 9x ^rule ; wait 300; $bye" $U/rules.html; check "Gecko: the user's own rules" "$(count 'text=hidden|other=shown|upward=hidden|attribute=hidden|remove=removed|css=hidden|changed=hidden|back=shown|style=rgb.255, 0, 0')" 9
+}
+# Tracking codes in addresses: typed, by a link's address of the same site, in a frame; what the server is asked for.
+gk_address() {
+  local s=sub.news.localhost; config codes "default_engine = \"Gecko\"\nhttps_only = false\nown_rules = [\"||$s^\$removeparam=utm_source\", \"||$s^\$removeparam=zz_a\", \"||$s^\$removeparam=zz_b\"]\n"
+  go a codes "wait 1500; $bye" $U/ok.js; go a codes "until 20 ^codes framed; wait 300; $bye" "$U/codes.html?utm_source=mail&keep=1"
+  check "Gecko: tracking codes taken out of addresses, before the server sees them" "$(grep codes.html "$WORK/log.served" | paste -sd'|')" "/codes.html?keep=1|/codes.html?next=2|/codes.html?frame"
+  check "Gecko: the page sees its clean address" "$(grep '^codes' "$WORK/log" | paste -sd'|')" "codes ?keep=1|codes ?next=2|codes framed"
 }
 # cookies_stay ENGINE NAME: cookies stay over a restart, and nothing is left running.
 cookies_stay() {

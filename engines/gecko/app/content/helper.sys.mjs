@@ -53,6 +53,7 @@ function receive(message) {
       rules.fingerprinting(value.resist, value.allowed);
       return;
     case "Page":
+    case "Address":
       pipe.answered(value);
       return;
     case "CancelDownload":

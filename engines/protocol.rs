@@ -49,6 +49,8 @@ pub enum ToHelper {
     /// For a [`FromHelper::Page`]: CSS (a rule per line), whether to report (more) class names and ids, the
     /// rules that are no CSS, and the script to run before any of the page's.
     Page { ask: u64, css: String, watch: bool, special: Vec<String>, script: String },
+    /// The answer to [`FromHelper::Address`]: another address, or none.
+    Address { ask: u64, url: Option<String> },
     // ... to here.
     Zoom(u64, f32),
     /// Hidden views must not draw: nobody takes their frames.
@@ -173,6 +175,8 @@ pub enum FromHelper {
     /// What to hide in the document at `url`, inside the tab's `page`: nothing seen in it yet, or these class
     /// names (by spaces) and ids (by lines). Answered by [`ToHelper::Page`].
     Page { ask: u64, page: String, url: String, classes: String, ids: String },
+    /// Before a page, or a frame in one, is asked for: are there tracking codes in its address? `source`: who leads there.
+    Address { ask: u64, page: String, url: String, source: String, frame: bool },
     /// macOS: the CoreAnimation context the page is drawn in; 0: none now.
     Layer(u64, u32),
     /// macOS: the pointer the page wants, by its name in CSS.

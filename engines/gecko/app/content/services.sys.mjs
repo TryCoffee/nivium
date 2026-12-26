@@ -1,6 +1,7 @@
 // What the engine expects of an interface around it, by name: actors, file choosing, where downloads go.
 
 import { AppConstants } from "resource://gre/modules/AppConstants.sys.mjs";
+import * as address from "chrome://nivium/content/address.sys.mjs";
 import { events as fullscreenEvents } from "chrome://nivium/content/fullscreen.sys.mjs";
 import { Alerts, Prompt } from "chrome://nivium/content/notify.sys.mjs";
 
@@ -257,6 +258,7 @@ export function register(tell) {
 
   provide("{5c4f8f0a-6b0e-4d53-9d7c-0e1a3c1f7a01}", "@mozilla.org/filepicker;1", FilePicker);
   provide("{5c4f8f0a-6b0e-4d53-9d7c-0e1a3c1f7a02}", "@mozilla.org/helperapplauncherdialog;1", Save);
+  address.watch();
   allSchemes();
   provide("{5c4f8f0a-6b0e-4d53-9d7c-0e1a3c1f7a05}", "@mozilla.org/content-dispatch-chooser;1", Chooser);
   provide("{5c4f8f0a-6b0e-4d53-9d7c-0e1a3c1f7a03}", "@mozilla.org/content-permission/prompt;1", Prompt);

@@ -1,0 +1,6 @@
+<!doctype html><meta charset=utf-8><title>codes</title>
+<script>
+const rep=s=>navigator.sendBeacon('/log','codes '+s);
+if(top!==self)rep('framed');
+else{rep(location.search);if(location.search.includes('keep'))setTimeout(()=>location='codes.html?zz_a=1&next=2&zz_b=3',300);else addEventListener('load',()=>{const f=document.createElement('iframe');f.src='codes.html?frame&utm_source=x';document.body.append(f)})}
+</script>
