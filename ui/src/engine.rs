@@ -43,7 +43,12 @@ impl EngineKind {
         }
     }
 
-    /// Whether it can print, save pages and show developer tools.
+    /// Whether it can print.
+    pub fn prints(self) -> bool {
+        matches!(self, EngineKind::Chromium | EngineKind::Gecko)
+    }
+
+    /// Whether it can save pages and show developer tools.
     pub fn has_tools(self) -> bool {
         self == EngineKind::Chromium
     }

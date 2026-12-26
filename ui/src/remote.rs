@@ -9,11 +9,11 @@
 pub mod protocol;
 
 use crate::downloads::{Download, State};
-use crate::engine::{Answer, Ask, Command, DialogKind, EngineKind, Event, Extension, ExtensionButton, ExtensionIcon, ExtensionMore, Manage, MenuItem, Permission, ViewId};
+use crate::engine::{Answer, Ask, Command, DialogKind, EngineKind, Event, Extension, ExtensionButton, ExtensionIcon, ExtensionMore, Manage, MenuItem, PageKey, Permission, ViewId};
 use crate::passwords;
 use crate::pick::{self, Kind, Wanted};
 use iced::futures::channel::mpsc;
-use protocol::{FromHelper, ToHelper, Wish};
+use protocol::{FromHelper, Printout, ToHelper, Wish};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -82,8 +82,13 @@ fn pipe(mut to: ChildStdin, engine: EngineKind) -> std::io::Result<Pipe> {
 /// The origin of the login field that had the keyboard last, for each view.
 type LoginFields = Arc<Mutex<HashMap<u64, String>>>;
 
-/// The notifications on the desktop. They go with the helper.
-type Notes = HashMap<u64, crate::notify::Hold>;
+/// What the desktop shows for a helper, and goes with it.
+#[derive(Default)]
+struct Desk {
+    notes: HashMap<u64, crate::notify::Hold>,
+    /// Who waits for a PDF, by the view and the question.
+    prints: HashMap<(u64, u64), std::sync::mpsc::Sender<bool>>,
+}
 
 struct Helper {
     child: Child,
@@ -205,12 +210,13 @@ impl Helper {
         std::thread::Builder::new()
             .name(format!("from-{}", engine.name()))
             .spawn({
-                let (to, views, uploads, logins) = (to.clone(), views.clone(), folders.uploads.clone(), logins.clone());
+                let (to, views, logins) = (to.clone(), views.clone(), logins.clone());
+                let (uploads, temp) = (folders.uploads.clone(), folders.temp.clone());
                 move || {
-                    let mut notes = Notes::new();
+                    let mut desk = Desk::default();
                     for line in from.lines().map_while(Result::ok) {
                         match serde_json::from_str(&line) {
-                            Ok(message) => receive(message, (engine, private), &to, &events, &uploads, &logins, &mut notes),
+                            Ok(message) => receive(message, (engine, private), &to, &events, (&uploads, &temp), &logins, &mut desk),
                             Err(e) => eprintln!("{}: not understood ({e})", engine.name()),
                         }
                     }
@@ -318,7 +324,7 @@ fn hex(text: &str) -> Vec<u8> {
     (0..text.len() / 2).filter_map(|i| u8::from_str_radix(text.get(2 * i..2 * i + 2)?, 16).ok()).collect()
 }
 
-fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe, events: &mpsc::UnboundedSender<(ViewId, Event)>, uploads: &Path, logins: &LoginFields, notes: &mut Notes) {
+fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe, events: &mpsc::UnboundedSender<(ViewId, Event)>, (uploads, temp): (&Path, &Path), logins: &LoginFields, desk: &mut Desk) {
     let (view, event) = match message {
         FromHelper::Url(v, url) => (v, Event::Url(url)),
         FromHelper::Title(v, title) => (v, Event::Title(title)),
@@ -367,12 +373,12 @@ fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe
         FromHelper::Notify { id, site, title, text, icon, silent, stays } => {
             let to = to.clone();
             let note = crate::notify::Note { site, title, text, icon: hex(&icon), silent, stays };
-            notes.insert(id, crate::notify::show(note, move |what| send(&to, &ToHelper::Notified { id, what })));
+            desk.notes.insert(id, crate::notify::show(note, move |what| send(&to, &ToHelper::Notified { id, what })));
             return;
         }
         #[cfg(not(target_os = "linux"))]
         FromHelper::Notify { .. } => return,
-        FromHelper::NotifyOver(id) => return drop(notes.remove(&id)),
+        FromHelper::NotifyOver(id) => return drop(desk.notes.remove(&id)),
         FromHelper::Blocked(v, n) => (v, Event::Blocked(n)),
         FromHelper::Menu { view, id, at, items } => {
             let items = items
@@ -401,6 +407,24 @@ fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe
                 }
             };
             (view, Event::Dialog { id, kind, message })
+        }
+        FromHelper::Unused(v, protocol::PageKey::Print) => (v, Event::Unused(PageKey::Print)),
+        FromHelper::Print { view, id, title } => {
+            let (done, made) = std::sync::mpsc::channel();
+            desk.prints.insert((view, id), done);
+            let (to, path) = (to.clone(), temp.join(format!("print-{id}.pdf")));
+            return crate::print::run(title, move |paper| {
+                let how = paper.map(|p| Printout { path: path.clone(), paper: p.size, margins: p.margins });
+                send(&to, &ToHelper::Printout { view, id, how });
+                // Also over if the helper is gone.
+                made.recv().unwrap_or(false).then_some(path)
+            });
+        }
+        FromHelper::Printed { view, id, ok } => {
+            if let Some(done) = desk.prints.remove(&(view, id)) {
+                let _ = done.send(ok);
+            }
+            return;
         }
         FromHelper::Files { view, id, many, folder, extensions } => {
             let kind = match (folder, many) {
@@ -579,6 +603,7 @@ impl Remotes {
             Command::Forward => ToHelper::Forward(v),
             Command::Reload => ToHelper::Reload(v),
             Command::Zoom(zoom) => ToHelper::Zoom(v, zoom),
+            Command::Print => ToHelper::Print(v),
             Command::Visible(on) => ToHelper::Visible(v, on.is_some()),
             Command::Pick(id, item) => ToHelper::Picked { view: v, id, item },
             Command::Reply(id, text) => ToHelper::Answered { view: v, id, text },

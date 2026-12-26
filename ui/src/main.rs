@@ -35,6 +35,7 @@ mod session;
 mod passwords;
 mod places;
 mod pick;
+mod print;
 mod profile;
 mod remote;
 mod settings;
@@ -2741,7 +2742,8 @@ impl Browser {
             Message::Stop => self.send_active(app, Command::Stop),
             Message::Print | Message::SavePage | Message::DevTools => {
                 self.popup = None;
-                if self.tab().page == Page::Web && self.tab().engine.has_tools() {
+                let engine = self.tab().engine;
+                if self.tab().page == Page::Web && if let Message::Print = message { engine.prints() } else { engine.has_tools() } {
                     self.send_active(app, match message {
                         Message::Print => Command::Print,
                         Message::SavePage => Command::Save,

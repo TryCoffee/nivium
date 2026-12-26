@@ -8,6 +8,7 @@ import * as pipe from "chrome://nivium/content/pipe.sys.mjs";
 import { tabs } from "chrome://nivium/content/tabs.sys.mjs";
 import * as extensions from "chrome://nivium/content/extensions.sys.mjs";
 import * as logins from "chrome://nivium/content/logins.sys.mjs";
+import { print } from "chrome://nivium/content/print.sys.mjs";
 import { register } from "chrome://nivium/content/services.sys.mjs";
 import * as rules from "chrome://nivium/content/rules.sys.mjs";
 
@@ -59,6 +60,12 @@ function receive(message) {
       return;
     case "Notified":
       notified(value.id, value.what);
+      return;
+    case "Printout":
+      // Its page is gone meanwhile.
+      if (!views.get(value.view)?.reply(value.id, value.how)) {
+        pipe.tell("Printed", { view: value.view, id: value.id, ok: false });
+      }
       return;
     case "Open":
       tabs.add(value);
@@ -116,6 +123,9 @@ function receive(message) {
       break;
     case "Find":
       view.find(value.query, value.forward);
+      break;
+    case "Print":
+      print(view);
       break;
     case "StopFind":
       view.stopFind();

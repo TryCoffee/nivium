@@ -1253,6 +1253,8 @@ impl Browser {
                 .style(look.row(false))
                 .on_press(message)
         };
+        // Only what this tab's engine can do.
+        let here = self.tab().engine;
         let zoom = self.tab().zoom;
         let zoom_row = row![
             text("Zoom").size(13).width(Fill),
@@ -1280,12 +1282,12 @@ impl Browser {
                 item("Reopen closed tab", "Ctrl+Shift+T", Message::ReopenTab),
                 rule::horizontal(1),
                 item("Downloads", "Ctrl+J", Message::Toggle(Popup::Downloads)),
-                item("Find in page", "Ctrl+F", Message::FindOpen),
+                here.finds().then(|| item("Find in page", "Ctrl+F", Message::FindOpen)),
                 item("Full screen", "F11", Message::ToggleFullscreen),
-                item("Print", "Ctrl+P", Message::Print),
-                item("Save page", "Ctrl+S", Message::SavePage),
+                here.prints().then(|| item("Print", "Ctrl+P", Message::Print)),
+                here.has_tools().then(|| item("Save page", "Ctrl+S", Message::SavePage)),
                 item("Page source", "Ctrl+U", Message::ViewSource),
-                item("Developer tools", "F12", Message::DevTools),
+                here.has_tools().then(|| item("Developer tools", "F12", Message::DevTools)),
                 zoom_row,
                 item("History", if cfg!(target_os = "macos") { "Ctrl+Y" } else { "Ctrl+H" }, Message::OpenSettings(Category::History)),
                 item("Bookmarks", "Ctrl+Shift+O", Message::OpenSettings(Category::Bookmarks)),

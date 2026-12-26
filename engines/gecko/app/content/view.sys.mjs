@@ -4,6 +4,7 @@ import { tell } from "chrome://nivium/content/pipe.sys.mjs";
 import { tabs } from "chrome://nivium/content/tabs.sys.mjs";
 import * as fullscreen from "chrome://nivium/content/fullscreen.sys.mjs";
 import * as media from "chrome://nivium/content/media.sys.mjs";
+import { copyOf } from "chrome://nivium/content/print.sys.mjs";
 import * as rules from "chrome://nivium/content/rules.sys.mjs";
 
 const { STATE_START, STATE_STOP, STATE_IS_NETWORK, STATE_BLOCKED_TRACKING_CONTENT, LOCATION_CHANGE_ERROR_PAGE } = Ci.nsIWebProgressListener;
@@ -294,6 +295,18 @@ export class View {
     }
     // The page wants to be in front, after a click on its notification for one.
     window.addEventListener("framefocusrequested", () => this.activate());
+    // Keys of the browser's that the page has seen and left alone.
+    window.addEventListener("keydown", event => {
+      const accel = Services.appinfo.OS === "Darwin" ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+      if (event.keyCode !== event.DOM_VK_P || !accel || event.shiftKey || event.altKey) {
+        return;
+      }
+      if (!event.isReplyEventFromRemoteContent) {
+        event.requestReplyFromRemoteContent();
+      } else if (!event.defaultPrevented) {
+        tell("Unused", [this.id, "Print"]);
+      }
+    }, { mozSystemGroup: true });
     for (const type of ["mousedown", "keydown"]) {
       window.addEventListener(type, () => (this.#touched = ChromeUtils.now()), true);
     }
@@ -521,6 +534,7 @@ export class View {
     const answer = this.#waiting.get(id);
     this.#waiting.delete(id);
     answer?.(value);
+    return !!answer;
   }
 
   /** The page needs no answer any more. */
@@ -616,7 +630,7 @@ class NewWindows {
   #open(uri, info, where, name) {
     const behind = where === Ci.nsIBrowserDOMWindow.OPEN_NEWTAB_BACKGROUND;
     if (where === Ci.nsIBrowserDOMWindow.OPEN_PRINT_BROWSER) {
-      return null;
+      return copyOf(this.#view, info);
     }
     if (!info) {
       if (uri && uri.spec !== "about:blank") {

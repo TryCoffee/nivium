@@ -2,7 +2,7 @@
 # Gecko and Ladybird, the engines that run as helpers: what each can do, in normal and private tabs.
 # usage: [WORK=dir] [B=browser] [JOBS=n] engines.sh. Exit code: how many failed.
 . "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"
-engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find gk_signin gk_password gk_media gk_media_frame gk_notify gk_login outside gk_outside gk_certificate gk_extension held held_lady plain plain_lady back back_lady gk_size gk_size_glass size size_lady gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_lady lady_kept lady_private"
+engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find gk_signin gk_password gk_media gk_media_frame gk_notify gk_login gk_print outside gk_outside gk_certificate gk_extension held held_lady plain plain_lady back back_lady gk_size gk_size_glass size size_lady gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_lady lady_kept lady_private"
 # Every run ends by quitting: killed with the browser, Gecko aborts, which counts as a crash.
 bye="ctrl 16; gone 8"
 gk_trackers() { go a gecko "until 20 11x =(blocked|LOADED)$; wait 300; $bye" $U/trackers.html; check "Gecko: trackers blocked, also in workers and frames" "$(count '=blocked')" 9; check "Gecko: other scripts load" "$(has 'jquery)=LOADED') $(has 'own script=LOADED')" "yes yes"; }
@@ -77,6 +77,20 @@ gk_login() {
   check "Gecko: a wrong one is not offered for saving, the box names the server" "$(python3 "$K/screen.py" many "$WORK/again.raw" "Save the password" 0 90 900 400) $(python3 "$K/screen.py" text "$WORK/again.raw" 1080 126 380 26 | grep -o 'Log in to http')" "0 Log in to http"
   go a gecko "until 20 ^locked; wait 900; key 28; until 5 locked: right; wait 600; $bye" "$U/locked?a"; check "Gecko: the saved login is filled in" "$(paste -sd'|' "$WORK/log")" "locked: nothing|locked: right"
   go a gecko "until 20 ^locked; wait 900; key 1; wait 900; shot @/out.raw; $bye" "$U/locked?a"; check "Gecko: a server's login cancelled" "$(python3 "$K/screen.py" text "$WORK/out.raw" 0 90 400 120 | grep -o outside) $(times locked)" "outside 1"
+}
+# Printing, with a stand-in for the desktop's dialog: the page's own print (it waits, and what is printed is the page as it was),
+# Ctrl+P, a page that keeps that key for itself, and a user who changes their mind.
+gk_print() {
+  printer() { mkdir -p "$WORK/$1"; printf '#!/bin/bash\npython3 "%s" "%s" %s > "%s/out" 2>&1 & sleep .7\n' "$K/printer.py" "$WORK/$1" "$2" "$WORK/$1" > "$WORK/$1/start"; chmod +x "$WORK/$1/start"; BEFORE="$WORK/$1/start"; }
+  words() { pdftotext "$1" - | tr -d '\f' | grep . | paste -sd'|'; }
+  local -x BEFORE; printer agreed
+  go a gecko "until 20 ^print loaded; wait 900; move 80 125; click; until 12 ^went on; wait 500; ctrl 25; exists 12 @/agreed/2.pdf; wait 300; $bye" $U/print.html
+  check "Gecko: a page prints itself, and goes on afterwards" "$(sed -n 1,4p "$WORK/log" | paste -sd'|') $(words "$WORK/agreed/1.pdf")" "print loaded|beforeprint|afterprint|went on only on paper|as it was|the end"
+  check "Gecko: Ctrl+P prints the page as it is now" "$(words "$WORK/agreed/2.pdf")" "only on paper|changed since|the end"
+  check "Gecko: on the paper chosen in the desktop's dialog" "$(pdfinfo "$WORK/agreed/1.pdf" | grep -o '596 x 420 pts') $(sort -u "$WORK/agreed/printed")" "596 x 420 pts To print: 7"
+  go a gecko "until 20 ^print loaded; wait 900; move 300 300; click; wait 300; ctrl 25; until 5 its own; wait 1500; $bye" "$U/print.html?own"; printer refused refuse
+  go a gecko "until 20 ^print loaded; wait 900; move 80 125; click; until 8 ^went on; wait 500; $bye" $U/print.html
+  check "Gecko: not printed if the page wants the key, or the user does not want to" "$(ls "$WORK/agreed" | grep -c pdf) $(ls "$WORK/refused" | grep -c pdf) $(has 'went on')" "2 0 yes"
 }
 # Links for other programs: asked about, opened, refused; none that opens it; in a new tab, which must not stay; a page that asks by
 # itself, just after a click and long after. The desktop's own tools are stand-ins: no real program starts.

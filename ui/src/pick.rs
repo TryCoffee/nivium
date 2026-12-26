@@ -34,6 +34,12 @@ static WINDOW: Mutex<Option<String>> = Mutex::new(None);
 /// Where the user last picked something.
 static FOLDER: Mutex<Option<PathBuf>> = Mutex::new(None);
 
+/// The window in use, for a dialog that belongs to it. Empty: none.
+#[cfg(target_os = "linux")]
+pub fn window() -> String {
+    WINDOW.lock().unwrap().clone().unwrap_or_default()
+}
+
 pub fn set_window(handle: Option<String>) {
     *WINDOW.lock().unwrap() = handle;
 }
@@ -64,7 +70,7 @@ pub fn pick(wanted: Wanted, done: impl FnOnce(Vec<PathBuf>) + Send + 'static) {
 
 #[cfg(target_os = "linux")]
 async fn ask(wanted: Wanted) -> Result<Vec<PathBuf>, ashpd::Error> {
-    let parent = WINDOW.lock().unwrap().as_ref().and_then(|w| w.parse().ok()).map(ashpd::WindowIdentifier::Raw);
+    let parent = window().parse().ok().map(ashpd::WindowIdentifier::Raw);
     let folder = FOLDER.lock().unwrap().clone().or_else(std::env::home_dir);
     let title = match (wanted.title.as_str(), wanted.kind) {
         ("", Kind::File) => "Choose a file",

@@ -1,0 +1,6 @@
+<!doctype html><meta charset=utf-8><title>To print</title><style>body{font:30px/40px sans-serif}#only{display:none}@media print{#only{display:block}button{display:none}}</style>
+<button style="font:inherit;height:50px">print me</button><p id=only>only on paper<p id=text>as it was<div style="height:1500px"></div><p>the end
+<script>
+const rep=s=>navigator.sendBeacon('/log',s);for(const e of ['beforeprint','afterprint'])addEventListener(e,()=>rep(e));
+document.querySelector('button').onclick=()=>{window.print();text.textContent='changed since';rep('went on')};if(location.search)addEventListener('keydown',e=>{if(e.ctrlKey&&e.key==='p'){e.preventDefault();rep('its own')}});rep('print loaded');
+</script>

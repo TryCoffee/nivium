@@ -27,6 +27,10 @@ pub enum ToHelper {
     /// Searches in the page; answered by [`FromHelper::Found`].
     Find { view: u64, query: String, forward: bool },
     StopFind(u64),
+    /// Print the page: a [`FromHelper::Print`] follows.
+    Print(u64),
+    /// How to print, or not at all.
+    Printout { view: u64, id: u64, how: Option<Printout> },
     /// Which of the browser's windows shows the view, by a number of its own.
     Window(u64, u64),
     /// The button of the extension with this id was pressed.
@@ -87,6 +91,19 @@ pub enum Manage {
     Options,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub enum PageKey {
+    Print,
+}
+
+/// A PDF to make, in millimetres. `margins`: top, right, bottom, left.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Printout {
+    pub path: std::path::PathBuf,
+    pub paper: [f64; 2],
+    pub margins: [f64; 4],
+}
+
 /// Places are in points from the page area's top left corner. `keys`: Shift 1, Ctrl 2, Alt 4, Cmd 8.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Input {
@@ -142,6 +159,12 @@ pub enum FromHelper {
     /// alert(), confirm() or prompt().
     Dialog { view: u64, id: u64, kind: DialogKind, message: String },
     Files { view: u64, id: u64, many: bool, folder: bool, extensions: Vec<String> },
+    /// A key of the browser's that web apps may want for themselves, left alone by the page.
+    Unused(u64, PageKey),
+    /// The page wants to be printed (or the user wants it): a [`ToHelper::Printout`] answers, once the user has said how.
+    Print { view: u64, id: u64, title: String },
+    /// The end of a [`ToHelper::Printout`]. `ok`: the PDF is there.
+    Printed { view: u64, id: u64, ok: bool },
     /// A page has a link for another program ("mailto:..."). `site`: whose it is; `clicked`: the user has just clicked or typed.
     Outside { view: u64, site: String, url: String, clicked: bool },
     /// The page went fullscreen (a video), or left it.
