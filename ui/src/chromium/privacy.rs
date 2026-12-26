@@ -80,6 +80,8 @@ pub fn apply(context: &RequestContext) {
         ("autofill.enabled", serde_json::json!(false)),
         ("autofill.profile_enabled", serde_json::json!(false)),
         ("autofill.credit_card_enabled", serde_json::json!(false)),
+        // The browser has its own history, which the user can clear (see `profile::forget_visits`).
+        ("history.saving_disabled", serde_json::json!(true)),
     ]
     .into_iter()
     .chain(resist.into_iter().filter(|_| resists))

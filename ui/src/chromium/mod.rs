@@ -82,6 +82,7 @@ fn clear_old(clear: bool) -> Result<(), String> {
     for dir in data_dirs() {
         let cleared = if clear { profile::clear(&dir) } else { profile::finish_clearing(&dir) };
         cleared.map_err(|e| format!("the old data cannot be deleted: {e}"))?;
+        profile::forget_visits(&dir);
     }
     // Of Servo, an engine here until 0.4.0: cookies and the like that nothing reads.
     let _ = std::fs::remove_dir_all(data_dir().with_file_name("servo"));
@@ -178,7 +179,7 @@ impl Shared {
 // ---------------------------------------------------------------- process start
 
 /// Features of Chromium that are off.
-const OFF: [&str; 15] = [
+const OFF: [&str; 17] = [
     // Windows: pages are parts of our window, which this takes for covered.
     "CalculateNativeWinOcclusion",
     // Replaced by ours: this turn to https ends on a question that CEF cannot show (see `privacy.rs`).
@@ -197,6 +198,9 @@ const OFF: [&str; 15] = [
     "AimServerRequestOnIdentityChangeEnabled",
     "OptimizationHints",
     "MediaRouter",
+    // Guesses from the pages visited what kind of user this is, and keeps a list of them for that.
+    "SegmentationPlatform",
+    "SegmentationPlatformUkmEngine",
     // A page process kept ready for the next tab outlives the tabs at shutdown, and CEF then waits.
     "SpareRendererForSitePerProcess",
 ];
@@ -648,6 +652,9 @@ pub fn shutdown(clear: bool) {
             finish.call_once(|| {
                 c.shared.drop_downloads();
                 c.compositor.quit();
+                if ours {
+                    profile::forget_visits(&data_dir());
+                }
                 if clear && ours {
                     for dir in data_dirs() {
                         if let Err(e) = profile::clear(&dir) {

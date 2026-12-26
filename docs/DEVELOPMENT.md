@@ -263,7 +263,10 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   (`testing/kit/update.sh`).
 - `ui/src/places.rs`: history and bookmarks for every engine, `$XDG_DATA_HOME/browser/places.json`,
   written every few seconds off the UI thread. Private tabs record nothing; "clear data on exit" clears
-  history (not bookmarks) on quit and again at the next start. The address bar's list (`Offer`): open
+  history (not bookmarks) on quit and again at the next start. It is the only history: Chromium and Gecko are told to
+  keep none (`history.saving_disabled`, `places.history.enabled`), at the price of the colour of visited links, and
+  what they wrote before, and Chromium's list of open tabs, is deleted at the start (`profile::forget_visits`; Chromium's
+  also on quit). The kit's job `visits` looks through all files for a visited address. The address bar's list (`Offer`): open
   tabs, bookmarks, history, and the search engine's suggestions only if the user switches them on.
 - Everyday things: site icons in tabs, a tab menu (reload, duplicate, pin, mute, close others/right),
   tabs move by dragging (`direct::DRAGGING`; let go well outside the window, or by the tab's menu, they

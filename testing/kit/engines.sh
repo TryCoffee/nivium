@@ -2,7 +2,7 @@
 # Gecko and Ladybird, the engines that run as helpers: what each can do, in normal and private tabs.
 # usage: [WORK=dir] [B=browser] [JOBS=n] engines.sh. Exit code: how many failed.
 . "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"
-engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_address gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find gk_signin gk_password gk_media gk_media_frame gk_notify gk_login gk_print gk_save gk_again still_chromium still_gecko outside gk_outside gk_certificate gk_extension held held_lady plain plain_lady back back_lady gk_size gk_size_glass size size_lady gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_lady lady_kept lady_private"
+engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_address gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find gk_signin gk_password gk_media gk_media_frame gk_notify gk_login gk_print gk_save visits gk_again still_chromium still_gecko outside gk_outside gk_certificate gk_extension held held_lady plain plain_lady back back_lady gk_size gk_size_glass size size_lady gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_lady lady_kept lady_private"
 # Every run ends by quitting: killed with the browser, Gecko aborts, which counts as a crash.
 bye="ctrl 16; gone 8"
 gk_trackers() { go a gecko "until 20 11x =(blocked|LOADED)$; wait 300; $bye" $U/trackers.html; check "Gecko: trackers blocked, also in workers and frames" "$(count '=blocked')" 9; check "Gecko: other scripts load" "$(has 'jquery)=LOADED') $(has 'own script=LOADED')" "yes yes"; }
@@ -114,6 +114,12 @@ gk_save() {   # with what belongs to it; not if the page wants the key, or the u
   go a gecko "until 20 ^save loaded; wait 900; move 300 500; click; wait 300; ctrl 31; wait 2500; $bye" $U/save.html
   check "Gecko: not saved if the page wants the key, or the user does not want to" "$(ls "$WORK/desk" | grep -c html) $(ls "$WORK/refused" | grep -c html) $(ls "$WORK/downloads" | wc -l)" "1 0 0"
 }
+# Whose files hold a visited address after quitting: our history, which the user can clear, and the cache; no history of the engines' own.
+visits_in() {   # CONFIG DATA NAME
+  go $2 $1 "wait 4000; ctrl 20; wait 600; ctrl 17; wait 600; $bye" "$U/ok.js?visit4242"
+  check "$3: the only history is the browser's own" "$(grep -rla visit4242 "$WORK/data-$2/browser" | grep -vi '/cache' | sed 's|.*/browser/||' | sort | paste -sd' ')" "places.json"
+}
+visits() { visits_in a v Chromium; visits_in gecko vg Gecko; }
 gk_print() {
   words() { pdftotext "$1" - | tr -d '\f' | grep . | paste -sd'|'; }
   local -x BEFORE; portal agreed

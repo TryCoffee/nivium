@@ -13,6 +13,7 @@ pref("app.support.baseURL", "https://support.mozilla.org/1/firefox/%VERSION%/%OS
 pref("datareporting.policy.dataSubmissionEnabled", false);
 pref("datareporting.policy.dataSubmissionPolicyBypassNotification", true);
 pref("datareporting.healthreport.uploadEnabled", false);
+pref("datareporting.usage.uploadEnabled", false);
 pref("toolkit.telemetry.enabled", false);
 pref("toolkit.telemetry.unified", false);
 pref("toolkit.telemetry.server", "");
@@ -113,6 +114,8 @@ pref("privacy.globalprivacycontrol.enabled", true);
 pref("signon.rememberSignons", false);
 pref("signon.autofillForms", false);
 pref("browser.formfill.enable", false);
+// The browser has its own history, which the user can clear.
+pref("places.history.enabled", false);
 pref("extensions.formautofill.addresses.enabled", false);
 pref("extensions.formautofill.creditCards.enabled", false);
 pref("media.autoplay.default", 1);

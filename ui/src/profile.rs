@@ -12,6 +12,17 @@ use std::time::{Duration, Instant};
 /// What survives clearing: says nothing about the user, and would be downloaded again each time.
 const KEEP: [&str; 1] = ["Dictionaries"];
 
+/// What Chromium and Gecko write down about visits, in their folders. The only history is the browser's own (`places.rs`),
+/// which the user sees and can clear. They are told not to keep one; this is for what is there from before that, and
+/// for Chromium's list of the open tabs, which cannot be turned off.
+const VISITS: [&str; 20] = [
+    "Default/History", "Default/History-journal", "Default/Visited Links", "Default/Sessions", "Default/Top Sites", "Default/Top Sites-journal",
+    "Default/Favicons", "Default/Favicons-journal", "Default/Shortcuts", "Default/Shortcuts-journal",
+    "Default/Network Action Predictor", "Default/Network Action Predictor-journal", "segmentation_platform",
+    "profile/places.sqlite", "profile/places.sqlite-wal", "profile/places.sqlite-shm", "profile/places.sqlite-journal",
+    "profile/favicons.sqlite", "profile/favicons.sqlite-wal", "profile/favicons.sqlite-shm",
+];
+
 const CLOSING: &str = "closing";
 
 /// Held while this browser uses the folder; gone with the process, however that ends.
@@ -79,6 +90,21 @@ pub fn finish_clearing(root: &Path) -> io::Result<()> {
     }
 }
 
+/// Deletes what an engine wrote down about visits. Not while it runs.
+pub fn forget_visits(root: &Path) {
+    for name in VISITS {
+        let path = root.join(name);
+        let gone = match std::fs::symlink_metadata(&path) {
+            Ok(m) if m.is_dir() => std::fs::remove_dir_all(&path),
+            Ok(_) => std::fs::remove_file(&path),
+            Err(_) => continue,
+        };
+        if let Err(e) = gone {
+            eprintln!("{} cannot be deleted: {e}", path.display());
+        }
+    }
+}
+
 /// Empties the folder. It is moved out of the way first, in one step: whatever happens after that,
 /// the browser never starts with half of the old data.
 pub fn clear(root: &Path) -> io::Result<()> {
@@ -130,6 +156,21 @@ mod tests {
         clear(&root).unwrap();
         clear(&dir.join("never-there")).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn forgets_visits_only() {
+        let root = dir("visits");
+        std::fs::create_dir_all(root.join("Default/Sessions")).unwrap();
+        std::fs::create_dir_all(root.join("profile")).unwrap();
+        for name in ["Default/History", "Default/Sessions/Session_1", "Default/Cookies", "profile/places.sqlite", "profile/cookies.sqlite"] {
+            std::fs::write(root.join(name), "x").unwrap();
+        }
+        forget_visits(&root);
+        let there = |name: &str| root.join(name).exists();
+        assert!(!there("Default/History") && !there("Default/Sessions") && !there("profile/places.sqlite"));
+        assert!(there("Default/Cookies") && there("profile/cookies.sqlite"));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
