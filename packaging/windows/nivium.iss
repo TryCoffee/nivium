@@ -75,3 +75,24 @@ Root: HKA; Subkey: "Software\Classes\NiviumURL\shell\open\command"; ValueType: s
 
 [Run]
 Filename: "{app}\Nivium.exe"; Description: "{cm:LaunchProgram,Nivium}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+{ Windows does not delete the files of a running program. The browser is asked to close; what is
+  left of it after five seconds is ended. }
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Code, Tries: Integer;
+begin
+  if CurUninstallStep <> usUninstall then
+    exit;
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/im Nivium.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  for Tries := 1 to 20 do
+  begin
+    Exec(ExpandConstant('{cmd}'), '/c tasklist /fi "imagename eq Nivium.exe" | find /i "Nivium.exe"', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    if Code <> 0 then
+      exit;
+    Sleep(250);
+  end;
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im Nivium.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Sleep(1000);
+end;
