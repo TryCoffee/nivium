@@ -2,7 +2,7 @@
 # Gecko and Ladybird, the engines that run as helpers: what each can do, in normal and private tabs.
 # usage: [WORK=dir] [B=browser] [JOBS=n] engines.sh. Exit code: how many failed.
 . "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"
-engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find gk_signin gk_password gk_media gk_media_frame gk_notify gk_certificate gk_extension held held_lady plain plain_lady back back_lady gk_size gk_size_glass size size_lady gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_lady lady_kept lady_private"
+engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find gk_signin gk_password gk_media gk_media_frame gk_notify gk_login gk_certificate gk_extension held held_lady plain plain_lady back back_lady gk_size gk_size_glass size size_lady gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_lady lady_kept lady_private"
 # Every run ends by quitting: killed with the browser, Gecko aborts, which counts as a crash.
 bye="ctrl 16; gone 8"
 gk_trackers() { go a gecko "until 20 11x =(blocked|LOADED)$; wait 300; $bye" $U/trackers.html; check "Gecko: trackers blocked, also in workers and frames" "$(count '=blocked')" 9; check "Gecko: other scripts load" "$(has 'jquery)=LOADED') $(has 'own script=LOADED')" "yes yes"; }
@@ -68,6 +68,15 @@ gk_notify() {
   check "Gecko: notifications: no question without a click, then shown, clicked, closed" "$(paste -sd'|' "$WORK/log")" "notify loaded; default|unasked: default|asked: granted|page heard show|page heard click|page heard close|page heard show|page heard click|worker showed it|worker heard click"
   check "Gecko: what the desktop is asked to show" "$(sed -n 1p "$WORK/shown" | sed 's/:[0-9]*\\n/ - /'; grep -c '^closed [13]' "$WORK/shown")" "Nivium: A <b>title</b>: sub.news.localhost - 1 &lt; 2 &amp; so on; picture 128x128
 2"
+}
+# A login that the server itself asks for: wrong, asked again without an offer to save that, right, saved; after a restart it is
+# filled in, and Enter is enough. Escape: the page the server has for those without a login.
+gk_login() {
+  go a gecko "until 20 ^locked; wait 900; type ada; key 15; wait 200; type wrong; wait 200; key 28; until 5 locked: wrong; wait 900; shot @/again.raw; type ada; key 28; wait 300; type opensesame; key 28; until 5 locked: right; wait 900; move 351 219; click; wait 900; $bye" "$U/locked?a"
+  check "Gecko: a server's login: wrong, asked again, right" "$(paste -sd'|' "$WORK/log")" "locked: nothing|locked: wrong|locked: right"
+  check "Gecko: a wrong one is not offered for saving, the box names the server" "$(python3 "$K/screen.py" many "$WORK/again.raw" "Save the password" 0 90 900 400) $(python3 "$K/screen.py" text "$WORK/again.raw" 1080 126 380 26 | grep -o 'Log in to http')" "0 Log in to http"
+  go a gecko "until 20 ^locked; wait 900; key 28; until 5 locked: right; wait 600; $bye" "$U/locked?a"; check "Gecko: the saved login is filled in" "$(paste -sd'|' "$WORK/log")" "locked: nothing|locked: right"
+  go a gecko "until 20 ^locked; wait 900; key 1; wait 900; shot @/out.raw; $bye" "$U/locked?a"; check "Gecko: a server's login cancelled" "$(python3 "$K/screen.py" text "$WORK/out.raw" 0 90 400 120 | grep -o outside) $(times locked)" "outside 1"
 }
 # A site whose certificate nobody vouches for: the engine warns, the lock says so, too, and also after going on regardless.
 gk_password() {

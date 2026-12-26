@@ -62,7 +62,7 @@ pub enum ToHelper {
     Fingerprinting { resist: bool, allowed: Vec<String> },
     /// An entry of a [`FromHelper::Menu`] was picked, or none.
     Picked { view: u64, id: u64, item: Option<usize> },
-    /// A [`FromHelper::Dialog`] was closed: with OK (and the text typed), or cancelled.
+    /// A [`FromHelper::Dialog`] was closed: with OK (and what was typed), or cancelled.
     Answered { view: u64, id: u64, text: Option<String> },
     /// Stop a [`FromHelper::Download`].
     CancelDownload(u64),
@@ -178,6 +178,9 @@ pub enum DialogKind {
     Confirm,
     /// With the text to start from.
     Prompt(String),
+    /// A server wants to know who the user is, before it sends anything. `site`: as shown; `name`: to start from, or
+    /// none if only the password is asked for; `safe`: encrypted. Answered with the name and the password, a line each.
+    Login { site: String, origin: String, name: Option<String>, safe: bool },
     /// Not the page's: about an extension. Without `no` it only tells.
     Question { title: String, yes: String, no: String },
 }

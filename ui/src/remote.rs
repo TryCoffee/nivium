@@ -390,6 +390,14 @@ fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe
                 protocol::DialogKind::Confirm => DialogKind::Confirm,
                 protocol::DialogKind::Prompt(text) => DialogKind::Prompt(text),
                 protocol::DialogKind::Question { title, yes, no } => DialogKind::Question { title, yes, no },
+                protocol::DialogKind::Login { site, origin, name, safe } => {
+                    // Not in private tabs: nothing there should tell of the others.
+                    let saved = passwords::origin(&origin).filter(|_| !private).and_then(|o| passwords::for_origin(&o).into_iter().next());
+                    match (name, saved) {
+                        (Some(name), Some(login)) if name.is_empty() => DialogKind::Login { site, origin, name: Some(login.username), password: login.password, safe },
+                        (name, _) => DialogKind::Login { site, origin, name, password: String::new(), safe },
+                    }
+                }
             };
             (view, Event::Dialog { id, kind, message })
         }

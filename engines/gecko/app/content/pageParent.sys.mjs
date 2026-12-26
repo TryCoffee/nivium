@@ -132,15 +132,21 @@ export class NiviumPromptParent extends JSWindowActorParent {
       alert: "Alert", alertCheck: "Alert", confirm: "Confirm", confirmCheck: "Confirm", confirmEx: "Confirm",
       prompt: { Prompt: args.value ?? "" },
     };
-    const kind = kinds[args.promptType];
-    // Logins of the server's own kind (Basic) have no box in the browser yet.
+    let kind = kinds[args.promptType];
+    const asked = args.promptType === "promptUserAndPass" || args.promptType === "promptPassword";
+    if (asked && args.channel) {
+      // The server's own kind of login (Basic). It names the server that asks: that may not be the page's.
+      const name = args.promptType === "promptPassword" ? null : (args.user ?? "");
+      kind = { Login: { site: args.authOrigin, origin: args.channel.URI.prePath, name, safe: !args.isInsecureAuth } };
+    }
     if (!view || !kind) {
       return { ...args, ok: false, buttonNumClicked: 1 };
     }
     return new Promise(resolve => {
       this.#id = view.ask("Dialog", { kind, message: args.text ?? "" }, text => {
         const ok = text !== null && text !== undefined;
-        resolve({ ...args, ok, buttonNumClicked: ok ? 0 : 1, value: ok ? text : args.value });
+        const login = ok && asked ? { user: text.slice(0, text.indexOf("\n")), pass: text.slice(text.indexOf("\n") + 1) } : {};
+        resolve({ ...args, ok, buttonNumClicked: ok ? 0 : 1, value: ok ? text : args.value, ...login });
       });
       this.#gone = () => {
         view.withdraw(this.#id);

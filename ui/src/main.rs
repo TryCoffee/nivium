@@ -65,6 +65,7 @@ pub const ADDRESS: &str = "address";
 pub const NEW_TAB_SEARCH: &str = "new-tab-search";
 pub const FIND: &str = "find";
 pub const DIALOG: &str = "dialog";
+pub const DIALOG_SECRET: &str = "dialog-secret";
 pub const SETTINGS: &str = "settings";
 
 /// On Windows the program is a library: CEF's starter (Nivium.exe) loads it, having made ready the sandbox for
@@ -220,6 +221,8 @@ pub struct PageDialog {
     pub kind: engine::DialogKind,
     pub message: String,
     pub text: String,
+    /// The password of a login.
+    pub secret: String,
 }
 
 /// The saved logins offered under a login field.
@@ -620,6 +623,9 @@ pub enum Message {
     OpenPlain(bool),
     MenuPick(u64, Option<usize>),
     DialogText(String),
+    DialogSecret(String),
+    /// From the name of a login on to the password, or back.
+    DialogField(bool),
     /// With OK, or cancelled.
     DialogDone(u64, bool),
     Answer(u64, engine::Answer),
@@ -2207,7 +2213,7 @@ impl Browser {
                 EngineEvent::Closed | EngineEvent::Crashed(_) => return self.page_closed(app, view),
                 EngineEvent::Dialog { id, kind, message } => {
                     let which = self.leaving.iter().position(|l| l.tab.view == Some(view)).unwrap();
-                    self.bring_back(app, which, PageDialog { id, kind, message, text: String::new() });
+                    self.bring_back(app, which, PageDialog { id, kind, message, text: String::new(), secret: String::new() });
                 }
                 _ => {}
             },
@@ -2290,9 +2296,17 @@ impl Browser {
                         tab.menu = Some(PageMenu { id, at, items, current });
                     }
                     EngineEvent::Dialog { id, kind, message } => {
-                        let text = if let engine::DialogKind::Prompt(text) = &kind { text.clone() } else { String::new() };
-                        let types = matches!(kind, engine::DialogKind::Prompt(_));
-                        tab.dialog = Some(PageDialog { id, kind, message, text });
+                        let (text, secret, field) = match &kind {
+                            engine::DialogKind::Prompt(text) => (text.clone(), String::new(), Some(DIALOG)),
+                            engine::DialogKind::Login { name: Some(name), password, .. } => (name.clone(), password.clone(), Some(DIALOG)),
+                            engine::DialogKind::Login { .. } => (String::new(), String::new(), Some(DIALOG_SECRET)),
+                            _ => (String::new(), String::new(), None),
+                        };
+                        if let engine::DialogKind::Login { .. } = kind {
+                            // Asked again: what was typed before was wrong.
+                            tab.save_login = None;
+                        }
+                        tab.dialog = Some(PageDialog { id, kind, message, text, secret });
                         if tab.leaving {
                             let id = tab.id;
                             let at = self.tabs.iter().position(|t| t.id == id).unwrap_or(0);
@@ -2300,8 +2314,8 @@ impl Browser {
                                 self.select(app, at);
                             }
                         }
-                        if types {
-                            return Task::batch([self.focus(DIALOG), self.select_all(DIALOG)]);
+                        if let Some(field) = field {
+                            return Task::batch([self.focus(field), self.select_all(field)]);
                         }
                     }
                     EngineEvent::Gone(id) => {
@@ -2415,6 +2429,10 @@ impl Browser {
             Message::Unclaimed { code: Some(28 | 96), .. } if self.tab().dialog.is_some() => {
                 let id = self.tab().dialog.as_ref().unwrap().id;
                 return self.handle(app, Message::DialogDone(id, true));
+            }
+            // Tab.
+            Message::Unclaimed { code: Some(15), .. } if matches!(self.tab().dialog, Some(PageDialog { kind: engine::DialogKind::Login { name: Some(_), .. }, .. })) => {
+                return self.here(focusable::focus_next());
             }
             Message::Unclaimed { .. } if self.tab().dialog.is_some() => {}
             Message::Unclaimed { code: Some(c @ (103 | 108)), .. } if self.editing.is_some() && !self.offers.is_empty() => {
@@ -2841,6 +2859,15 @@ impl Browser {
                     d.text = text;
                 }
             }
+            Message::DialogSecret(secret) => {
+                if let Some(d) = &mut self.tab_mut().dialog {
+                    d.secret = secret;
+                }
+            }
+            Message::DialogField(secret) => {
+                let field = if secret { DIALOG_SECRET } else { DIALOG };
+                return Task::batch([self.focus(field), self.select_all(field)]);
+            }
             Message::DialogDone(id, ok) => {
                 let tab = self.tab_mut();
                 if let Some(d) = tab.dialog.take_if(|d| d.id == id) {
@@ -2848,6 +2875,17 @@ impl Browser {
                     if leaving {
                         (tab.leaving, tab.agreed) = (ok, ok);
                         tab.then.take_if(|_| !ok);
+                    }
+                    if let engine::DialogKind::Login { origin, name, .. } = &d.kind
+                        && ok
+                    {
+                        let origin = passwords::origin(origin).filter(|_| name.is_some() && !tab.private);
+                        let update = origin.as_ref().and_then(|o| passwords::news(o, &d.text, &d.secret));
+                        if let (Some(origin), Some(update)) = (origin, update) {
+                            tab.save_login = Some(SaveLogin { origin, username: d.text.clone(), password: d.secret.clone(), update });
+                        }
+                        self.send_active(app, Command::Reply(id, Some(format!("{}\n{}", d.text, d.secret))));
+                        return Task::none();
                     }
                     self.send_active(app, Command::Reply(id, ok.then_some(d.text)));
                     let closing = self.quitting.is_some();

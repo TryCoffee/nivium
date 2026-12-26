@@ -150,6 +150,9 @@ pub enum DialogKind {
     Prompt(String),
     /// The page has unsaved changes and is about to be left, or loaded again.
     Leave { reload: bool },
+    /// A server wants to know who the user is. `name`: to start from, or none if only the password is asked for; `password`:
+    /// one saved for it; `safe`: encrypted. The answer: the name and the password, a line each.
+    Login { site: String, origin: String, name: Option<String>, password: String, safe: bool },
     /// Not the page's: about an extension. Without `no` it only tells.
     Question { title: String, yes: String, no: String },
 }

@@ -164,7 +164,7 @@ function listen() {
         receive(JSON.parse(line));
       } catch (e) {
         // Never a password.
-        console.error(`gecko: ${line.slice(0, line.startsWith('{"Login"') ? 8 : 200)}:`, e);
+        console.error(`gecko: ${/^{"(Login|Answered)"/.exec(line)?.[0] ?? line.slice(0, 200)}:`, e);
       }
     }
   };

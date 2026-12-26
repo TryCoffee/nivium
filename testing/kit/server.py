@@ -26,6 +26,12 @@ class H(http.server.SimpleHTTPRequestHandler):
         if s.path.startswith('/ck'):   # what cookies come with a request, and one set by the server
             log.write(f"server got {s.path[3:]}={s.headers.get('Cookie') or 'none'}\n")
             s.send_response(200); s.send_header('Content-Type','text/javascript'); s.send_header('Cache-Control','no-store'); s.send_header('Set-Cookie','http=1; Max-Age=999; Path=/'); s.send_header('Set-Cookie','marked=1; Max-Age=999; Path=/; SameSite=None; Secure'); s.send_header('Content-Length','0'); s.end_headers(); return
+        if s.path.startswith('/locked'):   # a login of the server's own kind: ada, opensesame
+            import base64; given=s.headers.get('Authorization') or ''; right=given=='Basic '+base64.b64encode(b'ada:opensesame').decode()
+            log.write(f"locked: {'right' if right else 'wrong' if given else 'nothing'}\n"); b=b'<!doctype html><title>'+(b'inside' if right else b'outside')+b'</title><p style="font:30px sans-serif">'+(b'inside' if right else b'outside')
+            s.send_response(200 if right else 401); s.send_header('Content-Type','text/html'); s.send_header('Content-Length',str(len(b)))
+            if not right: s.send_header('WWW-Authenticate','Basic realm="the attic"')
+            s.end_headers(); s.wfile.write(b); return
         if s.path.startswith('/wait/'):   # a picture that takes this many milliseconds
             import time; time.sleep(int(s.path[6:])/1000); b=b'<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><rect width="80" height="80" fill="teal"/></svg>'
             s.send_response(200); s.send_header('Content-Type','image/svg+xml'); s.send_header('Cache-Control','no-store'); s.send_header('Content-Length',str(len(b))); s.end_headers(); s.wfile.write(b); return

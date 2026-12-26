@@ -11,7 +11,7 @@ use crate::style::Look;
 use crate::updates::{INSTALL, Installed, Release, installed};
 use crate::updating::State as Updating;
 use crate::{ImportState, LoginMenu, Offer, SaveLogin, TabAction, TabMenu, passwords, places, sync};
-use crate::{ADDRESS, Browser, Shared, Category, DIALOG, FIND, Message, NEW_TAB_SEARCH, Page, PageDialog, PageMenu, Popup, SETTINGS, SettingChange, Tab, address, blocker, certificate, clock, lists, motion, scene};
+use crate::{ADDRESS, Browser, Shared, Category, DIALOG, DIALOG_SECRET, FIND, Message, NEW_TAB_SEARCH, Page, PageDialog, PageMenu, Popup, SETTINGS, SettingChange, Tab, address, blocker, certificate, clock, lists, motion, scene};
 use iced::widget::{
     button, center, checkbox, column, container, hover, image, mouse_area, opaque, pick_list, popover, row, rule, scrollable, shader, space,
     stack, svg, text, text_input, transition,
@@ -827,6 +827,26 @@ impl Browser {
                 text(title).size(16),
                 container(scrollable(text(&dialog.message).size(13))).height(iced::Shrink.max(300)),
                 row![space().width(Fill), refuse, choice(yes, true).style(look.primary())].spacing(8),
+            ];
+            return popup_box(look, body.spacing(12), 420.0);
+        }
+        if let DialogKind::Login { site, name, safe, .. } = &dialog.kind {
+            let field = |hint: &'static str, value: &'a str| text_input(hint, value).size(14).padding(8).style(look.input());
+            let done = Message::DialogDone(dialog.id, true);
+            let user = name.as_ref().map(|_| {
+                let next = if dialog.secret.is_empty() { Message::DialogField(true) } else { done.clone() };
+                self.with_menu(DIALOG, &dialog.text, field("Name", &dialog.text).on_input(Message::DialogText).on_submit(next), look)
+            });
+            let secret = field("Password", &dialog.secret).secure(true).on_input(Message::DialogSecret).on_submit(done.clone());
+            let choice = |label: &'static str, message: Message| button(text(label).size(13)).padding(Padding::from([6, 16])).on_press(message);
+            let open = (!safe).then(|| text("This connection is not encrypted: others on the network can read the password.").size(12).color(look.danger));
+            let body = column![
+                text(format!("Log in to {site}")).size(16),
+                container(scrollable(text(&dialog.message).size(13).color(look.muted))).height(iced::Shrink.max(200)),
+                open,
+                user,
+                self.with_menu(DIALOG_SECRET, &dialog.secret, secret, look),
+                row![space().width(Fill), choice("Cancel", Message::DialogDone(dialog.id, false)).style(look.row(false)), choice("Log in", done).style(look.primary())].spacing(8),
             ];
             return popup_box(look, body.spacing(12), 420.0);
         }
