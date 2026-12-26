@@ -65,5 +65,19 @@ fi
 if [ -x "$repo/engines/servo/target-dev/release/browser-servo" ]; then
     strip -S -x -o "$helpers/browser-servo" "$repo/engines/servo/target-dev/release/browser-servo"
 fi
+# Programs name the folders they were compiled in, for messages about failures: whose computer that was is nobody's
+# business. As many x as the name has letters, so nothing in the files moves.
+grep -rlaF "$HOME/" "$app" | while read -r file; do
+    LC_ALL=C perl -pi -e 'BEGIN { ($as = $ENV{HOME}) =~ s#([^/]+)$#"x" x length($1)#e } s#\Q$ENV{HOME}\E/#$as/#g' "$file"
+    # A changed file needs a new signature. Those in Ladybird.app/Contents/lib get it only here; an app's main program
+    # cannot be signed before what is in the app, and is below.
+    case $(file -b "$file") in Mach-O*) codesign -s - --force --preserve-metadata=identifier,entitlements,flags "$file" 2> /dev/null || true ;; esac
+done
+! grep -rqaF "$HOME/" "$app" || { echo "the builder's folder is still named in it" >&2; exit 1; }
 codesign -s - --force --deep "$app"
+# The system ends a program with a wrong signature at once, or as soon as it needs that library.
+find "$app" -type f \( -perm -u+x -o -name '*.dylib' \) | while read -r file; do
+    case $(file -b "$file") in Mach-O*) codesign --verify "$file" 2> /dev/null || echo "$file" ;; esac
+done > "$work/unsigned"
+[ ! -s "$work/unsigned" ] || { echo "wrong signature:" >&2; cat "$work/unsigned" >&2; exit 1; }
 echo "$app"
