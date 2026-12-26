@@ -1,0 +1,21 @@
+<!doctype html><meta charset=utf-8><title>media</title><body style="font:30px sans-serif;margin:40px">
+<button id=both style="font:30px sans-serif;width:400px;height:60px">camera and microphone</button> <button id=mic style="font:30px sans-serif;width:400px;height:60px">microphone</button> <button id=end style="font:30px sans-serif;width:200px;height:60px">stop</button>
+<p><video id=v width=320 height=240 autoplay muted></video>
+<script>
+// Two ends of a connection within the page; the camera and the microphone, asked for by a click; what a page is told of its rights.
+const rep=s=>fetch('/log',{method:'POST',body:(location.search.slice(1)+' '+s).trim(),keepalive:true});let stream;
+async function rights(){const r=[];for(const name of ['camera','microphone'])r.push((await navigator.permissions.query({name}).catch(()=>({state:'?'}))).state);return r.join(' ')}
+async function ask(what,how){
+  try{stream=await navigator.mediaDevices.getUserMedia(how);v.srcObject=stream;rep(`${what}: got ${stream.getTracks().map(t=>t.kind+' '+t.readyState).sort().join(', ')}; ${await rights()}`);
+    if(how.video){await v.play();const c=document.createElement('canvas');c.width=c.height=8;const x=c.getContext('2d');await new Promise(r=>v.requestVideoFrameCallback(r));x.drawImage(v,0,0,8,8);rep('picture '+(x.getImageData(0,0,8,8).data.some((b,i)=>i%4<3&&b>8)?'there':'black'))}}
+  catch(e){rep(`${what}: ${e.name}; ${await rights()}`)}
+}
+both.onclick=()=>ask('both',{video:true,audio:true});mic.onclick=()=>ask('mic',{audio:true});end.onclick=()=>{stream?.getTracks().forEach(t=>t.stop());rep('stopped')};
+addEventListener('load',async()=>{
+  rep('media loaded; '+await rights()+'; '+((await navigator.mediaDevices.enumerateDevices()).map(d=>d.kind).sort().join(' ')||'no devices'));
+  const a=new RTCPeerConnection,b=new RTCPeerConnection,c=a.createDataChannel('x');
+  a.onicecandidate=e=>e.candidate&&b.addIceCandidate(e.candidate);b.onicecandidate=e=>e.candidate&&a.addIceCandidate(e.candidate);
+  b.ondatachannel=e=>e.channel.onmessage=m=>rep('peers: '+m.data);c.onopen=()=>c.send('hello');
+  await a.setLocalDescription(await a.createOffer());await b.setRemoteDescription(a.localDescription);await b.setLocalDescription(await b.createAnswer());await a.setRemoteDescription(b.localDescription);
+})
+</script>

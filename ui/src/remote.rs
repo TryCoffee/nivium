@@ -9,11 +9,11 @@
 pub mod protocol;
 
 use crate::downloads::{Download, State};
-use crate::engine::{Command, DialogKind, EngineKind, Event, Extension, ExtensionButton, ExtensionIcon, ExtensionMore, Manage, MenuItem, ViewId};
+use crate::engine::{Answer, Ask, Command, DialogKind, EngineKind, Event, Extension, ExtensionButton, ExtensionIcon, ExtensionMore, Manage, MenuItem, Permission, ViewId};
 use crate::passwords;
 use crate::pick::{self, Kind, Wanted};
 use iced::futures::channel::mpsc;
-use protocol::{FromHelper, ToHelper};
+use protocol::{FromHelper, ToHelper, Wish};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -298,6 +298,13 @@ const GECKO: u64 = 1 << 61;
 /// Among a page's popups the one an extension shows over it; the compositor counts the others from one.
 const EXTENSION_POPUP: u64 = u64::MAX;
 
+fn permission(wish: Wish) -> Permission {
+    match wish {
+        Wish::Camera => Permission::Camera,
+        Wish::Microphone => Permission::Microphone,
+    }
+}
+
 fn png(hexadecimal: &str) -> ExtensionIcon {
     ExtensionIcon::Png(iced::widget::image::Handle::from_bytes(hex(hexadecimal)))
 }
@@ -347,6 +354,9 @@ fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe
             let Some(update) = passwords::news(&origin, &username, &password) else { return };
             (view, Event::LoginSent { origin, username, password, update })
         }
+        FromHelper::Ask { view, id, site, wishes } => (view, Event::Ask(Ask { id, site, wishes: wishes.into_iter().map(permission).collect() })),
+        FromHelper::Permissions { view, list } => (view, Event::Permissions(list.into_iter().map(|(w, given)| (permission(w), given)).collect())),
+        FromHelper::Recording(v, on) => (v, Event::Recording(on)),
         FromHelper::Blocked(v, n) => (v, Event::Blocked(n)),
         FromHelper::Menu { view, id, at, items } => {
             let items = items
@@ -514,6 +524,19 @@ impl Remotes {
             Command::StopFind if gecko => ToHelper::StopFind(v),
             Command::Extension(id) if gecko => ToHelper::Extension(v, id),
             Command::DismissPopups if gecko => ToHelper::Dismiss(v),
+            Command::Answer(id, answer) if gecko => ToHelper::Allow {
+                view: v,
+                id,
+                yes: match answer {
+                    Answer::Allow => Some(true),
+                    Answer::Block => Some(false),
+                    Answer::NotNow => None,
+                },
+            },
+            Command::ForgetPermission(p) if gecko => {
+                let Some(what) = [Wish::Camera, Wish::Microphone].into_iter().find(|w| permission(*w) == p) else { return };
+                ToHelper::AskAgain { view: v, what }
+            }
             Command::FillLogin(name) if gecko => {
                 let Some(origin) = helper.logins.lock().unwrap().get(&v).cloned() else { return };
                 let password = match &name {

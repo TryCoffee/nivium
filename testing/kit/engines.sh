@@ -2,7 +2,7 @@
 # Gecko and Ladybird, the engines that run as helpers: what each can do, in normal and private tabs.
 # usage: [WORK=dir] [B=browser] [JOBS=n] engines.sh. Exit code: how many failed.
 . "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"
-engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find gk_signin gk_password gk_certificate gk_extension held held_lady plain plain_lady back back_lady gk_size gk_size_glass size size_lady gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_lady lady_kept lady_private"
+engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find gk_signin gk_password gk_media gk_media_frame gk_certificate gk_extension held held_lady plain plain_lady back back_lady gk_size gk_size_glass size size_lady gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_lady lady_kept lady_private"
 # Every run ends by quitting: killed with the browser, Gecko aborts, which counts as a crash.
 bye="ctrl 16; gone 8"
 gk_trackers() { go a gecko "until 20 11x =(blocked|LOADED)$; wait 300; $bye" $U/trackers.html; check "Gecko: trackers blocked, also in workers and frames" "$(count '=blocked')" 9; check "Gecko: other scripts load" "$(has 'jquery)=LOADED') $(has 'own script=LOADED')" "yes yes"; }
@@ -40,6 +40,25 @@ gk_find() { go a gecko "until 20 daily loaded; wait 700; ctrl 33; wait 400; type
 gk_signin() {
   go a gecko "until 20 ^shop ready; wait 700; move 100 135; click; until 10 ^popup opened; wait 900; click; until 5 ^window closed; wait 700; move 100 375; click; until 5 ^written; wait 700; ctrl 17; wait 700; move 100 215; click; until 8 ^plain opened; wait 300; $bye" $U/signin.html
   check "Gecko: sign-in windows" "$(paste -sd'|' "$WORK/log")" "shop ready|window given|popup opened, opener true|shop heard token from its window|window closed|written written|plain opened, opener false"
+}
+# Camera and microphone (made up by the engine): asked for, refused and given, asked again from the list behind the lock, kept
+# over a restart; the tab shows a red mark while they are in use. Browsers connect to each other without a question.
+gk_media() {
+  local profile="$WORK/data-a/browser/gecko/profile" m; mkdir -p "$profile"; echo 'user_pref("media.navigator.streams.fake", true);' > "$profile/user.js"
+  go a gecko "until 20 ^peers; wait 700; move 650 160; click; wait 1200; move 240 234; click; until 5 ^mic; move 650 160; click; until 5 2x ^mic; move 196 66; click; wait 700; move 314 147; click; wait 500; key 1; wait 300; move 650 160; click; wait 1200; move 309 234; click; until 5 3x ^mic; wait 700; shot @/on.raw; move 955 160; click; until 5 ^stopped; wait 700; shot @/off.raw; $bye" $U/media.html
+  check "Gecko: browsers connect to each other" "$(has 'peers: hello')" yes
+  check "Gecko: microphone refused, not asked twice, asked again, given" "$(grep '^mic' "$WORK/log" | paste -sd'|')" "mic: NotAllowedError; prompt denied|mic: NotAllowedError; prompt denied|mic: got audio live; prompt granted"
+  for m in on off; do echo "$m $(python3 "$K/screen.py" near "$WORK/$m.raw" 25 24 red:C8323C orange:B8630A)"; done > "$WORK/mark"
+  check "Gecko: a mark while the page records" "$(paste -sd' ' "$WORK/mark")" "on red off orange"
+  go a gecko "until 20 ^peers; wait 700; move 240 160; click; wait 1200; move 309 234; click; until 8 ^picture; wait 300; $bye" $U/media.html
+  check "Gecko: the answer is kept, the camera asked for on its own" "$(has 'loaded; prompt granted') $(has 'both: got audio live, video live; granted granted') $(has 'picture there')" "yes yes yes"
+}
+# A frame of another site: only where the page lets it, in the page's name.
+gk_media_frame() {
+  local profile="$WORK/data-a/browser/gecko/profile"; mkdir -p "$profile"; echo 'user_pref("media.navigator.streams.fake", true);' > "$profile/user.js"
+  go a gecko "until 20 2x peers; wait 700; move 650 380; click; until 5 ^not mic; move 650 160; click; wait 1200; shot @/ask.raw; move 309 234; click; until 5 ^let mic; wait 300; $bye" $U/mediaframe.html
+  check "Gecko: a frame may ask only where the page lets it" "$(grep mic: "$WORK/log" | paste -sd'|')" "not mic: NotAllowedError; denied denied|let mic: got audio live; denied granted"
+  go a gecko "until 20 ^peers; $bye" $U/media.html; check "Gecko: and it asks in the page's name" "$(has 'loaded; prompt granted')" yes
 }
 # A site whose certificate nobody vouches for: the engine warns, the lock says so, too, and also after going on regardless.
 gk_password() {

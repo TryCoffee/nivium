@@ -33,6 +33,10 @@ pub enum ToHelper {
     Extension(u64, String),
     /// Closes an extension's popup.
     Dismiss(u64),
+    /// The answer to a [`FromHelper::Ask`]; none: not now.
+    Allow { view: u64, id: u64, yes: Option<bool> },
+    /// The site of the page must ask for this again.
+    AskAgain { view: u64, what: Wish },
     /// A login the user picked for the field of a [`FromHelper::LoginField`] of this origin; without a name: a new password.
     Login { view: u64, origin: String, username: Option<String>, password: String },
     Manage { id: String, what: Manage },
@@ -114,6 +118,12 @@ pub enum FromHelper {
     LoginFieldGone(u64),
     /// What a login form sends.
     LoginSent { view: u64, origin: String, username: String, password: String },
+    /// The page must ask the user for these. Withdrawn by [`FromHelper::Gone`].
+    Ask { view: u64, id: u64, site: String, wishes: Vec<Wish> },
+    /// What the page's site has been given (true) or refused.
+    Permissions { view: u64, list: Vec<(Wish, bool)> },
+    /// The page uses the camera or the microphone.
+    Recording(u64, bool),
     /// How many hosts were blocked on the page.
     Blocked(u64, u32),
     /// The page opened a dropdown or a menu, which the browser draws: at this box on the page, in
@@ -164,6 +174,12 @@ pub enum DialogKind {
     Prompt(String),
     /// Not the page's: about an extension. Without `no` it only tells.
     Question { title: String, yes: String, no: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Wish {
+    Camera,
+    Microphone,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

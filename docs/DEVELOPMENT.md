@@ -153,7 +153,10 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   - **Login forms:** `logins.sys.mjs` runs Chromium's `logins.js` beside a page, once it has a password field. The
     saved logins stay with the browser; the one picked goes to the helper with the origin it was picked for, and into the
     page only if that is still on screen.
-  - Missing: camera and other permissions, server logins (Basic), links to other programs
+  - **Camera and microphone:** `media.sys.mjs`. The engine announces what a page wants in the page's process; the browser
+    asks, and the answer is kept as the engine's own permission, for the site of the page (also when a frame asks that the
+    page lets). Tests use the engine's made-up devices (`media.navigator.streams.fake`).
+  - Missing: location, sharing the screen, server logins (Basic), links to other programs
     (`mailto:`), printing, DRM, link cleaning.
 - `ui/src/remote.rs`: the helper processes, over `engines/protocol.rs` (JSON lines). Each view is a window in our compositor,
   like Chromium's. One process for normal tabs, one for private ones, started when needed; a crash takes down only that
@@ -533,7 +536,7 @@ In a real page, after that fix, runs interleaved:
   bookmarks (imported ones lose theirs); cursors that are a page's own picture (the arrow stands in).
 - Display scaling other than 1.
 - Gecko: link tracking codes stay in addresses, `mailto:` and other programs' links do nothing, logins that the server
-  itself asks for (HTTP), camera, microphone, location and notifications are refused; no printing; no
-  extensions in private tabs.
+  itself asks for (HTTP), location, notifications and sharing the screen are refused; no printing; no
+  extensions in private tabs. Which camera or microphone is used, the engine decides.
 - macOS: input methods and dead keys in the helper engines. Windows: every engine but Chromium, our own CEF.
 - Linux: Wayland only. Data: `$XDG_DATA_HOME/browser/chromium` (macOS: `~/Library/Application Support/browser`).

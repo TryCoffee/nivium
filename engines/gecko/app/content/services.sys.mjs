@@ -203,6 +203,13 @@ export function register(tell) {
     parent: { esModuleURI: `${HERE}hideParent.sys.mjs` },
     child: { esModuleURI: `${HERE}hide.sys.mjs`, events: { DOMDocElementInserted: {} } },
   });
+  ChromeUtils.registerProcessActor("NiviumMedia", {
+    child: {
+      esModuleURI: `${HERE}media.sys.mjs`,
+      observers: ["getUserMedia:request", "PeerConnection:request", "recording-device-events", "recording-window-ended"],
+    },
+  });
+  ChromeUtils.registerWindowActor("NiviumCapture", { ...page, parent: { esModuleURI: `${HERE}media.sys.mjs` }, child: { esModuleURI: `${HERE}media.sys.mjs` } });
   ChromeUtils.registerWindowActor("NiviumLogins", {
     messageManagerGroups: ["browsers"],
     parent: { esModuleURI: `${HERE}logins.sys.mjs` },

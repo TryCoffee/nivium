@@ -2306,6 +2306,7 @@ impl Browser {
                     EngineEvent::Gone(id) => {
                         tab.menu.take_if(|m| m.id == id);
                         tab.dialog.take_if(|d| d.id == id);
+                        tab.asks.retain(|a| a.id != id);
                     }
                     EngineEvent::NoHttps { url, left } => {
                         tab.shown = address::display(&url);

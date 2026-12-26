@@ -2,6 +2,7 @@
 // and on a pipe of its own (pipe.sys.mjs). Pages are bare windows (view.sys.mjs); nothing here draws anything.
 
 import { count } from "chrome://nivium/content/vary.sys.mjs";
+import * as media from "chrome://nivium/content/media.sys.mjs";
 import * as pipe from "chrome://nivium/content/pipe.sys.mjs";
 import { tabs } from "chrome://nivium/content/tabs.sys.mjs";
 import * as extensions from "chrome://nivium/content/extensions.sys.mjs";
@@ -132,6 +133,13 @@ function receive(message) {
       break;
     case "Input":
       view.input(value.input);
+      break;
+    case "Allow":
+      view.reply(value.id, value.yes);
+      break;
+    case "AskAgain":
+      media.forget(view.browser?.contentPrincipal, value.what);
+      view.permissions();
       break;
     case "Files":
       view.reply(value.id, value.paths);

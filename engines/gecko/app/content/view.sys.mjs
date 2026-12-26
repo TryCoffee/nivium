@@ -3,6 +3,7 @@
 import { tell } from "chrome://nivium/content/pipe.sys.mjs";
 import { tabs } from "chrome://nivium/content/tabs.sys.mjs";
 import * as fullscreen from "chrome://nivium/content/fullscreen.sys.mjs";
+import * as media from "chrome://nivium/content/media.sys.mjs";
 import * as rules from "chrome://nivium/content/rules.sys.mjs";
 
 const { STATE_START, STATE_STOP, STATE_IS_NETWORK, STATE_BLOCKED_TRACKING_CONTENT, LOCATION_CHANGE_ERROR_PAGE } = Ci.nsIWebProgressListener;
@@ -50,6 +51,8 @@ export class View {
   #icon = "";
   /// What the page waits on: number -> function that takes the browser's answer.
   #waiting = new Map();
+  #decided = 0;
+  #recording = new Set();
   #closed = false;
   #input = null;
   #lent = null;
@@ -423,6 +426,7 @@ export class View {
       this.#forget();
     }
     tell("Url", [this.id, location.spec]);
+    this.permissions();
     if (flags & LOCATION_CHANGE_ERROR_PAGE) {
       const problem = this.browser.documentURI?.spec.startsWith("about:certerror") ? "Certificate" : "NotLoaded";
       tell("Connection", { view: this.id, protocol: "", chain: [], mixed: false, problem });
@@ -548,6 +552,28 @@ export class View {
       entry?.run?.();
       dismissed(!entry?.run);
     });
+  }
+
+  /** What its site has been given or refused. */
+  permissions() {
+    const list = media.decided(this.browser?.contentPrincipal);
+    if (list.length || this.#decided) {
+      tell("Permissions", { view: this.id, list });
+    }
+    this.#decided = list.length;
+  }
+
+  /** `page` (or a frame in it) uses the camera or the microphone, or no longer does. */
+  recording(page, on) {
+    const before = this.#recording.size;
+    if (on) {
+      this.#recording.add(page);
+    } else {
+      this.#recording.delete(page);
+    }
+    if (!before !== !this.#recording.size) {
+      tell("Recording", [this.id, !before]);
+    }
   }
 
   /** To the front. */

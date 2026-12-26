@@ -132,13 +132,13 @@ pref("browser.backspace_action", 2);
 pref("browser.sessionhistory.max_entries", 50);
 pref("network.protocol-handler.expose-all", true);
 pref("media.peerconnection.mtransport_process", true);
+// The camera itself, not through the desktop's portal: that is on D-Bus, which this process cannot reach.
+pref("media.webrtc.camera.allow-pipewire", false);
 pref("privacy.authPromptSpoofingProtection", true);
 pref("security.certerrors.mitm.priming.enabled", false);
 // Going on past a warning about a certificate counts until the browser closes. (Without this line the button does nothing.)
 pref("security.certerrors.permanentOverride", false);
 // Asking the user for these is not connected yet: refused, or the page would wait forever.
-pref("permissions.default.camera", 2);
-pref("permissions.default.microphone", 2);
 pref("permissions.default.geo", 2);
 pref("permissions.default.desktop-notification", 2);
 pref("permissions.default.xr", 2);
