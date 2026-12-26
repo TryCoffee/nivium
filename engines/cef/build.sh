@@ -37,6 +37,8 @@ fetch() {
   if grep -q 'FAILED PATCHES' fetch.log; then
     patch -p1 -d chromium/src < "$here/chromium-ports.patch"
     find chromium/src/chrome chromium/src/ui -name '*.rej' -delete
+    # Those are in place now: `compile` must not try them again.
+    python3 "$here/drop-patches.py" chromium/src/cef/patch/patch.cfg $(sed -n '/!!!! FAILED PATCHES/,$ s/^\([a-z0-9_]*\):$/\1/p' fetch.log)
   fi
   # The fetch puts changed files back, but leaves new ones.
   rm -f chromium/src/third_party/blink/renderer/platform/fingerprint.{cc,h}

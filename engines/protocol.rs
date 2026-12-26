@@ -26,6 +26,9 @@ pub enum ToHelper {
     /// Searches in the page; answered by [`FromHelper::Found`].
     Find { view: u64, query: String, forward: bool },
     StopFind(u64),
+    /// For a [`FromHelper::Page`]: CSS (a rule per line), whether to report (more) class names and ids, the
+    /// rules that are no CSS, and the script to run before any of the page's.
+    Page { ask: u64, css: String, watch: bool, special: Vec<String>, script: String },
     // ... to here.
     Zoom(u64, f32),
     /// Hidden views must not draw: nobody takes their frames.
@@ -82,6 +85,9 @@ pub enum FromHelper {
     /// The page went fullscreen (a video), or left it.
     Fullscreen(u64, bool),
     Found { view: u64, matches: u32, active: u32 },
+    /// What to hide in the document at `url`, inside the tab's `page`: nothing seen in it yet, or these class
+    /// names (by spaces) and ids (by lines). Answered by [`ToHelper::Page`].
+    Page { ask: u64, page: String, url: String, classes: String, ids: String },
     /// A menu, dialog or picker has become pointless.
     Gone { view: u64, id: u64 },
     /// The page crashed, or closed itself.

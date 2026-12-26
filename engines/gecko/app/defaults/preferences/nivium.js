@@ -52,6 +52,10 @@ pref("captivedetect.canonicalURL", "");
 pref("breakpad.reportURL", "");
 pref("beacon.enabled", true);
 pref("network.trr.mode", 5);
+// The engine's own blocker works with the browser's lists (rules.sys.mjs).
+pref("privacy.trackingprotection.content.protection.engines", "test_block");
+pref("privacy.trackingprotection.content.protection.engines.pbmode", "test_block");
+pref("privacy.trackingprotection.content.testing", true);
 // No connections ahead of a click.
 pref("network.prefetch-next", false);
 pref("network.dns.disablePrefetch", true);

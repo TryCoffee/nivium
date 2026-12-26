@@ -2,6 +2,7 @@
 
 import { tell } from "chrome://nivium/content/helper.sys.mjs";
 import * as fullscreen from "chrome://nivium/content/fullscreen.sys.mjs";
+import * as rules from "chrome://nivium/content/rules.sys.mjs";
 
 const { STATE_START, STATE_STOP, STATE_IS_NETWORK, STATE_BLOCKED_TRACKING_CONTENT } = Ci.nsIWebProgressListener;
 const PROTOCOLS = ["SSL 3", "TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"];
@@ -43,10 +44,11 @@ export class View {
     }
   }
 
-  #load() {
+  async #load() {
+    await rules.ready();
     const url = this.#wanted;
     this.#wanted = null;
-    if (url === null) {
+    if (url === null || !this.browser) {
       return;
     }
     if (!this.browser.isRemoteBrowser || this.browser.crashed) {

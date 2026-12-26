@@ -1,1 +1,5 @@
 content nivium content/
+content branding branding/
+locale branding en-US branding/
+resource nivium ./
+category l10n-registry 5-nivium resource://nivium/localization/{locale}/

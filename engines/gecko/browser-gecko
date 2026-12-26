@@ -3,12 +3,14 @@
 # instead of Firefox's interface. usage: browser-gecko DATA_DIR|--private LISTS_DIR TEMP_DIR UPLOADS_DIR
 here=$(dirname "$(readlink -f "$0")")
 [ $# -ge 4 ] || { echo "This is a part of the browser, which starts it by itself." >&2; exit 2; }
-if [ "$1" = --private ]; then own=$3; private=true; else own=$1; private=false; fi
+if [ "$1" = --private ]; then own=$3; else own=$1; fi
 mkdir -p "$own/profile" "$own/config" || exit 3
+# Private tabs: all storage is in memory and gone with this process (TEMP_DIR); a cache there would only take it twice.
+[ "$1" != --private ] || echo 'user_pref("browser.cache.disk.enable", false);' > "$own/profile/user.js"
 # It would make a folder among the user's settings, which it may not. Of those it needs only how fonts are drawn.
 ln -sfn "${XDG_CONFIG_HOME:-$HOME/.config}/fontconfig" "$own/config/fontconfig"
 export XDG_CONFIG_HOME="$own/config"
-export NIVIUM_LISTS="$2" NIVIUM_TEMP="$3" NIVIUM_UPLOADS="$4" NIVIUM_PRIVATE=$private
+export NIVIUM_LISTS="$2"
 # Only Wayland; no crash reports, updates or profile chooser.
 # (The "devtools" one makes the engine heed our setting not to ask Mozilla's settings server for anything.)
 export MOZ_REMOTE_SETTINGS_DEVTOOLS=1 MOZ_ENABLE_WAYLAND=1 GDK_BACKEND=wayland MOZ_CRASHREPORTER_DISABLE=1 MOZ_LEGACY_PROFILES=1 MOZ_ALLOW_DOWNGRADE=1 MOZ_APP_REMOTINGNAME=browser-gecko
@@ -16,6 +18,9 @@ export MOZ_REMOTE_SETTINGS_DEVTOOLS=1 MOZ_ENABLE_WAYLAND=1 GDK_BACKEND=wayland M
 # GTK's picture loader cannot start its sandbox within ours, and GTK then gives up. It reads only icons of the
 # desktop's theme here (pages' pictures are the engine's own affair), and stays locked in with the rest.
 export GLYCIN_DISABLE_SANDBOX=i-know-the-risks GSETTINGS_BACKEND=memory GTK_USE_PORTAL=0 NO_AT_BRIDGE=1 MOZ_DISABLE_WAYLAND_PROXY=1
+# If the browser itself is killed, the engine loses its display and GTK aborts. A dump of its memory (pages, passwords,
+# private tabs) must never land on the disk.
+ulimit -c 0
 # What pages or the engine print must never pass for a message of ours: those have a pipe of their own (3).
 exec 3>&1 1>&2
 exec "$here/engine/firefox-bin" -app "$here/engine/nivium/application.ini" -profile "$own/profile" -no-remote -new-instance

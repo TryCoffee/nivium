@@ -274,6 +274,17 @@ fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Arc<
             let (to, uploads) = (to.clone(), uploads.join(view.to_string()));
             return pick::pick(wanted, move |paths| send(&to, &ToHelper::Files { view, id, paths: hand_over(paths, &uploads, id) }));
         }
+        FromHelper::Page { ask, page, url, classes, ids } => {
+            let to = to.clone();
+            // On the first start the rules may still be on their way.
+            return crate::blocker::when_ready(move || {
+                let first = classes.is_empty() && ids.is_empty();
+                let hidden = crate::blocker::hide(&page, &url, &classes, &ids);
+                let (css, watch, special) = hidden.map_or_else(Default::default, |h| (h.css(), h.watch, h.special));
+                let script = if first { crate::blocker::script(&page, &url).unwrap_or_default() } else { String::new() };
+                send(&to, &ToHelper::Page { ask, css, watch, special, script });
+            });
+        }
         FromHelper::Fullscreen(v, on) => (v, Event::Fullscreen(on)),
         FromHelper::Found { view, matches, active } => (view, Event::Find { matches, active }),
         FromHelper::Gone { view, id } => (view, Event::Gone(id)),

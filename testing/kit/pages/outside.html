@@ -1,0 +1,3 @@
+<!doctype html><meta charset=utf-8><title>outside</title><style>a{position:absolute;left:20px;font:30px sans-serif}</style>
+<a style="top:20px" href="mailto:a@example.com">mail</a><a style="top:100px" href="https://expired.badssl.com/">expired</a><a style="top:180px" href="http://neverssl.com/">no https</a><a style="top:260px" href="https://nothing.invalid/">no such host</a>
+<script>navigator.sendBeacon('/log','outside ready');setTimeout(()=>{const w=open('/welcome.html');navigator.sendBeacon('/log','popup '+(w?'opened':'blocked'))},300)</script>

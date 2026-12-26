@@ -16,4 +16,5 @@ if [ "$(cat "$out/VERSION" 2>/dev/null)" != "$VERSION" ]; then
   echo $VERSION > "$out/VERSION"
 fi
 rm -rf "$out/engine/nivium"; cp -r "$here/app" "$out/engine/nivium"
+cp "$here/../../ui/src/chromium/hide.js" "$out/engine/nivium/content/"
 cp "$here/browser-gecko" "$out/browser-gecko"

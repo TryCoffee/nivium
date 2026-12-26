@@ -17,25 +17,48 @@ function allow() {
   }
 }
 
-/** The browser's lists, all in one file; a new address makes the engine read it anew. */
+/** The browser's lists, all in one file. The engine has a blocker of its own that takes them, under the name it has
+    for its tests; it reads them only when told to while it runs, and says when it has. */
 let written = 0;
+let on = false;
+let reading = Promise.resolve();
+
+/** Resolves once pages may load: with what must be blocked known. */
+export const ready = () => reading;
+
+/** Reads the lists again if they have changed. */
 export function refresh() {
   const file = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile);
   file.initWithPath(`${Services.env.get("NIVIUM_LISTS")}/combined.txt`);
   const now = file.exists() ? file.lastModifiedTime : 0;
-  if (now !== written) {
-    written = now;
-    prefs.setStringPref(`${CLASSIFIER}.test_list_urls`, now ? `${Services.io.newFileURI(file).spec}?${now}` : "");
+  if (!on || now === written) {
+    return;
   }
+  written = now;
+  prefs.setStringPref(`${CLASSIFIER}.test_list_urls`, now ? Services.io.newFileURI(file).spec : "");
+  reading = new Promise(resolve => {
+    const done = () => {
+      Services.obs.removeObserver(done, "test-content-classifier-filter-lists-loaded");
+      timer.cancel();
+      resolve();
+    };
+    Services.obs.addObserver(done, "test-content-classifier-filter-lists-loaded");
+    const timer = Cc["@mozilla.org/timer;1"].createInstance(Ci.nsITimer);
+    timer.initWithCallback(done, 5000, Ci.nsITimer.TYPE_ONE_SHOT);
+    Cc["@mozilla.org/content-classifier-service;1"].getService(Ci.nsIContentClassifierService).onListsChanged(["test_block"], []);
+  });
 }
 
-export function trackers(on, sites) {
+export function trackers(block, sites) {
   allowed.trackers = sites;
   allow();
+  if (block !== on) {
+    on = block;
+    // Switched off, the engine forgets the lists.
+    written = 0;
+    prefs.setBoolPref(`${CLASSIFIER}.enabled`, on);
+  }
   refresh();
-  prefs.setStringPref(`${CLASSIFIER}.engines`, "test_block");
-  prefs.setStringPref(`${CLASSIFIER}.engines.pbmode`, "test_block");
-  prefs.setBoolPref(`${CLASSIFIER}.enabled`, on);
 }
 
 export function foreignCookies(block, sites) {

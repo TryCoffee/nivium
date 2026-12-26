@@ -147,6 +147,11 @@ export function register(tell) {
       },
     },
   });
+  ChromeUtils.registerWindowActor("NiviumHide", {
+    ...page,
+    parent: { esModuleURI: `${HERE}hideParent.sys.mjs` },
+    child: { esModuleURI: `${HERE}hide.sys.mjs`, events: { DOMDocElementInserted: {} } },
+  });
   ChromeUtils.registerWindowActor("NiviumFullscreen", {
     ...page,
     parent: { esModuleURI: `${HERE}fullscreen.sys.mjs` },

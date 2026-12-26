@@ -238,6 +238,14 @@ pub struct Hidden {
     pub watch: bool,
 }
 
+impl Hidden {
+    /// One rule each, by lines: a selector the engine does not know spoils only its own.
+    #[allow(dead_code)]
+    pub fn css(&self) -> String {
+        self.selectors.iter().map(|s| format!("{s}{{display:none!important}}")).collect::<Vec<_>>().join("\n")
+    }
+}
+
 /// The script to run in the document at `url`, inside the tab's `page`, before any of its own.
 #[allow(dead_code)] // not in engine helpers
 pub fn script(page: &str, url: &str) -> Option<String> {

@@ -18,6 +18,16 @@ export function tell(kind, value) {
   }
 }
 
+/** Questions of our own to the browser: number -> function that takes the answer. */
+const asked = new Map();
+let questions = 0;
+export function ask(kind, value) {
+  return new Promise(resolve => {
+    asked.set(++questions, resolve);
+    tell(kind, { ...value, ask: questions });
+  });
+}
+
 let quitting = false;
 function quit() {
   if (quitting) {
@@ -54,6 +64,10 @@ function receive(message) {
       return;
     case "Fingerprinting":
       rules.fingerprinting(value.resist, value.allowed);
+      return;
+    case "Page":
+      asked.get(value.ask)?.(value);
+      asked.delete(value.ask);
       return;
     case "CancelDownload":
       services.cancelDownload(value);
