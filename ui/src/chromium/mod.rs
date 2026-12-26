@@ -77,6 +77,17 @@ fn data_dirs() -> impl Iterator<Item = std::path::PathBuf> {
     std::iter::once(data_dir()).chain(others.map(crate::remote::data_dir))
 }
 
+/// Before the engines start: deletes what is not to be there any more.
+fn clear_old(clear: bool) -> Result<(), String> {
+    for dir in data_dirs() {
+        let cleared = if clear { profile::clear(&dir) } else { profile::finish_clearing(&dir) };
+        cleared.map_err(|e| format!("the old data cannot be deleted: {e}"))?;
+    }
+    // Of Servo, an engine here until 0.4.0: cookies and the like that nothing reads.
+    let _ = std::fs::remove_dir_all(data_dir().with_file_name("servo"));
+    Ok(())
+}
+
 pub fn get() -> Option<&'static Chromium> {
     CHROMIUM.get()
 }
@@ -351,10 +362,7 @@ pub fn start(clear: bool) -> Result<Started, String> {
     let root = data_dir();
     let mut lock = profile::Lock::take(&root.with_file_name("lock")).map_err(|e| format!("no access to its data folder: {e}"))?;
     if lock.is_some() {
-        for dir in data_dirs() {
-            let cleared = if clear { profile::clear(&dir) } else { profile::finish_clearing(&dir) };
-            cleared.map_err(|e| format!("the old data cannot be deleted: {e}"))?;
-        }
+        clear_old(clear)?;
         // Of helpers that did not end properly.
         let _ = std::fs::remove_dir_all(root.with_file_name("uploads"));
     }
@@ -417,10 +425,7 @@ pub fn start(clear: bool) -> Result<Started, String> {
     std::fs::create_dir_all(&root).map_err(|e| format!("no access to its data folder: {e}"))?;
     let mut lock = profile::Lock::take(&root.with_file_name("lock")).map_err(|e| format!("no access to its data folder: {e}"))?;
     if lock.is_some() {
-        for dir in data_dirs() {
-            let cleared = if clear { profile::clear(&dir) } else { profile::finish_clearing(&dir) };
-            cleared.map_err(|e| format!("the old data cannot be deleted: {e}"))?;
-        }
+        clear_old(clear)?;
         privacy::prepare(&root);
     }
     let events: Events = Arc::new(Mutex::new(None));
@@ -466,10 +471,7 @@ pub fn start(clear: bool) -> Result<Started, String> {
     std::fs::create_dir_all(&root).map_err(|e| format!("no access to its data folder: {e}"))?;
     let mut lock = profile::Lock::take(&root.with_file_name("lock")).map_err(|e| format!("no access to its data folder: {e}"))?;
     if lock.is_some() {
-        for dir in data_dirs() {
-            let cleared = if clear { profile::clear(&dir) } else { profile::finish_clearing(&dir) };
-            cleared.map_err(|e| format!("the old data cannot be deleted: {e}"))?;
-        }
+        clear_old(clear)?;
         privacy::prepare(&root);
     }
     let events: Events = Arc::new(Mutex::new(None));

@@ -1,8 +1,8 @@
 #!/bin/bash
-# Gecko and Ladybird, the engines that run as helpers (Servo: regress.sh): what each can do, in normal and private tabs.
+# Gecko and Ladybird, the engines that run as helpers: what each can do, in normal and private tabs.
 # usage: [WORK=dir] [B=browser] [JOBS=n] engines.sh. Exit code: how many failed.
 . "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"
-engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find gk_signin gk_extension held held_lady plain plain_lady back back_lady gk_size gk_size_glass size size_servo size_lady gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_servo use_lady lady_kept lady_private"
+engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find gk_signin gk_certificate gk_extension held held_lady plain plain_lady back back_lady gk_size gk_size_glass size size_lady gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_lady lady_kept lady_private"
 # Every run ends by quitting: killed with the browser, Gecko aborts, which counts as a crash.
 bye="ctrl 16; gone 8"
 gk_trackers() { go a gecko "until 20 11x =(blocked|LOADED)$; wait 300; $bye" $U/trackers.html; check "Gecko: trackers blocked, also in workers and frames" "$(count '=blocked')" 9; check "Gecko: other scripts load" "$(has 'jquery)=LOADED') $(has 'own script=LOADED')" "yes yes"; }
@@ -41,6 +41,14 @@ gk_signin() {
   go a gecko "until 20 ^shop ready; wait 700; move 100 135; click; until 10 ^popup opened; wait 900; click; until 5 ^window closed; wait 700; move 100 375; click; until 5 ^written; wait 700; ctrl 17; wait 700; move 100 215; click; until 8 ^plain opened; wait 300; $bye" $U/signin.html
   check "Gecko: sign-in windows" "$(paste -sd'|' "$WORK/log")" "shop ready|window given|popup opened, opener true|shop heard token from its window|window closed|written written|plain opened, opener false"
 }
+# A site whose certificate nobody vouches for: the engine warns, the lock says so, too, and also after going on regardless.
+gk_certificate() {
+  rm -f "$WORK/port-tls"; python3 "$K/tls.py" "$WORK" "$WORK/log" "$WORK/port-tls" & local tls=$! lock="move 196 66; click; wait 700"
+  for _ in $(seq 200); do [ -s "$WORK/port-tls" ] && break; sleep .05; done
+  go a gecko "until 20 ^tls turned away; wait 2500; $lock; shot @/t1.raw; move 1400 1300; click; wait 400; move 1602 876; click; wait 900; move 1532 1198; click; until 10 ^tls page /; wait 1500; $lock; shot @/t2.raw; $bye" "https://sub.news.localhost:$(cat "$WORK/port-tls")/"
+  kill $tls; for i in 1 2; do python3 "$K/screen.py" text "$WORK/t$i.raw" 40 88 330 60 | tr '\n' ' '; echo; done > "$WORK/lock"
+  check "Gecko: a certificate that is not in order: warned, then let through" "$(times 'tls page /') $(grep -c "^Not safe: this site's certificate is not in order" "$WORK/lock")" "1 2"
+}
 # What the browser does for extensions: gecko-extension/ goes through it, and tells.
 gk_extension() {
   local profile="$WORK/data-x/browser/gecko/profile"; mkdir -p "$profile/extensions"
@@ -58,7 +66,7 @@ held_with() {   # ENGINE NAME DATA
   go "$3" "$1" "until 20 held loaded; wait 700; move 300 160; press; wait 100; move 320 162; wait 50; move 400 164; wait 100; move 400 50; wait 200; release; wait 300; move 420 50; wait 300; move 400 300; wait 50; move 404 302; wait 400; $bye" $U/held.html
   check "$2: a button let go over the toolbar" "$(count '^held up') $(grep '^held move' "$WORK/log" | tail -1)" "1 held move 0"
 }
-held() { held_with http Chromium a; held_with gecko Gecko a; held_with servo Servo a; }
+held() { held_with http Chromium a; held_with gecko Gecko a; }
 held_lady() { local WORK="${XDG_RUNTIME_DIR:-/tmp}/nh-$BASHPID"; mkdir -p "$WORK"; configs; serve; held_with lady Ladybird q; unserve; rm -rf "${WORK:?}"; }   # a short path, as in `cookies_stay`
 # A page that names no colours is black on white, also in a dark browser, which asks pages for dark colours.
 plain_in() {   # ENGINE DATA
@@ -66,7 +74,7 @@ plain_in() {   # ENGINE DATA
   go "$2" dark "until 20 ^plain; wait 700; shot @/plain-$1.raw; $bye" $U/plain.html
   check "$1: a plain page in the dark" "$(grep -a '^plain' "$WORK/log" | tail -1) on $(python3 "$K/screen.py" colour "$WORK/plain-$1.raw" 1200 900)" "plain rgb(0, 0, 0) asked dark on ffffff"
 }
-plain() { plain_in Chromium a; plain_in Gecko a; plain_in Servo a; }
+plain() { plain_in Chromium a; plain_in Gecko a; }
 plain_lady() { local WORK="${XDG_RUNTIME_DIR:-/tmp}/np-$BASHPID"; mkdir -p "$WORK"; configs; serve; plain_in Ladybird q; unserve; rm -rf "${WORK:?}"; }   # a short path, as in `cookies_stay`
 # Pages have the desktop's keyboard: its layout (Polish here), Num Lock and Caps Lock, also when those were on before or are pressed
 # in the page. (The probe says what a desktop would: the key, then that the lock is on.)
@@ -76,7 +84,7 @@ keys_in() {   # ENGINE NAME DATA
   check "$2: numpad, its lock, and the desktop's layout" "$(grep -a '^typed' "$WORK/log" | sed 's/ heard.*//; s/^typed //' | paste -sd'|')" "7894561230,/*-+||72|ąłABab"
   check "$2: the numpad moves without its lock" "$(grep -a '^typed' "$WORK/log" | sed -n '2s/.*heard //p')" "NumLock Home ArrowDown Enter"
 }
-keys_all() { keys_in http Chromium a; keys_in gecko Gecko a; keys_in servo Servo a; }
+keys_all() { keys_in http Chromium a; keys_in gecko Gecko a; }
 keys_lady() { local WORK="${XDG_RUNTIME_DIR:-/tmp}/nn-$BASHPID"; mkdir -p "$WORK"; configs; serve; keys_in lady Ladybird q; unserve; rm -rf "${WORK:?}"; }   # a short path, as in `cookies_stay`
 # Back to a page from memory or anew: the tab has that page's title again, forward again the other's.
 back_in() {   # ENGINE DATA
@@ -85,7 +93,7 @@ back_in() {   # ENGINE DATA
   go "$2" back "served 20 /links.html; wait 1500; move 100 135; click; served 8 /widgets.html; wait 1500; do @/title; move 23 64; click; wait 1500; do @/title; move 54 64; click; wait 1500; do @/title; $bye" $U/links.html
   check "$1: back and forward" "$(grep -a ' - Nivium$' "$WORK/log" | paste -sd,)" "widgets - Nivium,links - Nivium,widgets - Nivium"
 }
-back() { back_in Chromium a; back_in Gecko a; back_in Servo a; }
+back() { back_in Chromium a; back_in Gecko a; }
 back_lady() { local WORK="${XDG_RUNTIME_DIR:-/tmp}/nb-$BASHPID"; mkdir -p "$WORK"; configs; serve; back_in Ladybird q; unserve; rm -rf "${WORK:?}"; }   # a short path, as in `cookies_stay`
 # A page fills its area at once: in the first tab, in new ones (the window is as large as it gets, so nothing tells the
 # size a second time) and in a tab that changes its engine, with True glass, too.
@@ -97,18 +105,17 @@ size_in() {   # ENGINE DATA [SETTINGS]
   check "$1: pages fill their area${3:+, True glass}: first tab, new tab, other engine, back" "$(grep -aoE '^size [0-9] .*' "$WORK/log" | cut -d' ' -f3 | sort | uniq -c | awk '{print $1}')" 4
   check "$1: and new tabs start in it${3:+, True glass}" "$(grep -aoE '^(start [234]|size 1) .*' "$WORK/log" | cut -d' ' -f3 | sort | uniq -c | awk '{print $1}')" 4
 }
-size() { size_in Chromium a; }; size_servo() { size_in Servo a; }
+size() { size_in Chromium a; }
 gk_size() { size_in Gecko a; }; gk_size_glass() { size_in Gecko a "glass = true\n"; }
 size_lady() { local WORK="${XDG_RUNTIME_DIR:-/tmp}/ns-$BASHPID"; mkdir -p "$WORK"; configs; serve; size_in Ladybird q; unserve; rm -rf "${WORK:?}"; }   # a short path, as in `cookies_stay`
 # Everyday use of several tabs: what is typed, clicked and scrolled reaches the tab on screen, after switching, closing,
 # reopening and loading anew.
 use_in() {   # ENGINE DATA
-  config use "https_only = false\ndefault_engine = \"$1\"\n"; local u=$U/use.html in=
-  [ "$1" = Servo ] && in="move 120 137; click; wait 300; "   # it does not know `autofocus`
-  go "$2" use "until 20 ^use 1 there; wait 500; ${in}type one; until 5 ^use 1 typed one; ctrl 20; wait 400; type $u?2; key 28; until 15 ^use 2 there; wait 500; ${in}type two; until 5 ^use 2 typed two; ctrl 20; wait 400; type $u?3; key 28; until 15 ^use 3 there; wait 500; ${in}type three; until 5 ^use 3 typed three; ctrl 15; wait 500; type x; until 5 ^use 1 typed onex; ctrlshift 15; wait 500; type y; until 5 ^use 3 typed threey; move 1200 900; scroll 20; until 5 ^use 3 scrolled true; shot @/use-$1.raw; ctrl 17; wait 700; type z; until 5 ^use [12] typed (onex|two)z; ctrlshift 20; until 15 2x ^use 3 there; wait 700; ${in}type again; until 5 ^use 3 typed again; ctrl 19; until 15 3x ^use 3 there; wait 700; move 120 137; click; type last; until 5 ^use 3 typed .*last; $bye" "$u?1"
+  config use "https_only = false\ndefault_engine = \"$1\"\n"; local u=$U/use.html
+  go "$2" use "until 20 ^use 1 there; wait 500; type one; until 5 ^use 1 typed one; ctrl 20; wait 400; type $u?2; key 28; until 15 ^use 2 there; wait 500; type two; until 5 ^use 2 typed two; ctrl 20; wait 400; type $u?3; key 28; until 15 ^use 3 there; wait 500; type three; until 5 ^use 3 typed three; ctrl 15; wait 500; type x; until 5 ^use 1 typed onex; ctrlshift 15; wait 500; type y; until 5 ^use 3 typed threey; move 1200 900; scroll 20; until 5 ^use 3 scrolled true; shot @/use-$1.raw; ctrl 17; wait 700; type z; until 5 ^use [12] typed (onex|two)z; ctrlshift 20; until 15 2x ^use 3 there; wait 700; type again; until 5 ^use 3 typed again; ctrl 19; until 15 3x ^use 3 there; wait 700; move 120 137; click; type last; until 5 ^use 3 typed .*last; $bye" "$u?1"
   check "$1: typing, scrolling, switching, closing, reopening and reloading with several tabs" "$(grep -aE '^use (1 typed one|2 typed two|3 typed three|1 typed onex|3 typed threey|3 scrolled true|[12] typed (onex|two)z|3 typed again|3 typed .*last)$' "$WORK/log" | sort -u | wc -l)" 9
 }
-gk_use() { use_in Gecko a; }; use() { use_in Chromium a; }; use_servo() { use_in Servo a; }
+gk_use() { use_in Gecko a; }; use() { use_in Chromium a; }
 use_lady() { local WORK="${XDG_RUNTIME_DIR:-/tmp}/nu-$BASHPID"; mkdir -p "$WORK"; configs; serve; use_in Ladybird q; unserve; rm -rf "${WORK:?}"; }   # a short path, as in `cookies_stay`
 # Many tabs opened, switched and closed in haste while the window changes its size: the page on screen still fills its area,
 # takes typing, and nothing has crashed or been left behind.

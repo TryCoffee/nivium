@@ -3,7 +3,6 @@
 # quick: without the typing test and the long look at background traffic. Exit code: how many failed.
 . "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"; since=$(date '+%F %T')
 trackers() { go a plain "until 15 11x =(blocked|LOADED)$; wait 500" $U/trackers.html; check "trackers blocked" "$(count '=blocked')" 9; check "other scripts load" "$(has 'jquery)=LOADED')" yes; }
-trackers_servo() { go a servo "until 15 10x =(blocked|LOADED)$; wait 500" $U/trackers.html; check "trackers blocked (Servo)" "$(count '=blocked')" 8; }
 # WebSockets, and a server behind another name (www.wikipedia.org is dyna.wikimedia.org): blocked by these rules, and not without.
 # $important: a list lets all of wikimedia.org through.
 sockets() {
@@ -15,10 +14,8 @@ sockets() {
   go a sockets_off "$seen" $U/sockets.html; check "sockets and names: nothing blocked where trackers are allowed" "$(count '=open$') $(count '=LOADED$') $(count '=blocked$')" "6 2 0"
 }
 boxes="until 15 5x ^(at load|added later|class changed later|normal text|in a frame)=; wait 500"
-boxes_servo() { go a servo "$boxes" $U/hide.html; check "ad boxes hidden (Servo)" "$(count '=hidden')" 4; }
 boxes() { go a plain "$boxes" $U/hide.html; check "ad boxes hidden" "$(count '=hidden')" 4; }
 third="until 15 7x ^(own|third-party|server got) ; wait 500"
-third_servo() { go a servo "$third" $U/third.html; check "foreign cookies and storage blocked (Servo)" "$(has 'after=none') $(has 'third-party storage=blocked') $(has 'got -frame=none') $(has 'own=1')" "yes yes yes yes"; }
 third() { go a plain "$third" $U/third.html; check "own cookie" "$(has 'own=1')" yes; check "foreign cookie blocked" "$(has 'after=none')" yes; }
 rules() { local r; r=$("$K/rules.sh"); check "own rules, text rules, link cleaning" "$(grep -cE 'text=hidden|other=shown|upward=hidden|attribute=hidden|remove=removed|css=hidden|changed=hidden|back=shown|address=.id=5' <<< "$r")" 9; }
 download() { go a plain "served 15 /links.html; wait 1500; move 100 345; click; wait 4000" $U/links.html; check "download" "$(ls "$WORK/downloads")" report.pdf; }
@@ -62,7 +59,7 @@ typing() { local -x SETTLE=4;   # measures time: only when nothing else runs
   for i in 1 2 3; do go a http "$T" $U/test.html; cp "$WORK/run.txt" "$WORK/kit-lat-$i.txt"; done; python3 "$K/latency.py" "$WORK/kit-lat-"
 }
 new="$new password quitting extension"; long="$long traffic password rules extension no_https unsaved"
-regress_jobs="trackers sockets trackers_servo boxes_servo third_servo rules boxes third download no_https menu fullscreen quitting password unsaved dark light extension"
+regress_jobs="trackers sockets rules boxes third download no_https menu fullscreen quitting password unsaved dark light extension"
 no_crashes() { check "no crashes" "$(coredumpctl list --since "$since" --no-pager 2>/dev/null | grep -cF -e "$B" -e gecko/engine -e browser-ladybird)" 0; }
 regress_sheet() { sheet 1100 no_https/s1 menu/s2 extension/s3 extension/s4; mv "$WORK/sheet.png" "$WORK/regress.png"; echo "Look at $WORK/regress.png: no-https question, context menu, popup, opened tab."; }
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0

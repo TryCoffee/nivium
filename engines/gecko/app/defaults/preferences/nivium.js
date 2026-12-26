@@ -6,6 +6,9 @@ pref("devtools.console.stdout.chrome", true);
 // No question of its own after crashes ("Troubleshoot mode?"): nobody would see it.
 pref("toolkit.startup.max_resumed_crashes", -1);
 
+// Where "Learn more" on the engine's warnings leads, once clicked.
+pref("app.support.baseURL", "https://support.mozilla.org/1/firefox/%VERSION%/%OS%/%LOCALE%/");
+
 // Nothing goes to Mozilla, or to anyone the user did not ask for.
 pref("datareporting.policy.dataSubmissionEnabled", false);
 pref("datareporting.policy.dataSubmissionPolicyBypassNotification", true);

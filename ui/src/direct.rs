@@ -25,13 +25,16 @@ struct Aim {
 struct State {
     aims: Vec<Aim>,
     held: Vec<(u32, ViewId)>,
+    /// Those of them that we pressed for the page, because the desktop said that the modifier is held. The user may
+    /// hold another key than these (the right one), so its release is not theirs.
+    lent: Vec<u32>,
     /// Keys on their way through the UI, and since when the last one is. Others must not overtake them: a
     /// release before its press leaves the key down for the page, which then repeats it.
     queued: usize,
     queued_at: Option<Instant>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { aims: vec![], held: vec![], queued: 0, queued_at: None });
+static STATE: Mutex<State> = Mutex::new(State { aims: vec![], held: vec![], lent: vec![], queued: 0, queued_at: None });
 
 /// The side tab bar is being dragged wider or narrower: pointer movement goes to the UI.
 pub static RESIZING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -47,15 +50,32 @@ static MODIFIERS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new
 /// Shift, Ctrl, Alt, Super (the left ones' evdev codes).
 const MODIFIER_KEYS: [u32; 4] = [42, 29, 56, 125];
 
-pub fn modifiers(m: iced::keyboard::Modifiers) {
+/// From the desktop: which modifiers are held. `false`: keys before this are still on their way through the UI, which
+/// must call [`return_modifiers`] after them.
+pub fn modifiers(m: iced::keyboard::Modifiers) -> bool {
     let bits = [m.shift(), m.control(), m.alt(), m.logo()].iter().enumerate().fold(0, |b, (i, on)| b | (*on as u8) << i);
     MODIFIERS.store(bits, std::sync::atomic::Ordering::Relaxed);
+    let on_time = !STATE.lock().unwrap().waits();
+    if on_time {
+        return_modifiers();
+    }
+    on_time
 }
 
-/// The modifier keys held now. A page that gets the keyboard with a click (Shift+click on a link, say) must
-/// know them first: it was not told when they went down.
-pub fn held_modifiers() -> Vec<u32> {
-    keys_of(MODIFIERS.load(std::sync::atomic::Ordering::Relaxed))
+/// Lets go of the keys that [`lend_modifiers`] pressed and whose modifiers are over.
+pub fn return_modifiers() {
+    let on = keys_of(MODIFIERS.load(std::sync::atomic::Ordering::Relaxed));
+    let over = STATE.lock().unwrap().take_lent(&on);
+    release(over);
+}
+
+/// Presses the modifier keys held now, for a page that gets the keyboard with a click (Shift+click on a link,
+/// say) or a change of tabs: it was not told when they went down.
+pub fn lend_modifiers(view: ViewId) {
+    for code in keys_of(MODIFIERS.load(std::sync::atomic::Ordering::Relaxed)) {
+        STATE.lock().unwrap().lent.push(code);
+        send(Input::Key { code, pressed: true }, view);
+    }
 }
 
 fn keys_of(bits: u8) -> Vec<u32> {
@@ -63,6 +83,17 @@ fn keys_of(bits: u8) -> Vec<u32> {
 }
 
 impl State {
+    /// The keys we pressed whose modifiers are not `on` any more, if they are still down.
+    fn take_lent(&mut self, on: &[u32]) -> Vec<(u32, ViewId)> {
+        let over: Vec<_> = self.lent.extract_if(.., |code| !on.contains(code)).collect();
+        self.held.extract_if(.., |(code, _)| over.contains(code)).collect()
+    }
+
+    /// Whether keys are on their way through the UI. One that got lost there must not close the short way for good.
+    fn waits(&self) -> bool {
+        self.queued > 0 && self.queued_at.is_some_and(|at| at.elapsed() < Duration::from_secs(1))
+    }
+
     fn aim(&mut self, window: WindowId) -> &mut Aim {
         let at = match self.aims.iter().position(|a| a.window == window) {
             Some(at) => at,
@@ -131,18 +162,29 @@ pub fn holder(code: u32) -> Option<ViewId> {
     STATE.lock().unwrap().held.iter().find(|(c, _)| *c == code).map(|(_, view)| *view)
 }
 
-/// The keys still down, which the caller must release.
-pub fn take_held() -> Vec<(u32, ViewId)> {
-    std::mem::take(&mut STATE.lock().unwrap().held)
+/// Lets go of all keys that pages were told are down.
+pub fn release_all() {
+    let held = {
+        let s = &mut *STATE.lock().unwrap();
+        s.lent.clear();
+        std::mem::take(&mut s.held)
+    };
+    release(held);
+}
+
+/// Also for a page that is gone: all pages have one keyboard, and a key left down there is down for all of them.
+fn release(keys: Vec<(u32, ViewId)>) {
+    let Some(chromium) = crate::chromium::get() else { return };
+    for (code, view) in keys {
+        chromium.send(view, Command::Input(Input::Key { code, pressed: false }));
+    }
 }
 
 /// Sends a key of this window directly, if its page has the keyboard. `false`: the UI must decide.
 pub fn key(window: WindowId, code: u32, pressed: bool) -> bool {
     let view = {
         let s = STATE.lock().unwrap();
-        // One that got lost on its way must not close this way for good.
-        let waits = s.queued > 0 && s.queued_at.is_some_and(|at| at.elapsed() < Duration::from_secs(1));
-        s.aims.iter().find(|a| a.window == window).and_then(|a| a.focus).filter(|_| !waits)
+        s.aims.iter().find(|a| a.window == window).and_then(|a| a.focus).filter(|_| !s.waits())
     };
     let Some(view) = view else { return false };
     send(Input::Key { code, pressed }, view)
@@ -165,8 +207,6 @@ pub fn pointer(input: &Input, view: ViewId) -> bool {
     let allowed = {
         let s = STATE.lock().unwrap();
         match input {
-            // A right click waits for the desktop's clipboard (see `input_after_clipboard`).
-            Input::MouseButton { button: crate::engine::MouseButton::Right, .. } => false,
             Input::MouseButton { .. } => s.aims.iter().any(|a| a.focus == Some(view)),
             _ => s.aims.iter().any(|a| a.pointer == Some(view)),
         }
@@ -207,13 +247,16 @@ mod tests {
     }
 
     #[test]
-    fn modifiers_held_for_a_click() {
-        let shift_alt = iced::keyboard::Modifiers::SHIFT | iced::keyboard::Modifiers::ALT;
-        assert_eq!(keys_of([true, false, true, false].iter().enumerate().fold(0, |b, (i, on)| b | (*on as u8) << i)), [42, 56]);
-        modifiers(shift_alt);
-        assert_eq!(held_modifiers(), [42, 56]);
-        modifiers(iced::keyboard::Modifiers::empty());
-        assert!(held_modifiers().is_empty());
+    fn lent_modifiers_go_with_the_desktops() {
+        let (page, shift, ctrl) = (ViewId(1), (42, ViewId(1)), (29, ViewId(1)));
+        assert_eq!(keys_of(0b0011), [42, 29]);
+        // Ctrl and Shift lent, "a" pressed by the user: letting go of Shift takes back ours only.
+        let mut s = State { aims: vec![], held: vec![shift, ctrl, (30, page)], lent: vec![42, 29], queued: 0, queued_at: None };
+        assert_eq!(s.take_lent(&keys_of(0b0010)), [shift]);
+        assert_eq!((s.held.as_slice(), s.lent.as_slice()), ([ctrl, (30, page)].as_slice(), [29].as_slice()));
+        // The user's own key came up first: nothing is left to do.
+        s.held.remove(0);
+        assert!(s.take_lent(&[]).is_empty() && s.lent.is_empty());
     }
 
     #[test]

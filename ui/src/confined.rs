@@ -1,10 +1,8 @@
 //! Ladybird's and Gecko's processes have a sandbox each, but the one that drives them can reach all of the
-//! user's files. So the browser starts it through itself: it locks itself in first, as Servo does, and then
+//! user's files. So the browser starts it through itself: it locks itself in first (`confine.rs`), and then
 //! becomes the helper.
 
-#[path = "../../engines/servo/src/confine.rs"]
-mod confine;
-
+use crate::confine;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::os::unix::process::CommandExt;

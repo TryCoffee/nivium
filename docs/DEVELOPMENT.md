@@ -31,16 +31,22 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   the writer. A drag from the desktop becomes a drag over the page under the pointer; a page's drag goes out on
   the desktop with its picture (when Chromium draws it into shared memory), and comes back in the same way over
   our own windows. Dragged links and pictures also get `text/uri-list`, made from Chromium's `text/x-moz-url`,
-  for file managers. Servo's pages: clipboard text only, through the UI (a paste or right click waits until
-  the engine has it); no dragging. Test client: `testing/kit/wayclient.py`; page: `testing/kit/pages/transfer.html`.
+  for file managers. Test client: `testing/kit/wayclient.py`; page: `testing/kit/pages/transfer.html`.
 - `testing/widgets.html`: dropdowns, text fields, cursors and an event log for testing those.
 - `ui/src/direct.rs`: sends page input straight to the engine when the UI has nothing to decide; a
   message to the UI would redraw all windows just when the page needs the GPU.
+  All pages of all engines share one keyboard (our compositor's), so a key left down for one is down for all of them:
+  every press a page was told of needs its release, also when that page or its window is gone (`release_all`; until 0.4.0
+  closing a window with a shortcut of the desktop left the Super key down: no Backspace, no shortcuts on pages). The
+  modifiers we press for a page that gets the keyboard later than the user pressed them (`lend_modifiers`) are always the
+  left ones; they end when the desktop says that the modifier is over, whichever key it was.
+- `ui/src/field.rs`: every text field of ours goes through it, for its right-click menu. What is picked there is given to
+  the field as the keys for it (Ctrl+C and so on). A menu of ours must be counted in `covered` (`settle`), or the page hides it.
 - `ui/src/blocker.rs`: tracker blocking. Every http(s) request of a page is checked against EasyList and
   EasyPrivacy, uBlock Origin's lists and those the user chose, with Brave's `adblock` crate (MPL-2.0).
   `ui/src/lists.rs` is the catalogue for Settings > Filter lists (after Brave's); the one for the system's
-  language is on by itself. Which are in use is written to `filters/in-use.json`, for Servo's helper, too.
-  Rules CSS cannot express (`:has-text()` and the like) are carried out in `hide.js`, not in Servo yet.
+  language is on by itself. Which are in use is written to `filters/in-use.json`.
+  Rules CSS cannot express (`:has-text()` and the like) are carried out in `hide.js`.
   `$removeparam` takes tracking codes out of addresses. Test: `testing/kit/rules.sh`. The lists are downloaded on first use into `$XDG_DATA_HOME/browser/filters` and renewed
   as often as they ask; they are not shipped (GPL-3.0 / CC BY-SA 3.0).
   On the first run requests wait for them, at most 5 s. Chromium asks through `Network` in
@@ -60,7 +66,7 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   shipped but downloaded, one pinned version, every file checked by its SHA-256. Update them now and then
   (`SOURCE`, `FILES`, `VERSION`; `cargo test scriptlets -- --include-ignored` compares our reading of them
   with uBlock's). Our own CEF asks for a page's script when it commits (`cef_set_page_script_source`) and
-  runs it before any of the page's, in frames, too. Arch's CEF cannot, nor can Servo yet. Test:
+  runs it before any of the page's, in frames, too. Arch's CEF cannot. Test:
   `testing/kit/youtube.sh`.
 - `ui/src/import.rs`: bookmarks, history and passwords from Chromium's relatives (Settings > Import). Their
   files are read from copies in `$XDG_RUNTIME_DIR`, deleted at once; their key comes from the keyring after the
@@ -82,7 +88,7 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   closes the windows in turn, the one it was pressed in first; a window goes as soon as its pages have let go, and
   the next one asks (brought to the front where the desktop allows); staying with a page stops all of it, and
   windows closed by then come back with Ctrl+Shift+T. Closing the last window quits.
-  Servo's pages are not asked. Test: `testing/kit/leave.sh`.
+  Helpers' pages are not asked. Test: `testing/kit/leave.sh`.
 - `ui/src/scene.rs`: the start page's mountains, another view each day (and for the dark and the light
   theme), drawn in about 0.2 s on threads of its own; `main.rs` keeps the picture on the GPU, so new tabs
   open with it at once. `ui/src/clock.rs`: its clock. The sites on it are the most visited ones
@@ -146,27 +152,15 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
     - Missing: the sidebar, bookmarks, history, sessions, the address bar's keywords, developer tools, themes.
   - Missing: saved passwords, camera and other permissions, server logins (Basic), links to other programs
     (`mailto:`), printing, DRM, link cleaning.
-- `engines/servo`: Servo 0.9 as a helper process, its own workspace (about 880 crates). Each view is a window
-  in our compositor, like Chromium's; everything else goes over `engines/protocol.rs` (JSON lines on
-  standard input and output). One process for normal tabs, one for private ones, started when needed;
-  `ui/src/remote.rs` runs them. A crash takes down only Servo's tabs.
-  - `confine.rs` locks it in with Landlock: system files, fonts, its own data, the compositor and sound;
-    not the user's files, nor D-Bus. Uploads are handed over as copies. So it opens no local files.
-  - Servo prints page text to standard output, so the helper keeps the protocol's pipe to itself.
+- `ui/src/remote.rs`: the helper processes, over `engines/protocol.rs` (JSON lines). Each view is a window in our compositor,
+  like Chromium's. One process for normal tabs, one for private ones, started when needed; a crash takes down only that
+  engine's tabs. Dropdowns, context menus and alert() are drawn by our UI.
+  - `confine.rs` locks them in with Landlock: system files, fonts, their own data, the compositor and sound;
+    not the user's files, nor D-Bus. Uploads are handed over as copies. So they open no local files.
   - Chromium leaves its files open for child processes: start programs with `downloads::program`.
-  - Dropdowns, context menus and alert() are drawn by our UI. Servo 0.9 closes a dropdown when it gets the
-    focus; `view.rs` repeats the press.
-  - **`servo.patch`** (MPL-2.0, as Servo): our changes to four of its crates. `patch.sh` lays the released
-    crates out in `patched/` with them, `build.sh` calls it; after changing something there,
-    `patch.sh save`. The rules are in `servo-net-traits/privacy.rs`: cookies and storage (local, session,
-    IndexedDB) of other sites in a page are blocked, the cache is separate for each page's site, and the
-    protection from fingerprinting works as in Chromium (below). Servo asked us about the first address
-    of a redirected request, not where it goes now: fixed there, too. Frames and workers do not know
-    which page they are in; each webview's top-level site is kept in `privacy::TOPS` instead.
-  - `hide.js` runs in the page nine times within 30 s of loading (`view.rs`, `LOOKS`), not at every
-    change; boxes that come later stay. Never run a script from within a call of Servo's: it panics.
-  - Missing: find in page, downloads, camera and other permissions, folder uploads. And Servo names itself
-    in its user agent, which few browsers do: that alone stands out, whatever else is hidden.
+- Servo was an engine here until 0.4.0 (its helper and patches: `git show v0.3.2:engines/servo/...`). It was the
+  weakest of the engines and the one with the most upkeep: a build of its own (880 crates, four of them patched).
+  Settings and saved tabs that name it mean Chromium now (`EngineKind`), and its data is deleted at the start.
 - `ui/src/profile.rs`: who may use Chromium's data folder, and "clear data on exit". Clearing deletes all of
   `$XDG_DATA_HOME/browser/chromium` but the spelling dictionaries, after CEF has shut down, and again
   before the next start in case the browser was killed. It deletes files, it does not overwrite the disk.
@@ -182,8 +176,8 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
 - `ui/src/chromium/privacy.rs`: cookies of other sites (Chromium's own setting; the shield's switch makes
   exceptions per site) and https only. Chromium's own https mode ends on a blank page under CEF, so it is
   switched off and every http request is turned into https in `on_before_resource_load`; where that
-  fails, our UI asks (`Event::NoHttps`). A bad certificate stays an error. Servo: its own switch, no
-  question, only an error page.
+  fails, our UI asks (`Event::NoHttps`). A bad certificate stays an error. Gecko asks with a
+  page of its own, for both; Ladybird has no such mode.
 - Nothing goes to Google on its own: `OFF` and `QUIET` in `ui/src/chromium/mod.rs`, and
   `privacy::prepare` for the spelling dictionary of a new profile. After each update of CEF, check with a
   fresh `XDG_DATA_HOME` and `--log-net-log=FILE`, for some minutes, with a form on the page. The price:
@@ -300,12 +294,11 @@ cargo build --release
 cargo test --release
 cargo test --manifest-path server/Cargo.toml --target-dir server/target   # the sync server
 ./target/release/browser [address]
-./build.sh                 # all of it, with the Servo helper
-engines/gecko/layout.sh target/gecko && ln -s ../gecko/browser-gecko target/release/   # Gecko (240 MB)
+./build.sh                 # the same, with Gecko (240 MB)
 ```
 
 To replace the browser in use by a finished, tested build, its engine included, once it is closed:
-`./install-when-closed.sh target-fp/release engines/servo/target-dev/release/browser-servo`.
+`./install-when-closed.sh target-fp/release`.
 
 ### Packages
 
@@ -316,8 +309,8 @@ packaging/linux/smoke-test.sh debian|fedora|arch APPIMAGE PACKAGE     # the AppI
 packaging/linux/desktop-test.sh PACKAGE|APPIMAGE                       # unpacked, in the kit's desktop, with the GPU
 ```
 
-The browser and its Servo helper are compiled once, in a Debian 13 container (`Dockerfile.build`; glibc 2.41,
-the oldest of the systems; they need 2.39), against our own CEF (`CEF=DIR`, default the one `./cef` points to;
+The browser is compiled once, in a Debian 13 container (`Dockerfile.build`; glibc 2.41,
+the oldest of the systems; it needs 2.39), against our own CEF (`CEF=DIR`, default the one `./cef` points to;
 `libcef.so` needs only glibc 2.25: it is built with Chromium's own sysroot). The same files then go into
 each package, made in a container of its system, whose own tools say what the package needs: `dpkg-shlibdeps`,
 rpm's automatic requirements, pacman's file lists (`packaging/arch/PKGBUILD` gets them filled in). Debug data
@@ -421,7 +414,6 @@ On the Mac, in this order; `bundle.sh` puts in what it finds and signs it for th
 ```
 engines/gecko/layout-mac.sh target-pkg/gecko/mac          # Mozilla's own build, our layer
 packaging/ladybird/mac.sh SOURCE                          # from a finished build of the fork (`Meta/ladybird.py build`)
-CARGO_TARGET_DIR=engines/servo/target-dev cargo build --release --manifest-path engines/servo/Cargo.toml
 cargo build --release && packaging/macos/bundle.sh OUT    # OUT/Nivium.app
 packaging/macos/dmg.sh OUT/Nivium.app Nivium.dmg
 ```
@@ -472,8 +464,7 @@ shows what a page sees with and without, after a restart and on another site. No
 Tracks says "randomized" if four of five values differ between two of its sites: ours are picture, WebGL,
 sound and threads. About one time in six both sites get the same thread count and it says "unique". In Ladybird the
 same rules are in our fork (`Libraries/LibWeb/Bindings/Rust/src/fingerprint.rs`; the helper gets the switch and the
-excepted sites as `Fingerprinting`), without tiny changes to text and box sizes: 9 ms per million pixels, not 1.6. Servo
-cannot finish that test: it lacks `document.fonts.check`, and `DynamicsCompressorNode` for the sound. A script that works against this
+excepted sites as `Fingerprinting`), without tiny changes to text and box sizes: 9 ms per million pixels, not 1.6. A script that works against this
 very protection can get past some of it; ones that only hash what they read cannot. Reading back a
 picture where every pixel differs takes 10 ms per million pixels, not 4.
 
@@ -493,9 +484,10 @@ published (yet).
   kit stops everything at the first driver error. It waits while a game runs (`FORCE=1` does not), at nice 10.
   Each script also runs alone. `film.sh`: eight shots of a movement.
 - `upgrade.sh OLD NEW`: a profile made by one version works in a newer one.
+- `menus.sh`: modifier keys that must not stay down for pages, in all engines, and the menus of tabs and text fields.
 - `engines.sh`: what the helper engines Gecko and Ladybird can do, in normal and private tabs; in every engine the size of
   pages, and everyday use of several tabs.
-- `fingerprint.sh`: what sites can tell this computer by (`ENGINE=Servo`, `Gecko` or `Ladybird` for those; Ladybird needs a short path as `WORK`). `foreign.sh ENGINE`:
+- `fingerprint.sh`: what sites can tell this computer by (`ENGINE=Gecko` or `Ladybird` for those; Ladybird needs a short path as `WORK`). `foreign.sh ENGINE`:
   cookies and storage of sites embedded in a page. `quit.sh`: how long quitting takes. `speedometer.sh ROUNDS NAME=BROWSER...`: scores, taking turns.
 
 Below it:
@@ -527,7 +519,6 @@ In a real page, after that fix, runs interleaved:
 | Chromium itself | 8.7 (13.0) | 9.1 (12.0) |
 | CEF in its own window | 8.5 (11.9) | 9.5 (12.3) |
 | this browser | 10.4 (14.1) | 10.2 (13.6) |
-| this browser, Servo (measured later, same evening) | 14.4 (29.6) | 13.2 (18.6) |
 
 ## Not there yet
 
@@ -535,7 +526,7 @@ In a real page, after that fix, runs interleaved:
 - Trackers in WebSockets and behind a site's own subdomain (CNAME) are blocked in Chromium tabs only, not in the
   others'. WebTransport is not checked.
   Ad boxes with scrambled class names stay (wp.pl). The tab's own address is never blocked.
-- Location, clicks on a page's notifications (they show as "Chromium"), resuming downloads after a restart. Servo's pages are not asked about unsaved changes, nor do they drag to or from other programs. Clearing data without closing; folders for
+- Location, clicks on a page's notifications (they show as "Chromium"), resuming downloads after a restart. Helpers' pages are not asked about unsaved changes. Clearing data without closing; folders for
   bookmarks (imported ones lose theirs); cursors that are a page's own picture (the arrow stands in).
 - Display scaling other than 1.
 - Gecko: link tracking codes stay in addresses, `mailto:` and other programs' links do nothing, logins that the server

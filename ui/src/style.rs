@@ -121,8 +121,6 @@ impl Look {
         match (engine, self.dark) {
             (EngineKind::Chromium, true) => color!(0x6f9ef8),
             (EngineKind::Chromium, false) => color!(0x2f6fe0),
-            (EngineKind::Servo, true) => color!(0x3cc2b4),
-            (EngineKind::Servo, false) => color!(0x15877c),
             (EngineKind::Ladybird, true) => color!(0xf07272),
             (EngineKind::Ladybird, false) => color!(0xc23b3b),
             (EngineKind::Gecko, true) => color!(0xf0a24a),

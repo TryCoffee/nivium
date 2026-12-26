@@ -1,0 +1,5 @@
+<!doctype html><meta charset=utf-8><title>mods</title><body style="font:30px sans-serif;margin:40px"><textarea id=t rows=2 cols=40 autofocus style="font:30px sans-serif"></textarea><p><a id=a href="?link">a link</a><script>
+// Which modifier keys a page is told of, with each key and click.
+const rep=s=>fetch('/log',{method:'POST',body:s,keepalive:true}),of=e=>['ctrlKey','altKey','metaKey','shiftKey'].filter(k=>e[k]).map(k=>k.slice(0,-3)).concat(['NumLock','CapsLock','AltGraph'].filter(k=>e.getModifierState(k))).join('+')||'none';
+for(const n of ['keydown','click','auxclick'])addEventListener(n,e=>{rep(`${n} ${e.code??e.target.tagName} with ${of(e)}`+(n=='keydown'?` text ${t.value}`:''));if(e.target==a)e.preventDefault()});
+addEventListener('load',()=>{t.focus();rep('mods loaded')})</script>

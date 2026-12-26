@@ -4,7 +4,7 @@
 . "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"
 there="until 15 loaded; wait 1000"; write="move 300 160; click; type abc; wait 500"; X="move 2534 24; click"; W="ctrl 17"; ENTER="key 28"; ESC="key 1"
 tab() { echo "ctrl 20; wait 500; type ${U#http://}/unsaved.html?n=$1; key 28; wait 2500"; }
-leave() { config leave 'https_only = false\n[site_engines]\n"127.0.0.1" = "Servo"\n'; local d=${fresh:-a}; go "$d" leave "$@"; }
+leave() { config leave 'https_only = false\n[site_engines]\n"127.0.0.1" = "Gecko"\n'; local d=${fresh:-a}; go "$d" leave "$@"; }
 leave_tab() {   # in a new profile
   fresh=l leave "$there; $write; $W; wait 900; shot @/l1.raw; $ESC; wait 600; move 300 160; click; type d; wait 500; $W; wait 900; $ENTER; wait 900; shot @/l2.raw; wait 3000" $U/unsaved.html
   check "asked, stayed, the text is kept" "$(times 'typed abcd')" 1; check "asked again, closed" "$(times 'objects') $(times 'gone')" "2 1"
@@ -27,15 +27,15 @@ leave_three() {   # Tab a listens but does not object, b and c do: a closes sile
   check "quitting: the tab with nothing to say is back" "$(times 'unsaved a loaded')" 2; check "the one given up is gone, the other kept" "$(times 'unsaved b gone') $(times 'unsaved c gone')" "1 0"
 }
 leave_engine() {
-  local other="move 900 64; click; wait 300; ctrl 30; type 127.0.0.1:$PORT/unsaved.html?n=servo; key 28; wait 2000"
+  local other="move 900 64; click; wait 300; ctrl 30; type 127.0.0.1:$PORT/unsaved.html?n=gecko; key 28; wait 2000"
   leave "$there; $write; $other; shot @/l11.raw; $ESC; wait 500; shot @/l12.raw; $other; $ENTER; wait 5000; shot @/l13.raw; wait 3000" $U/unsaved.html
-  check "another engine: asked, stayed, asked, loaded" "$(times 'unsaved a objects') $(times 'unsaved servo loaded')" "2 1"
+  check "another engine: asked, stayed, asked, loaded" "$(times 'unsaved a objects') $(times 'unsaved gecko loaded')" "2 1"
 }
 new="$new leave_tab"; long="leave_three leave_engine leave_again leave_quit $long"
 leave_jobs="leave_tab leave_untouched leave_quit leave_again leave_plain leave_stuck leave_last leave_three leave_engine"
 leave_sheet() {
   sheet 1100 leave_tab/l1 leave_tab/l2 leave_untouched/l3 leave_quit/l4 leave_quit/l5 leave_again/l6 leave_again/l7 leave_stuck/l8 leave_three/l9 leave_three/l10 leave_engine/l11 leave_engine/l12 leave_engine/l13; mv "$WORK/sheet.png" "$WORK/leave.png"
-  echo "Look at $WORK/leave.png: question; new tab; new tab; question over tab a; both tabs; question; question; new tab; question over c; a and c; leave?; address back; Servo."
+  echo "Look at $WORK/leave.png: question; new tab; new tab; question over tab a; both tabs; question; question; new tab; question over c; a and c; leave?; address back; Gecko."
 }
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 together $leave_jobs; leave_sheet; echo "$fails failed."; exit "$fails"

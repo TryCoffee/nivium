@@ -12,19 +12,19 @@ use iced::futures::channel::mpsc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum EngineKind {
+    /// Servo, which was an engine here until 0.4.0, may still be named in settings and sessions.
+    #[serde(alias = "Servo")]
     Chromium,
-    Servo,
     Ladybird,
     Gecko,
 }
 
 impl EngineKind {
-    pub const ALL: [EngineKind; 4] = [EngineKind::Chromium, EngineKind::Ladybird, EngineKind::Gecko, EngineKind::Servo];
+    pub const ALL: [EngineKind; 3] = [EngineKind::Chromium, EngineKind::Ladybird, EngineKind::Gecko];
 
     pub fn name(self) -> &'static str {
         match self {
             EngineKind::Chromium => "Chromium",
-            EngineKind::Servo => "Servo",
             EngineKind::Ladybird => "Ladybird",
             EngineKind::Gecko => "Gecko",
         }
@@ -35,17 +35,11 @@ impl EngineKind {
         self == EngineKind::Chromium || crate::remote::program(self).is_some()
     }
 
-    /// Whether tracker blocking really acts on this engine's pages. The UI must never claim
-    /// protection that is not there.
-    pub fn blocks_trackers(self) -> bool {
-        matches!(self, EngineKind::Chromium | EngineKind::Ladybird | EngineKind::Gecko | EngineKind::Servo)
-    }
-
     /// Whether its pages can be protected from fingerprinting. Of the builds of CEF only our own can.
     pub fn resists_fingerprinting(self) -> bool {
         match self {
             EngineKind::Chromium => crate::chromium::privacy::can_resist_fingerprinting(),
-            EngineKind::Servo | EngineKind::Gecko | EngineKind::Ladybird => true,
+            EngineKind::Gecko | EngineKind::Ladybird => true,
         }
     }
 
@@ -63,7 +57,6 @@ impl EngineKind {
     pub fn note(self) -> &'static str {
         match self {
             EngineKind::Chromium => "Best compatibility, protected media",
-            EngineKind::Servo => "Experimental, written in Rust",
             EngineKind::Ladybird => "Experimental, independent",
             EngineKind::Gecko => "Experimental, from Firefox",
         }
@@ -197,6 +190,8 @@ pub enum ExtensionIcon {
 pub struct ExtensionButton {
     pub id: String,
     pub icon: Option<ExtensionIcon>,
+    /// Another one for a dark toolbar.
+    pub dark: Option<ExtensionIcon>,
     pub badge: Option<Badge>,
     /// It has something to do on this page.
     pub on: bool,
@@ -248,9 +243,6 @@ pub enum Command {
     Pick(u64, Option<usize>),
     /// The end of an [`Event::Dialog`]: OK, with the text typed, or cancelled.
     Reply(u64, Option<String>),
-    /// The desktop's clipboard text, for the page to paste. For engines in helpers: Chromium's pages have the
-    /// clipboard from our compositor.
-    Clipboard(String),
     Close,
     /// Close unless the page has unsaved changes: [`Event::Closed`], or a question to the user first.
     AskClose,
@@ -383,9 +375,6 @@ pub enum Event {
     Crashed(String),
     /// The page closed itself.
     Closed,
-    /// The page copied this text: it belongs on the desktop's clipboard. From engines in helpers: Chromium's
-    /// pages give our compositor all they copy, which offers it on the desktop.
-    Copied(String),
 }
 
 /// The UI's handle to all engines.

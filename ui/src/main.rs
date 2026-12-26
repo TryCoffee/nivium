@@ -8,11 +8,14 @@ mod certificate;
 mod chromium;
 mod clock;
 #[cfg(target_os = "linux")]
+mod confine;
+#[cfg(target_os = "linux")]
 mod confined;
 mod content;
 mod direct;
 mod downloads;
 mod engine;
+mod field;
 mod glass;
 mod icons;
 mod import;
@@ -47,7 +50,7 @@ use iced::keyboard::{self, Key, key::Named};
 use iced::advanced::widget::operation::{self, focusable, scrollable, text_input};
 use iced::{Size, Subscription, Task, Widget, window};
 use settings::{Drm, Settings, ThemeChoice, WebsiteTheme};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use style::Look;
 
@@ -450,8 +453,6 @@ pub struct Shared {
     closed: Vec<Closed>,
     pub settings: Settings,
     system_dark: bool,
-    /// The clipboard text the engine has.
-    page_clipboard: Option<Arc<String>>,
     next_tab: u64,
 }
 
@@ -501,6 +502,7 @@ pub struct Browser {
     /// The window is fullscreen: for a page (a video), or by F11.
     pub fullscreen: bool,
     pub tab_menu: Option<TabMenu>,
+    pub field_menu: Option<field::Menu>,
     /// A tab being dragged to another place.
     dragging: Option<TabId>,
     /// The width tabs had in the strip, for dragging.
@@ -546,8 +548,6 @@ pub struct Browser {
     /// The address bar was just asked to take the keyboard (Ctrl+L): keys typed before it has it
     /// are its. `Some(false)` until the first one, which replaces the selected address.
     address_pending: Option<bool>,
-    /// Page input waiting for the desktop's clipboard, since a paste or a right click.
-    waiting: Option<(Instant, Vec<engine::Input>)>,
     /// Logical size of the window, for laying out tabs.
     pub size: Size,
     /// The page area shows our own window, not (or not only) the page.
@@ -568,11 +568,17 @@ pub enum Message {
     LessMotion(bool),
     Shortcut(Shortcut),
     /// A key press no field took: its evdev code, and its text if it types any.
-    Unclaimed { code: Option<u32>, text: Option<String>, repeat: bool, paste: bool },
+    Unclaimed { code: Option<u32>, text: Option<String>, repeat: bool },
+    FieldMenu(field::Menu, bool),
+    FieldAct(field::Act),
+    CloseFieldMenu,
+    PasteAndGo,
+    /// What was typed in no field: from the clipboard.
+    GoTo(String),
+    /// The desktop said that other modifiers are held, while keys before that were on their way here.
+    ModifiersChanged,
     /// A key release (evdev code): for the page when it has the keyboard.
     KeyReleased(u32),
-    /// The desktop's clipboard text, if it holds text.
-    Clipboard(Option<Arc<String>>),
     WindowFocus(bool),
     /// A mouse press on the browser's own controls.
     ControlsPressed,
@@ -932,7 +938,7 @@ impl App {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
-        let key = matches!(&message, Message::In(_, m) if matches!(**m, Message::Unclaimed { .. } | Message::KeyReleased(_)));
+        let key = matches!(&message, Message::In(_, m) if matches!(**m, Message::Unclaimed { .. } | Message::KeyReleased(_) | Message::ModifiersChanged));
         let task = match message {
             Message::In(id, message) => self.in_window(id, *message),
             message => self.handle(message),
@@ -1234,6 +1240,9 @@ impl App {
         let tabs = w.quitting.take().map_or_else(|| w.open_tabs(), |q| q.session);
         w.close_pages(&mut self.shared);
         direct::forget(id);
+        // It may close by a key that is still down (Alt+F4), and does not hear any more that it comes up.
+        direct::modifiers(keyboard::Modifiers::empty());
+        direct::release_all();
         if let Some(c) = chromium::get() {
             c.detach(id);
         }
@@ -1389,7 +1398,6 @@ impl Shared {
             closed: vec![],
             settings,
             system_dark: true,
-            page_clipboard: None,
             next_tab: 1,
         }
     }
@@ -1568,6 +1576,7 @@ impl Browser {
             filter_typed: String::new(),
             fullscreen: false,
             tab_menu: None,
+            field_menu: None,
             dragging: None,
             tab_width: std::cell::Cell::new(220.0),
             top: 48.0,
@@ -1595,7 +1604,6 @@ impl Browser {
             #[cfg(not(target_os = "linux"))]
             editing_was: false,
             address_pending: None,
-            waiting: None,
             size,
             covered: true,
         }
@@ -1818,8 +1826,9 @@ impl Browser {
 
     fn select(&mut self, app: &mut Shared, index: usize) {
         self.opened_behind = 0;
-        self.unfocus_page(app);
+        self.unfocus_page();
         self.address_pending = None;
+        (self.tab_menu, self.field_menu) = (None, None);
         if let Some(view) = self.tabs.get(self.active).and_then(|t| t.view)
             && index != self.active
         {
@@ -1836,9 +1845,7 @@ impl Browser {
         if self.tab().page == Page::Web {
             self.enter_page();
             // Ctrl, if it is still held from Ctrl+Tab, counts for the next key.
-            for code in direct::held_modifiers() {
-                self.page_input(app, engine::Input::Key { code, pressed: true });
-            }
+            self.lend_modifiers();
         }
     }
 
@@ -2107,61 +2114,21 @@ impl Browser {
         }
     }
 
-    fn unfocus_page(&mut self, app: &mut Shared) {
+    fn unfocus_page(&mut self) {
         self.page_focused = false;
-        self.release_keys(app);
+        direct::release_all();
     }
 
-    fn release_keys(&mut self, app: &mut Shared) {
-        for (code, view) in direct::take_held() {
-            app.engines.send(view, Command::Input(engine::Input::Key { code, pressed: false }));
+    fn lend_modifiers(&self) {
+        if let Some(view) = self.tab().view {
+            direct::lend_modifiers(view);
         }
     }
 
-    /// Passes input to the page, in order; behind a pending clipboard read it waits its turn.
     fn page_input(&mut self, app: &mut Shared, input: engine::Input) {
-        // A clipboard owner that never answers must not freeze the page.
-        if self.waiting.as_ref().is_some_and(|(since, _)| since.elapsed() > Duration::from_millis(300)) {
-            self.flush_input(app);
-        }
-        match &mut self.waiting {
-            Some((_, queue)) => queue.push(input),
-            None => self.deliver(app, input),
-        }
-    }
-
-    fn flush_input(&mut self, app: &mut Shared) {
-        for input in self.waiting.take().map(|w| w.1).unwrap_or_default() {
-            self.deliver(app, input);
-        }
-    }
-
-    fn deliver(&mut self, app: &mut Shared, input: engine::Input) {
         if let Some(view) = self.tab().view.and_then(|v| direct::track(&input, v)) {
             app.engines.send(view, Command::Input(input));
         }
-    }
-
-    /// Holds page input back until the engine has the desktop's current clipboard.
-    fn input_after_clipboard(&mut self, app: &mut Shared, input: engine::Input) -> Task<Message> {
-        if self.waiting.is_none() && self.reads_clipboard() {
-            self.waiting = Some((Instant::now(), vec![]));
-        }
-        self.page_input(app, input);
-        self.read_clipboard()
-    }
-
-    /// Servo's pages get the desktop's clipboard text through us. Chromium's have the clipboard from our
-    /// compositor, which follows the desktop's in all its types.
-    fn reads_clipboard(&self) -> bool {
-        self.tab().engine != EngineKind::Chromium
-    }
-
-    fn read_clipboard(&self) -> Task<Message> {
-        if !self.reads_clipboard() {
-            return Task::none();
-        }
-        iced::clipboard::read_text().map(|text| Message::Clipboard(text.ok()))
     }
 
     fn send_active(&mut self, app: &mut Shared, command: Command) {
@@ -2189,11 +2156,10 @@ impl Browser {
         let entered = std::mem::take(&mut self.entered) && self.page_focused;
         let tab = self.tabs.get(self.active)?;
         let page = tab.view.filter(|_| tab.page == Page::Web && tab.crashed.is_none() && tab.engine.available());
-        let ready = page.filter(|_| self.waiting.is_none());
         let drawn = tab.menu.is_some() || tab.dialog.is_some() || tab.plain.is_some();
-        let ours = drawn || self.popup.is_some() || self.editing.is_some() || self.address_pending.is_some();
+        let ours = drawn || self.popup.is_some() || self.tab_menu.is_some() || self.field_menu.is_some() || self.editing.is_some() || self.address_pending.is_some();
         let offering = self.editing.is_some() && !self.offers.is_empty() && tab.page == Page::Web;
-        direct::aim(self.id, ready.filter(|_| !drawn), ready.filter(|_| self.page_focused && !ours));
+        direct::aim(self.id, page.filter(|_| !drawn), page.filter(|_| self.page_focused && !ours));
         // The page's window has the keyboard by itself; ours takes it when a field of ours wants it.
         #[cfg(not(target_os = "linux"))]
         if std::mem::replace(&mut self.editing_was, self.editing.is_some()) != self.editing.is_some()
@@ -2205,7 +2171,7 @@ impl Browser {
         // The page lies on top of our window only while it is there and nothing of ours is over it.
         // Fullscreen: a page over all of our window would leave it unseen, and the desktop then stops
         // giving it frames (seen with sway): beneath it, the page still shows through the hole.
-        let covered = page.is_none_or(|_| tab.painted.is_none()) || drawn || offering || self.tab_menu.is_some() || self.fullscreen && !cfg!(windows) || self.update_open && app.update.is_some() || tab.login_menu.is_some() || tab.save_login.is_some() || self.popup.is_some() || self.find.is_some() || !tab.asks.is_empty() || self.side_over
+        let covered = page.is_none_or(|_| tab.painted.is_none()) || drawn || offering || self.tab_menu.is_some() || self.field_menu.is_some() || self.fullscreen && !cfg!(windows) || self.update_open && app.update.is_some() || tab.login_menu.is_some() || tab.save_login.is_some() || self.popup.is_some() || self.find.is_some() || !tab.asks.is_empty() || self.side_over
             // True glass: our window draws the page's round corners (the Mac: the page's own window has them; Windows: ours
             // is always above).
             || app.settings.glass && cfg!(target_os = "linux");
@@ -2224,7 +2190,7 @@ impl Browser {
             }
         }
         // Focusing no field takes the keyboard from ours.
-        entered.then(|| Task::batch([self.focus("no-field"), self.read_clipboard()]))
+        entered.then(|| self.focus("no-field"))
     }
 
     fn handle(&mut self, app: &mut Shared, message: Message) -> Task<Message> {
@@ -2412,10 +2378,6 @@ impl Browser {
                     EngineEvent::PopupOpened(id) => tab.popups.push(id),
                     EngineEvent::PopupClosed(id) => tab.popups.retain(|p| *p != id),
                     EngineEvent::Cursor(cursor) => tab.cursor = cursor,
-                    EngineEvent::Copied(text) => {
-                        app.page_clipboard = Some(Arc::new(text.clone()));
-                        return iced::clipboard::write(text).discard();
-                    }
                 }
             }
             Message::Opened => {
@@ -2456,11 +2418,8 @@ impl Browser {
             Message::Unclaimed { code: Some(c @ (103 | 108)), .. } if self.editing.is_some() && !self.offers.is_empty() => {
                 return self.handle(app, Message::OfferMove(c == 108));
             }
-            Message::Unclaimed { code: Some(code), repeat, paste, .. } if self.page_focused && self.tab().page == Page::Web => {
+            Message::Unclaimed { code: Some(code), repeat, .. } if self.page_focused && self.tab().page == Page::Web => {
                 let key = engine::Input::Key { code, pressed: true };
-                if paste && !repeat {
-                    return self.input_after_clipboard(app, key);
-                }
                 // The engine repeats held keys itself.
                 if !repeat {
                     self.page_input(app, key);
@@ -2495,6 +2454,31 @@ impl Browser {
             }
 
             Message::NewTab { private } => return self.new_tab(app, private, None),
+            // `fresh`: the field did not have the keyboard.
+            Message::FieldMenu(menu, fresh) => {
+                let name = menu.field;
+                self.field_menu = Some(menu);
+                if fresh {
+                    return self.here(field::Take(name));
+                }
+            }
+            Message::FieldAct(act) => {
+                if let Some(menu) = self.field_menu.take() {
+                    field::ask(self.id, &menu, act);
+                }
+            }
+            Message::CloseFieldMenu => self.field_menu = None,
+            Message::PasteAndGo => {
+                self.field_menu = None;
+                return iced::clipboard::read_text().map(|text| Message::GoTo(text.map(|t| t.lines().collect()).unwrap_or_default()));
+            }
+            Message::GoTo(text) => {
+                if !text.trim().is_empty() {
+                    (self.offers, self.offer) = (vec![], None);
+                    self.editing = Some(text);
+                    return self.handle(app, Message::AddressSubmitted);
+                }
+            }
             Message::TabMenu(id) => self.tab_menu = Some(TabMenu { id, at: direct::pointer_place(self.id) }),
             Message::TabPress(id) => {
                 self.tab_menu = None;
@@ -2612,7 +2596,7 @@ impl Browser {
             }
 
             Message::AddressEdited(text) => {
-                self.unfocus_page(app);
+                self.unfocus_page();
                 self.address_pending = None;
                 let longer = self.editing.as_ref().is_some_and(|old| text.len() > old.len() && text.starts_with(old.as_str()));
                 self.editing = Some(text.clone());
@@ -2716,8 +2700,9 @@ impl Browser {
             Message::CertificateDetails => self.certificate_details ^= true,
 
             Message::Page(input) => {
-                if let engine::Input::MouseButton { pressed: true, button, .. } = input {
+                if let engine::Input::MouseButton { pressed: true, .. } = input {
                     self.popup = None;
+                    (self.tab_menu, self.field_menu) = (None, None);
                     self.tab_mut().login_menu = None;
                     self.editing = None;
                     self.address_pending = None;
@@ -2725,33 +2710,15 @@ impl Browser {
                     // Shift, Ctrl and the like went down while the page did not have the keyboard: with this click
                     // they count (a link opens in a window, a tab ...).
                     if entered {
-                        for code in direct::held_modifiers() {
-                            self.page_input(app, engine::Input::Key { code, pressed: true });
-                        }
+                        self.lend_modifiers();
                     }
-                    // A context menu decides whether "Paste" works when it opens.
-                    if matches!(button, engine::MouseButton::Right) {
-                        return self.input_after_clipboard(app, input);
-                    }
-                    self.page_input(app, input);
-                    return if entered { self.read_clipboard() } else { Task::none() };
                 }
                 self.page_input(app, input);
             }
             Message::KeyReleased(code) => self.page_input(app, engine::Input::Key { code, pressed: false }),
-            Message::Clipboard(text) => {
-                if let Some(text) = text
-                    && self.tab().page == Page::Web
-                    && app.page_clipboard.as_ref() != Some(&text)
-                {
-                    self.send_active(app, Command::Clipboard(text.to_string()));
-                    app.page_clipboard = Some(text);
-                }
-                self.flush_input(app);
-            }
-            Message::WindowFocus(true) if self.page_focused => return self.read_clipboard(),
+            Message::ModifiersChanged => direct::return_modifiers(),
             Message::WindowFocus(true) => {}
-            Message::WindowFocus(false) => self.release_keys(app),
+            Message::WindowFocus(false) => direct::release_all(),
             // Closes the page's menus; a press on the page is the engine's to judge.
             Message::ControlsPressed => {
                 // On Windows the page's popups are windows of its own, of which only extensions' do not close by themselves.
@@ -2801,6 +2768,7 @@ impl Browser {
             }
             Message::ClosePopup => {
                 self.popup = None;
+                (self.tab_menu, self.field_menu) = (None, None);
                 app.quit_asked = false;
             }
             Message::UseEngine(engine) => {
@@ -2922,7 +2890,7 @@ impl Browser {
 
             Message::FindOpen => {
                 if self.tab().page == Page::Web && self.tab().engine.finds() {
-                    self.unfocus_page(app);
+                    self.unfocus_page();
                     self.find.get_or_insert(Find { query: String::new(), matches: 0, active: 0 });
                     return Task::batch([self.focus(FIND), self.select_all(FIND)]);
                 }
@@ -3171,7 +3139,7 @@ impl Browser {
             Shortcut::Tab(i) => index(i),
             Shortcut::LastTab => index(n - 1),
             Shortcut::FocusAddress => {
-                self.unfocus_page(app);
+                self.unfocus_page();
                 self.address_pending = Some(false);
                 return self.focus_address();
             }
@@ -3179,8 +3147,8 @@ impl Browser {
             Shortcut::Forward => Some(Message::Forward),
             Shortcut::Reload => Some(Message::Reload),
             Shortcut::Escape => {
-                if self.tab_menu.is_some() {
-                    self.tab_menu = None;
+                if self.tab_menu.is_some() || self.field_menu.is_some() {
+                    (self.tab_menu, self.field_menu) = (None, None);
                     None
                 } else if self.fullscreen {
                     Some(Message::ToggleFullscreen)
@@ -3344,12 +3312,23 @@ fn shortcuts(event: iced::Event, status: iced::event::Status, window: window::Id
         }
         iced::Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => {
             direct::CTRL.store(m.command(), std::sync::atomic::Ordering::Relaxed);
-            direct::modifiers(m);
+            if !direct::modifiers(m) {
+                direct::queued();
+                return Some(Message::ModifiersChanged);
+            }
         }
         iced::Event::Mouse(iced::mouse::Event::ButtonPressed(_)) if direct::over_controls(window) => {
             return Some(Message::ControlsPressed);
         }
-        iced::Event::Window(window::Event::Focused) => return Some(Message::WindowFocus(true)),
+        // Beside every menu. (With the left button they notice it themselves.)
+        iced::Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Right)) if status == iced::event::Status::Ignored => {
+            return Some(Message::ClosePopup);
+        }
+        iced::Event::Window(window::Event::Focused) => {
+            // Whatever happened before: nothing is down for a page that the user has not pressed in this window.
+            direct::release_all();
+            return Some(Message::WindowFocus(true));
+        }
         iced::Event::Window(window::Event::Unfocused) => return Some(Message::WindowFocus(false)),
         iced::Event::Window(window::Event::Resized(size)) => return Some(Message::WindowSize(size)),
         iced::Event::Keyboard(keyboard::Event::KeyReleased { physical_key, .. }) => {
@@ -3368,17 +3347,12 @@ fn shortcuts(event: iced::Event, status: iced::event::Status, window: window::Id
             if status == iced::event::Status::Ignored {
                 let code = keys::evdev(physical_key);
                 let text = text.filter(|t| t.chars().all(|c| !c.is_control()) && !m.command() && !m.alt());
-                // Ctrl+V, Ctrl+Shift+V, Shift+Insert.
-                let paste = (m.command() && code == Some(47)) || (m.shift() && code == Some(110));
                 // The engine repeats held keys itself; `key` drops the repeats.
-                if !paste && code.is_some_and(|code| direct::key(window, code, true)) {
+                if code.is_some_and(|code| direct::key(window, code, true)) {
                     return None;
                 }
-                if paste {
-                    direct::pause();
-                }
                 direct::queued();
-                return Some(Message::Unclaimed { code, text: text.map(|t| t.to_string()), repeat, paste });
+                return Some(Message::Unclaimed { code, text: text.map(|t| t.to_string()), repeat });
             }
         }
         _ => {}

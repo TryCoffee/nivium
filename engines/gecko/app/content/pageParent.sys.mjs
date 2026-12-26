@@ -22,6 +22,9 @@ export class NiviumPageParent extends JSWindowActorParent {
       case "Open":
         view.newTab(data.url, data.behind);
         break;
+      case "Follow":
+        this.browsingContext.fixupAndLoadURIString(data, { triggeringPrincipal: this.manager.documentPrincipal });
+        break;
       case "Menu":
         this.#menu(view, data);
         break;

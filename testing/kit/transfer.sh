@@ -9,7 +9,7 @@ EDIT="move 200 420; click; wait 300"; TEXT="move 200 970; click; wait 300"; DROP
 PICTURE="120 688"; LINK="108 824"
 PASTE="ctrl 47"; COPY="ctrl 46"; DOWN="key 108"
 CFG=http; COPYPIC="$DOWN; $DOWN; $DOWN"
-case "$ENGINE" in Gecko) CFG=gecko COPYPIC="$DOWN; $DOWN";; Ladybird) CFG=lady;; Servo) CFG=servo;; esac
+case "$ENGINE" in Gecko) CFG=gecko COPYPIC="$DOWN; $DOWN";; Ladybird) CFG=lady;; esac
 SELECT="move 150 884; click; click; click; wait 400"   # the words: a triple click selects their paragraph
 OTHER="1900 700"   # wayclient's window: sway puts it on the right
 T() { echo "$U/transfer.html"; }

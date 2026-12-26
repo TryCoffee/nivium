@@ -54,9 +54,6 @@ function receive(message) {
     case "CancelDownload":
       services.cancelDownload(value);
       return;
-    // Pages have the clipboard from the browser's compositor.
-    case "Clipboard":
-      return;
     case "Open":
       tabs.add(value);
       return;

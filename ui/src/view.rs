@@ -3,6 +3,7 @@
 use crate::content::{Hole, Page as PageProgram};
 use crate::downloads::State;
 use crate::engine::{Answer, Ask, DialogKind, EngineKind, ExtensionIcon, Manage, MenuItem, Permission};
+use crate::field::field;
 use crate::glass::{self, Glass, Opening};
 use crate::icons::Icon;
 use crate::settings::{self, Drm, SearchEngine, StartPicture, ThemeChoice, WebsiteTheme};
@@ -325,7 +326,7 @@ impl Browser {
         for e in extensions.iter().filter(|e| e.on && e.button && !app.settings.unpinned.contains(&e.id)) {
             let state = tab.buttons.get(&e.id);
             let lit = here && state.is_none_or(|s| s.on);
-            let face = container(extension_icon(look, state.and_then(|s| s.icon.as_ref()).or(e.icon.as_ref()), 18.0, lit)).center(30.0);
+            let face = container(extension_icon(look, state.and_then(|s| s.dark.as_ref().filter(|_| look.dark).or(s.icon.as_ref())).or(e.icon.as_ref()), 18.0, lit)).center(30.0);
             let badge = state.and_then(|s| s.badge.as_ref()).filter(|_| here).map(|b| {
                 let color = |[r, g, b, a]: [u8; 4]| iced::Color::from_rgba8(r, g, b, a as f32 / 255.0);
                 container(container(text(&b.text).size(9).color(color(b.front)).wrapping(text::Wrapping::None)).padding([0, 3]).style(look.bar(color(b.back))))
@@ -427,6 +428,11 @@ impl Browser {
         groups
     }
 
+    /// A text field of ours, with its menu.
+    pub fn with_menu<'a>(&'a self, name: &'static str, value: &str, input: iced::widget::TextInput<'a, Message>, look: Look) -> Element<'a, Message> {
+        field(self.id, name, value, input, look, self.field_menu.as_ref(), None)
+    }
+
     fn address_field<'a>(&'a self, app: &'a Shared, look: Look) -> Element<'a, Message> {
         let tab = self.tab();
         let web = tab.page == Page::Web;
@@ -438,12 +444,14 @@ impl Browser {
             (None, Page::NewTab) => "",
         };
         let input = text_input(app.settings.search.placeholder(), value)
-            .id(ADDRESS)
             .on_input(Message::AddressEdited)
             .on_submit(Message::AddressSubmitted)
             .size(14)
             .padding(Padding { top: 6.0, right: 4.0, bottom: 6.0, left: 4.0 })
             .style(look.bare_input());
+        // Shown short, copied in full.
+        let whole = (web && !editing).then_some((tab.shown.as_str(), tab.url.as_str()));
+        let input = field(self.id, ADDRESS, value, input, look, self.field_menu.as_ref(), whole);
 
         let lead: Element<'_, Message> = if web && !editing {
             let pill = button(row![text(tab.engine.name()).size(12), icon(Icon::Down, look.engine(tab.engine), 11.0)].spacing(4).align_y(Alignment::Center))
@@ -471,7 +479,7 @@ impl Browser {
 
         let shield: Element<'_, Message> = if web {
             let allowed = tab.site().is_some_and(|s| app.settings.trackers_allowed.contains(&s));
-            let on = app.settings.block_trackers && !allowed && tab.engine.blocks_trackers() && blocker::ready();
+            let on = app.settings.block_trackers && !allowed && blocker::ready();
             let badge: Element<'_, Message> = if on && tab.blocked > 0 {
                 text(tab.blocked.to_string()).size(11).color(look.muted).boxed()
             } else {
@@ -545,7 +553,7 @@ impl Browser {
         }
         let clear = button(text("Clear all history").size(12)).padding(Padding::from([5, 10])).style(look.row(false)).on_press(Message::ForgetHistory);
         let note = if app.settings.clear_on_exit { "Cleared when the browser closes (Settings)." } else { "Kept on this computer only." };
-        library(look, Category::History.name(), "Search history", note, &self.places_query, list, Some(clear.boxed()))
+        library(self, look, Category::History.name(), "Search history", note, &self.places_query, list, Some(clear.boxed()))
     }
 
     fn filters_page<'a>(&'a self, app: &'a Shared, look: Look) -> Element<'a, Message> {
@@ -554,7 +562,7 @@ impl Browser {
             list = list.push(part.element());
         }
         let note = if app.settings.block_trackers { "Each list makes pages a little slower to check: choose what you need. They are fetched from those who keep them, and renewed by themselves." } else { "Tracker blocking is off in Settings: no list is in use." };
-        library(look, Category::Filters.name(), "Search filter lists", note, &self.places_query, list, None)
+        library(self, look, Category::Filters.name(), "Search filter lists", note, &self.places_query, list, None)
     }
 
     /// The lists that fit the query (all for none), then the user's own.
@@ -604,6 +612,7 @@ impl Browser {
             ));
         }
         let typed = text_input("Address of a list (https://...), or a rule such as  example.com##.banner", &self.filter_typed).on_input(Message::FilterEdited).on_submit(Message::AddFilter).size(13).padding(9).style(look.input());
+        let typed = self.with_menu("filter", &self.filter_typed, typed, look);
         let add = button(text("Add").size(13)).padding(Padding::from([8, 14])).style(look.row(false)).on_press(Message::AddFilter);
         parts.push(Part::Other(container(row![typed, add].spacing(8).align_y(Alignment::Center)).padding(Padding::from([4, 12])).boxed()));
         parts
@@ -758,6 +767,7 @@ impl Browser {
             Err(why) => text(format!("Passwords cannot be saved: {why}.")).size(12).color(look.danger).boxed(),
         };
         let search = text_input("Search passwords", &self.passwords_query).on_input(Message::PasswordsQuery).size(14).padding(10).style(look.input());
+        let search = self.with_menu("search-passwords", &self.passwords_query, search, look);
         let mut list = column![].spacing(2);
         for l in &all {
             let shown = self.password_shown.as_ref().is_some_and(|(o, n)| *o == l.origin && *n == l.username);
@@ -788,7 +798,7 @@ impl Browser {
     }
 
     /// alert() and its like: clearly the page's words, not ours.
-    fn page_dialog<'a>(&self, look: Look, tab: &Tab, dialog: &'a PageDialog) -> Element<'a, Message> {
+    fn page_dialog<'a>(&'a self, look: Look, tab: &Tab, dialog: &'a PageDialog) -> Element<'a, Message> {
         let site = tab.site().unwrap_or_else(|| "This page".into());
         if let DialogKind::Leave { reload } = dialog.kind {
             let (title, go) = match (tab.closes(), reload) {
@@ -820,16 +830,13 @@ impl Browser {
         ]
         .spacing(10);
         if matches!(dialog.kind, DialogKind::Prompt(_)) {
-            body = body.push(
-                text_input("", &dialog.text)
-                    .id(DIALOG)
-                    .on_input(Message::DialogText)
-                    .on_submit(Message::DialogDone(dialog.id, true))
-                    .size(14)
-                    .padding(8)
-                    .style(look.input())
-                    .boxed(),
-            );
+            let answer = text_input("", &dialog.text)
+                .on_input(Message::DialogText)
+                .on_submit(Message::DialogDone(dialog.id, true))
+                .size(14)
+                .padding(8)
+                .style(look.input());
+            body = body.push(self.with_menu(DIALOG, &dialog.text, answer, look));
         }
         let choice = |label: &'static str, ok: bool| {
             button(text(label).size(13)).padding(Padding { top: 6.0, right: 16.0, bottom: 6.0, left: 16.0 }).on_press(Message::DialogDone(dialog.id, ok))
@@ -872,12 +879,12 @@ impl Browser {
         let private = self.tab().private;
         let (width, height) = (self.size.width - if s.side_tabs { if s.side_slim { settings::NARROW } else { s.side_width } } else { 0.0 }, self.size.height);
         let search = text_input(s.search.placeholder(), self.editing.as_deref().unwrap_or(""))
-            .id(NEW_TAB_SEARCH)
             .on_input(Message::AddressEdited)
             .on_submit(Message::AddressSubmitted)
             .size(17)
             .padding(Padding::from([16, 20]))
             .style(look.input_over());
+        let search = self.with_menu(NEW_TAB_SEARCH, self.editing.as_deref().unwrap_or(""), search, look);
         let search = glass::if_glass(look, |dark| Glass::menu(dark).raised(dark, 0.3), 18.0, search);
         let offers = (self.editing.is_some() && !self.offers.is_empty()).then(|| self.offers_list(app, look, 640.0));
 
@@ -1071,8 +1078,11 @@ impl Browser {
             text(problem).size(14).color(look.danger)
         } else if connection.is_some_and(|c| c.mixed) {
             text("Parts of this page are not encrypted: others on the network can read or change them").size(14).color(look.danger)
-        } else if tab.url.starts_with("https://") {
+        } else if connection.is_some() {
             text("The connection to this site is encrypted").size(14)
+        } else if tab.url.starts_with("https://") {
+            // Nothing told by the engine: no page yet, an error, or Ladybird, which never says.
+            text("This address only loads over an encrypted connection").size(14)
         } else {
             text("This page comes from your own computer").size(14)
         };
@@ -1103,7 +1113,7 @@ impl Browser {
             row![text(label).size(12).color(look.muted).width(90), text(value).size(12).width(Fill).wrapping(text::Wrapping::WordOrGlyph)].spacing(8).boxed()
         };
         let Some(site) = connection.chain.first() else {
-            return fact("Encryption", connection.protocol.clone());
+            return if connection.protocol.is_empty() { space().boxed() } else { fact("Encryption", connection.protocol.clone()) };
         };
         let when = match site.days_left {
             ..0 => format!("{} (expired)", site.until),
@@ -1140,9 +1150,6 @@ impl Browser {
         let tab = self.tab();
         let site = tab.site().unwrap_or_default();
         let allowed = app.settings.trackers_allowed.contains(&site);
-        if !tab.engine.blocks_trackers() {
-            return popup_box(look, text(format!("No tracker blocking in {} yet", tab.engine.name())).size(14), 320.0);
-        }
         let header = if !app.settings.block_trackers {
             text("Tracker blocking is off in Settings").size(14)
         } else if allowed {
@@ -1277,15 +1284,15 @@ impl Browser {
         } else {
             format!("{} of {}", find.active, find.matches)
         };
+        let query = text_input("Find in page", &find.query)
+            .on_input(Message::FindEdited)
+            .on_submit(Message::FindNext(true))
+            .size(13)
+            .padding(7)
+            .width(220)
+            .style(look.input());
         let bar = row![
-            text_input("Find in page", &find.query)
-                .id(FIND)
-                .on_input(Message::FindEdited)
-                .on_submit(Message::FindNext(true))
-                .size(13)
-                .padding(7)
-                .width(220)
-                .style(look.input()),
+            self.with_menu(FIND, &find.query, query, look),
             text(count).size(12).color(look.muted).width(72),
             icon_button(look, Icon::Up, 15.0).on_press(Message::FindNext(false)),
             icon_button(look, Icon::Down, 15.0).on_press(Message::FindNext(true)),
@@ -1304,6 +1311,7 @@ impl Browser {
         let mut side = column![].spacing(2);
         if !narrow {
             let search = text_input("Search settings", &self.settings_query).on_input(Message::SettingsQuery).size(13).padding(8).style(look.input());
+            let search = self.with_menu("search-settings", &self.settings_query, search, look);
             side = side.push(container(search).padding(Padding { bottom: 10.0, ..Padding::ZERO }).boxed());
         }
         for c in Category::ALL {
@@ -1639,8 +1647,9 @@ fn extension_icon<'a>(look: Look, which: Option<&ExtensionIcon>, size: f32, lit:
 }
 
 /// A category that is a list with a search of its own.
-pub fn library<'a>(look: Look, title: &'static str, placeholder: &'static str, note: &'static str, query: &'a str, list: iced::widget::Column<Element<'a, Message>>, extra: Option<Element<'a, Message>>) -> Element<'a, Message> {
+pub fn library<'a>(browser: &'a Browser, look: Look, title: &'static str, placeholder: &'static str, note: &'static str, query: &'a str, list: iced::widget::Column<Element<'a, Message>>, extra: Option<Element<'a, Message>>) -> Element<'a, Message> {
     let search = text_input(placeholder, query).on_input(Message::PlacesQuery).size(14).padding(10).style(look.input());
+    let search = browser.with_menu("search-places", query, search, look);
     let head = row![column![text(title).size(24), text(note).size(12).color(look.muted)].spacing(4).width(Fill)].push(extra.unwrap_or_else(|| space().boxed())).align_y(Alignment::Center);
     column![head, search, container(list).padding(8).width(Fill).style(look.card())].spacing(16).width(Fill.max(820)).boxed()
 }

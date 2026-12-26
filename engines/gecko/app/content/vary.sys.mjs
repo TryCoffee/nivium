@@ -48,6 +48,15 @@ function noise(seed, samples) {
   }
 }
 
+/** The engine's own pages (a warning, an error) have none, and asking throws. */
+function hostOf(principal) {
+  try {
+    return principal?.host ?? "";
+  } catch {
+    return "";
+  }
+}
+
 export class NiviumVaryChild extends JSWindowActorChild {
   handleEvent({ target: document }) {
     const window = document.defaultView;
@@ -60,7 +69,7 @@ export class NiviumVaryChild extends JSWindowActorChild {
     while (within && !within.cookieJarSettings?.partitionKey) {
       within = within.defaultView?.browsingContext.embedderElement?.ownerDocument;
     }
-    const values = forSite(within?.cookieJarSettings.partitionKey, principal.isContentPrincipal ? principal.host : principal.precursorPrincipal?.host ?? "");
+    const values = forSite(within?.cookieJarSettings.partitionKey, hostOf(principal.isContentPrincipal ? principal : principal.precursorPrincipal));
     if (values) {
       vary(window, values);
     }
@@ -79,7 +88,7 @@ export function watchWorkers() {
         return;
       }
       const site = worker.window?.document.cookieJarSettings?.partitionKey || principal.originAttributes.partitionKey || `(${principal.scheme},${principal.baseDomain})`;
-      const values = forSite(site, principal.host);
+      const values = forSite(site, hostOf(principal));
       if (values?.threads) {
         worker.initialize(`chrome://nivium/content/worker.js?${values.threads}`);
       }

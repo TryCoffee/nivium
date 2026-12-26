@@ -1,5 +1,5 @@
 // What the browser and an engine's helper process tell each other: one JSON message per line, on the
-// helper's standard input and output. Both sides include this file.
+// helper's standard input and output. The helpers: engines/gecko, and UI/Qt/BrowserHelper.cpp in our Ladybird.
 //
 // Pages themselves do not go this way. A helper is a Wayland client of the browser's own compositor:
 // one window per view, with the app id "browser-view-N". Input comes to it there, too. On macOS there is no such
@@ -42,8 +42,6 @@ pub enum ToHelper {
     /// Hidden views must not draw: nobody takes their frames.
     Visible(u64, bool),
     Close(u64),
-    /// The desktop's clipboard text.
-    Clipboard(String),
     /// Whether pages should be dark.
     Dark(bool),
     /// Fetch everything over https, except from this computer and its network.
@@ -103,9 +101,9 @@ pub enum FromHelper {
     History { view: u64, back: bool, forward: bool },
     /// `behind`: the tab on screen stays.
     NewTab { view: u64, url: String, behind: bool },
-    Copied(u64, String),
-    /// How the page is encrypted: the protocol, and the certificates (hexadecimal), the site's first.
-    Connection { view: u64, protocol: String, chain: Vec<String> },
+    /// How the page is encrypted: the protocol, and the certificates (hexadecimal), the site's first. `mixed`: parts of it
+    /// are not. `problem`: what is wrong.
+    Connection { view: u64, protocol: String, chain: Vec<String>, mixed: bool, problem: Option<Problem> },
     /// Where the link under the pointer leads, or nothing.
     Link(u64, String),
     /// How many hosts were blocked on the page.
@@ -138,8 +136,9 @@ pub enum FromHelper {
     Activate(u64),
     /// Which extensions there are.
     Extensions(Vec<Extension>),
-    /// How an extension's button looks while this view is on screen. `icon`: a PNG, hexadecimal.
-    Button { view: u64, extension: String, title: String, icon: Option<String>, badge: Option<Badge>, on: bool },
+    /// How an extension's button looks while this view is on screen. `icon`: a PNG, hexadecimal; `dark`: another one for a
+    /// dark toolbar.
+    Button { view: u64, extension: String, title: String, icon: Option<String>, dark: Option<String>, badge: Option<Badge>, on: bool },
     /// An extension's popup over the page opened, or closed.
     Popup(u64, bool),
     /// A menu, dialog or picker has become pointless.
@@ -157,6 +156,14 @@ pub enum DialogKind {
     Prompt(String),
     /// Not the page's: about an extension. Without `no` it only tells.
     Question { title: String, yes: String, no: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Problem {
+    /// The site's certificate is not in order: the engine shows a warning in its place, or the user went on.
+    Certificate,
+    /// The page did not load.
+    NotLoaded,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

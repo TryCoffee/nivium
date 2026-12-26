@@ -1,6 +1,6 @@
 #!/bin/bash
 # What a fingerprinting script sees: a site twice in one run, after a restart, another site, and without
-# the protection. usage: [WORK=dir] [B=browser] [ENGINE=Servo|Gecko|Ladybird] fingerprint.sh
+# the protection. usage: [WORK=dir] [B=browser] [ENGINE=Gecko|Ladybird] fingerprint.sh
 . "$(dirname "$(realpath "$0")")/lib.sh"; serve; trap unserve EXIT
 E=$(tr A-Z a-z <<< "${ENGINE:-plain}"); [ "$E" = chromium ] && E=plain; [ "$E" = ladybird ] && E=lady; d="default_engine = \"${ENGINE:-Chromium}\"\n"
 config bare "${d}resist_fingerprinting = false\n"; config excepted "${d}fingerprinting_allowed = [\"sub.news.localhost\"]\n"

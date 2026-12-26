@@ -6,6 +6,8 @@ ChromeUtils.defineESModuleGetters(lazy, {
   SelectionUtils: "resource://gre/modules/SelectionUtils.sys.mjs",
 });
 
+const MAC = Services.appinfo.OS === "Darwin";
+
 export class NiviumPageChild extends JSWindowActorChild {
   handleEvent(event) {
     switch (event.type) {
@@ -62,16 +64,19 @@ export class NiviumPageChild extends JSWindowActorChild {
     }, 50);
   }
 
-  /** Middle click, Ctrl+click: a tab behind this one. */
+  /** Middle click, Ctrl+click (Cmd on a Mac): a tab behind this one. */
   #click(event) {
     const { composedTarget } = event;
     if (event.defaultPrevented || !event.isTrusted || composedTarget.isContentEditable) {
       return;
     }
     const [href, , principal] = lazy.BrowserUtils.hrefAndLinkNodeForClickEvent(event);
-    if (href && (event.button === 1 || (event.button === 0 && (event.ctrlKey || event.metaKey || event.shiftKey))) && this.#may(href, principal)) {
+    const elsewhere = event.button === 1 || (event.button === 0 && ((MAC ? event.metaKey : event.ctrlKey) || event.shiftKey));
+    // The engine follows no link while the Super key is down.
+    const here = !elsewhere && !MAC && event.button === 0 && event.metaKey && !event.altKey;
+    if (href && (elsewhere || here) && this.#may(href, principal)) {
       event.preventDefault();
-      this.sendAsyncMessage("Open", { url: href, behind: !event.shiftKey });
+      this.sendAsyncMessage(...(here ? ["Follow", href] : ["Open", { url: href, behind: !event.shiftKey }]));
     }
   }
 

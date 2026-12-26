@@ -25,7 +25,8 @@ export const actions = new Map();
 /** Address -> PNG, hexadecimal; buttons change theirs often, between the same few. */
 const pictures = new Map();
 async function pictureOf(url) {
-  if (!url) {
+  // For those without an icon the browser has one that fits its colours.
+  if (!url || url === lazy.ExtensionParent.IconDetails.DEFAULT_ICON) {
     return null;
   }
   if (!pictures.has(url)) {
@@ -68,15 +69,16 @@ async function tellButtons() {
         continue;
       }
       const { icon, ...look } = action.look(view);
-      const address = icon && lazy.ExtensionParent.IconDetails.getPreferredIcon(icon, extension, 32).icon;
-      const now = JSON.stringify([look, address]);
+      const best = icon && lazy.ExtensionParent.IconDetails.getPreferredIcon(icon, extension, 32).icon;
+      const [address, inDark] = best?.light ? [best.light, best.dark] : [best, null];
+      const now = JSON.stringify([look, address, inDark]);
       if (view.buttons.get(extension.id) === now) {
         continue;
       }
       view.buttons.set(extension.id, now);
-      const png = await pictureOf(address);
+      const png = await pictureOf(address), dark = await pictureOf(inDark);
       if (view.browser && view.buttons.get(extension.id) === now) {
-        tell("Button", { view: view.id, extension: extension.id, icon: png, ...look });
+        tell("Button", { view: view.id, extension: extension.id, icon: png, dark, ...look });
       }
     }
   }

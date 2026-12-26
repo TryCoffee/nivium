@@ -5,7 +5,8 @@ import { tabs } from "chrome://nivium/content/tabs.sys.mjs";
 import * as fullscreen from "chrome://nivium/content/fullscreen.sys.mjs";
 import * as rules from "chrome://nivium/content/rules.sys.mjs";
 
-const { STATE_START, STATE_STOP, STATE_IS_NETWORK, STATE_BLOCKED_TRACKING_CONTENT } = Ci.nsIWebProgressListener;
+const { STATE_START, STATE_STOP, STATE_IS_NETWORK, STATE_BLOCKED_TRACKING_CONTENT, LOCATION_CHANGE_ERROR_PAGE } = Ci.nsIWebProgressListener;
+const MIXED = Ci.nsIWebProgressListener.STATE_LOADED_MIXED_ACTIVE_CONTENT | Ci.nsIWebProgressListener.STATE_LOADED_MIXED_DISPLAY_CONTENT;
 const PROGRESS = Ci.nsIWebProgress.NOTIFY_STATE_NETWORK | Ci.nsIWebProgress.NOTIFY_STATE_WINDOW | Ci.nsIWebProgress.NOTIFY_LOCATION;
 const PROTOCOLS = ["SSL 3", "TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"];
 const system = Services.scriptSecurityManager.getSystemPrincipal();
@@ -422,6 +423,10 @@ export class View {
       this.#forget();
     }
     tell("Url", [this.id, location.spec]);
+    if (flags & LOCATION_CHANGE_ERROR_PAGE) {
+      const problem = this.browser.documentURI?.spec.startsWith("about:certerror") ? "Certificate" : "NotLoaded";
+      tell("Connection", { view: this.id, protocol: "", chain: [], mixed: false, problem });
+    }
     this.#tellHistory();
     // A page brought back from memory has its title already, and announces none.
     if (this.browser.contentTitle) {
@@ -442,12 +447,14 @@ export class View {
   }
 
   onSecurityChange() {
-    const info = this.browser.securityUI?.secInfo;
+    const { secInfo: info, state } = this.browser.securityUI ?? {};
     if (!info) {
       return;
     }
     const chain = info.succeededCertChain.length ? info.succeededCertChain : info.failedCertChain;
-    tell("Connection", { view: this.id, protocol: PROTOCOLS[info.protocolVersion] ?? "TLS", chain: chain.map(c => hex(c.getRawDER())) });
+    // The user may have gone on past the engine's warning.
+    const problem = info.overridableErrorCategory === Ci.nsITransportSecurityInfo.ERROR_UNSET ? null : "Certificate";
+    tell("Connection", { view: this.id, protocol: PROTOCOLS[info.protocolVersion] ?? "TLS", chain: chain.map(c => hex(c.getRawDER())), mixed: !!(state & MIXED), problem });
   }
 
   onContentBlockingEvent(progress, request, event) {

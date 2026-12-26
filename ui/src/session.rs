@@ -186,9 +186,9 @@ mod tests {
         let many: Vec<_> = (0..12).map(|i| vec![tab(&format!("https://{i}.example/"))]).collect();
         let data = serde_json::to_vec(&serde_json::json!({ "windows": Vec::<Vec<Saved>>::new(), "closed": &many[2..] })).unwrap();
         assert_eq!(was(&data, true), Kept { windows: vec![], closed: many[2..].to_vec() });
-        // Written by a version with one window.
+        // Written by a version with one window, and with an engine that is gone.
         let old = br#"[{"url":"https://a.example/","engine":"Servo","pinned":true}]"#;
-        assert_eq!(was(old, true).windows, vec![vec![Saved { url: "https://a.example/".into(), engine: EngineKind::Servo, pinned: true }]]);
+        assert_eq!(was(old, true).windows, vec![vec![Saved { url: "https://a.example/".into(), engine: EngineKind::Chromium, pinned: true }]]);
         assert_eq!(was(b"[]", true), Kept::default());
         assert_eq!(was(br#"{"windows":[[],[]]}"#, true), Kept::default());
         assert_eq!(was(b"nonsense", true), Kept::default());

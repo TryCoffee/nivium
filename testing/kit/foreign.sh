@@ -1,6 +1,6 @@
 #!/bin/bash
 # Cookies and storage of sites embedded in a page, on the second visit. usage: [WORK=dir] [B=browser] foreign.sh ENGINE
-. "$(dirname "$(realpath "$0")")/lib.sh"; serve; trap unserve EXIT; e=${1:-Servo}
+. "$(dirname "$(realpath "$0")")/lib.sh"; serve; trap unserve EXIT; e=${1:-Gecko}
 config one "default_engine = \"$e\"\n"; config two "default_engine = \"$e\"\ntrackers_allowed = [\"sub.news.localhost\"]\n"
 for c in one two; do rm -rf "$WORK/data-3"; mkdir -p "$WORK/data-3/browser"; [ -d "$WORK/filters" ] && cp -r "$WORK/filters" "$WORK/data-3/browser/"
   go 3 $c "wait 7000; ctrl 16; wait 4000" $U/third.html; go 3 $c "wait 7000; ctrl 16; wait 4000" $U/third.html

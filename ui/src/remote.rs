@@ -23,7 +23,6 @@ use std::time::{Duration, Instant};
 /// The helper program of an engine, if it is installed next to the browser.
 pub fn program(engine: EngineKind) -> Option<PathBuf> {
     let name = match engine {
-        EngineKind::Servo => "browser-servo",
         EngineKind::Ladybird => "browser-ladybird",
         EngineKind::Gecko => "browser-gecko",
         EngineKind::Chromium => return None,
@@ -156,14 +155,15 @@ impl Helper {
         let chromium = crate::chromium::get().ok_or("pages cannot be shown here")?;
         let lists = crate::chromium::data_dir().with_file_name("filters");
         let folders = Folders::new().map_err(|e| e.to_string())?;
-        let mut command = crate::downloads::program(program);
-        // Servo locks itself in; the others are locked in on the way (`confined.rs`).
+        // Locked in on the way (`confined.rs`).
         #[cfg(target_os = "linux")]
-        if engine != EngineKind::Servo {
-            let program = command.get_program().to_owned();
-            command = crate::downloads::program(std::env::current_exe().map_err(|e| e.to_string())?);
-            command.arg(crate::confined::FLAG).arg(program);
-        }
+        let mut command = {
+            let mut own = crate::downloads::program(std::env::current_exe().map_err(|e| e.to_string())?);
+            own.arg(crate::confined::FLAG).arg(program);
+            own
+        };
+        #[cfg(not(target_os = "linux"))]
+        let mut command = crate::downloads::program(program);
         if private {
             command.arg("--private");
         } else {
@@ -319,13 +319,15 @@ fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe
             // Of no tab: it also goes on after its tab is closed.
             (0, Event::Download(Download { id, path, received, total, state }))
         }
-        FromHelper::Connection { view, protocol, chain } => {
-            // Servo opens no page whose certificate is not in order, nor unencrypted parts of one.
-            let connection = crate::certificate::Connection::new(protocol, None, false, chain.iter().map(|c| hex(c)));
+        FromHelper::Connection { view, protocol, chain, mixed, problem } => {
+            let problem = problem.map(|p| match p {
+                protocol::Problem::Certificate => "Not safe: this site's certificate is not in order",
+                protocol::Problem::NotLoaded => "This page did not load",
+            });
+            let connection = crate::certificate::Connection::new(protocol, problem, mixed, chain.iter().map(|c| hex(c)));
             (view, Event::Connection(Some(Box::new(connection))))
         }
         FromHelper::Link(v, address) => return crate::chromium::label::hover(ViewId(v), address),
-        FromHelper::Copied(v, text) => (v, Event::Copied(text)),
         FromHelper::Blocked(v, n) => (v, Event::Blocked(n)),
         FromHelper::Menu { view, id, at, items } => {
             let items = items
@@ -387,7 +389,10 @@ fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe
             };
             (0, Event::Extensions(engine, list.into_iter().map(known).collect()))
         }
-        FromHelper::Button { view, extension, title: _, icon, badge, on } => (view, Event::ExtensionButton(ExtensionButton { id: extension, icon: icon.map(|i| png(&i)), badge, on })),
+        FromHelper::Button { view, extension, title: _, icon, dark, badge, on } => {
+            let [icon, dark] = [icon, dark].map(|i| i.map(|i| png(&i)));
+            (view, Event::ExtensionButton(ExtensionButton { id: extension, icon, dark, badge, on }))
+        }
         FromHelper::Popup(v, true) => (v, Event::PopupOpened(EXTENSION_POPUP)),
         FromHelper::Popup(v, false) => (v, Event::PopupClosed(EXTENSION_POPUP)),
         #[cfg(target_os = "macos")]
@@ -496,7 +501,6 @@ impl Remotes {
             Command::Reload => ToHelper::Reload(v),
             Command::Zoom(zoom) => ToHelper::Zoom(v, zoom),
             Command::Visible(on) => ToHelper::Visible(v, on.is_some()),
-            Command::Clipboard(text) => ToHelper::Clipboard(text),
             Command::Pick(id, item) => ToHelper::Picked { view: v, id, item },
             Command::Reply(id, text) => ToHelper::Answered { view: v, id, text },
             Command::Close => {

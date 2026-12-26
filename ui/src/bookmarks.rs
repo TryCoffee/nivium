@@ -345,7 +345,8 @@ impl Browser {
 
     fn rename_field(&self, look: Look) -> Element<'_, Message> {
         let typed = self.bookmarks.renaming.as_ref().map_or("", |(_, n)| n.as_str());
-        let field = text_input("Name", typed).id(RENAME).on_input(|t| m(Act::Renamed(t))).on_submit(m(Act::RenameDone)).size(13).padding(7).style(look.input());
+        let field = text_input("Name", typed).on_input(|t| m(Act::Renamed(t))).on_submit(m(Act::RenameDone)).size(13).padding(7).style(look.input());
+        let field = self.with_menu(RENAME, typed, field, look);
         row![field, button(text("Done").size(13)).padding(Padding::from([7, 12])).style(look.primary()).on_press(m(Act::RenameDone))].spacing(8).align_y(Alignment::Center).padding(4).boxed()
     }
 
@@ -354,11 +355,13 @@ impl Browser {
         let Some(edit) = &self.bookmarks.edit else { return space().boxed() };
         let (all, now) = places::look(|p| (choices(p, None, true), p.bookmark(&edit.url).map(|b| b.folder)));
         let chosen = all.iter().find(|c| c.id == now && edit.new_folder.is_none()).cloned();
-        let name = text_input("Name", &edit.name).id(NAME).on_input(|t| m(Act::Name(t))).on_submit(m(Act::Done)).size(13).padding(8).style(look.input());
+        let name = text_input("Name", &edit.name).on_input(|t| m(Act::Name(t))).on_submit(m(Act::Done)).size(13).padding(8).style(look.input());
+        let name = self.with_menu(NAME, &edit.name, name, look);
         let folder = pick_list(chosen, all, Choice::to_string).on_select(|c| m(Act::Folder(c))).placeholder("New folder").text_size(13).width(Fill);
         let mut body = column![text(edit.heading).size(15), name, folder].spacing(10);
         if let Some(typed) = &edit.new_folder {
-            let field = text_input("Name of the new folder", typed).id(FOLDER_NAME).on_input(|t| m(Act::FolderName(t))).on_submit(m(Act::MakeFolder)).size(13).padding(8).style(look.input());
+            let field = text_input("Name of the new folder", typed).on_input(|t| m(Act::FolderName(t))).on_submit(m(Act::MakeFolder)).size(13).padding(8).style(look.input());
+            let field = self.with_menu(FOLDER_NAME, typed, field, look);
             body = body.push(row![field, button(text("Make").size(13)).padding(Padding::from([7, 12])).style(look.row(false)).on_press(m(Act::MakeFolder))].spacing(8).align_y(Alignment::Center).boxed());
         }
         let buttons = row![
@@ -387,7 +390,7 @@ impl Browser {
         }
         let list = column(lines).spacing(2);
         let new = button(text("New folder").size(12)).padding(Padding::from([5, 10])).style(look.row(false)).on_press(m(Act::NewFolder));
-        library(look, Category::Bookmarks.name(), "Search bookmarks", if crate::sync::view().on.is_some_and(|j| j.bookmarks) { "The same on all your computers that sync." } else { "Kept on this computer only." }, query, list, Some(new.boxed()))
+        library(self, look, Category::Bookmarks.name(), "Search bookmarks", if crate::sync::view().on.is_some_and(|j| j.bookmarks) { "The same on all your computers that sync." } else { "Kept on this computer only." }, query, list, Some(new.boxed()))
     }
 
     /// A folder's content in the settings, open folders with theirs below them.
@@ -418,7 +421,7 @@ impl Browser {
         let which = item.which();
         let small = |label: &'static str, act: Act| button(text(label).size(12)).padding(Padding::from([4, 8])).style(look.row(false)).on_press(m(act));
         let main: Element<'_, Message> = match (&self.bookmarks.renaming, item) {
-            (Some((renamed, typed)), _) if *renamed == which => text_input("Name", typed).id(RENAME).on_input(|t| m(Act::Renamed(t))).on_submit(m(Act::RenameDone)).size(13).padding(6).style(look.input()).boxed(),
+            (Some((renamed, typed)), _) if *renamed == which => self.with_menu(RENAME, typed, text_input("Name", typed).on_input(|t| m(Act::Renamed(t))).on_submit(m(Act::RenameDone)).size(13).padding(6).style(look.input()), look),
             (_, Item::Folder(f)) => {
                 let open = self.bookmarks.expanded.contains(&f.id);
                 let (pages, _) = places::look(|p| p.count(f.id));

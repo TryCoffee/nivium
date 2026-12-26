@@ -354,10 +354,18 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// Settings that cannot be read are lost, all of them.
+    #[test]
+    fn an_engine_that_is_gone() {
+        let old: Settings = toml::from_str("default_engine = \"Servo\"\nglass = true\n[site_engines]\n\"a.example\" = \"Servo\"\n\"b.example\" = \"Gecko\"\n").unwrap();
+        assert_eq!((old.default_engine, old.glass), (EngineKind::Chromium, true));
+        assert_eq!(old.site_engines.values().copied().collect::<Vec<_>>(), [EngineKind::Chromium, EngineKind::Gecko]);
+    }
+
     #[test]
     fn shared_with_other_computers() {
         let mut here = Settings { theme: ThemeChoice::Dark, glass: true, side_width: 300.0, ..Default::default() };
-        here.site_engines.insert("a.example".into(), EngineKind::Servo);
+        here.site_engines.insert("a.example".into(), EngineKind::Gecko);
         let shared = here.shared(None);
         assert!(OWN.iter().all(|own| shared.get(own).is_none()));
         // Each name in the list is a setting's.
