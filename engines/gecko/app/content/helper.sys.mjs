@@ -8,6 +8,7 @@ import * as pipe from "chrome://nivium/content/pipe.sys.mjs";
 import { tabs } from "chrome://nivium/content/tabs.sys.mjs";
 import * as extensions from "chrome://nivium/content/extensions.sys.mjs";
 import * as logins from "chrome://nivium/content/logins.sys.mjs";
+import * as protectedMedia from "chrome://nivium/content/protected.sys.mjs";
 import { print } from "chrome://nivium/content/print.sys.mjs";
 import { cancel as cancelSave, save } from "chrome://nivium/content/save.sys.mjs";
 import { register } from "chrome://nivium/content/services.sys.mjs";
@@ -57,6 +58,9 @@ function receive(message) {
       return;
     case "Fingerprinting":
       rules.fingerprinting(value.resist, value.allowed);
+      return;
+    case "ProtectedMedia":
+      protectedMedia.allow(value).catch(e => console.error("gecko: protected media:", e));
       return;
     case "Page":
     case "Address":
@@ -181,6 +185,9 @@ function receive(message) {
       break;
     case "AskAgain":
       media.forget(view.browser?.contentPrincipal, value.what);
+      if (value.what === "Protected") {
+        protectedMedia.forget(view.browser?.contentPrincipal);
+      }
       view.permissions();
       break;
     case "Files":
@@ -220,5 +227,6 @@ export function start(threads) {
   pipe.open(quit);
   services = register(pipe.tell);
   extensions.start();
+  protectedMedia.start();
   listen();
 }

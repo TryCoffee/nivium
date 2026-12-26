@@ -40,10 +40,13 @@ pref("network.captive-portal-service.enabled", false);
 pref("network.connectivity-service.enabled", false);
 pref("extensions.getAddons.cache.enabled", false);
 pref("extensions.systemAddon.update.enabled", false);
-pref("media.gmp-manager.url", "");
-pref("media.gmp-manager.updateEnabled", false);
-pref("media.gmp-provider.enabled", false);
+// Protected media (content/protected.sys.mjs): Mozilla's list is asked for it only once the user has let a site, and
+// told no more than the engine's version. The engine asks us before a page gets the keys.
+pref("media.gmp-manager.url", "https://aus5.mozilla.org/update/3/GMP/%VERSION%/%BUILD_ID%/%BUILD_TARGET%/en-US/release/default/default/default/update.xml");
 pref("media.eme.enabled", false);
+pref("media.gmp-widevinecdm.visible", true);
+pref("media.gmp-widevinecdm.enabled", true);
+pref("media.eme.require-app-approval", true);
 pref("dom.push.connection.enabled", false);
 pref("dom.push.enabled", false);
 pref("geo.enabled", false);

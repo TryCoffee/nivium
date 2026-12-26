@@ -32,8 +32,6 @@ pub struct Settings {
     /// Sites that get the true ones.
     pub fingerprinting_allowed: Vec<String>,
     pub drm: Drm,
-    /// Sites allowed to play DRM-protected media (only when `drm` is Ask).
-    pub drm_allowed: Vec<String>,
     pub clear_on_exit: bool,
     pub theme: ThemeChoice,
     /// What websites are asked to be, which may differ from the browser around them.
@@ -87,7 +85,6 @@ impl Default for Settings {
             resist_fingerprinting: true,
             fingerprinting_allowed: vec![],
             drm: Drm::Ask,
-            drm_allowed: vec![],
             clear_on_exit: false,
             theme: ThemeChoice::System,
             website_theme: WebsiteTheme::Browser,
@@ -257,7 +254,7 @@ impl std::fmt::Display for SearchEngine {
     }
 }
 
-/// Protected media (Widevine). Closed-source, so off unless the user says otherwise.
+/// Protected media (Widevine, closed software). Off until the user lets a site; with `Never`, no site may ask.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Drm {
     Ask,

@@ -66,9 +66,9 @@ impl EngineKind {
     /// One line for menus: what the engine is good for today.
     pub fn note(self) -> &'static str {
         match self {
-            EngineKind::Chromium => "Best compatibility, protected media",
+            EngineKind::Chromium => "Best compatibility",
             EngineKind::Ladybird => "Experimental, independent",
-            EngineKind::Gecko => "Experimental, from Firefox",
+            EngineKind::Gecko => "Experimental, from Firefox, protected media",
         }
     }
 }
@@ -101,6 +101,8 @@ pub enum Permission {
     Embedded,
     Files,
     Storage,
+    Protected,
+    Widevine,
 }
 
 impl Permission {
@@ -123,6 +125,8 @@ impl Permission {
             Permission::Embedded => ("Embedded cookies", "use its cookies inside this page"),
             Permission::Files => ("Files", "change the files you opened with it"),
             Permission::Storage => ("Storage", "store a lot of data on this computer"),
+            Permission::Protected => ("Protected media", "play protected video and music"),
+            Permission::Widevine => ("Widevine", "download Widevine for that, once: a closed program by Google, about 20 MB"),
         }
     }
 }
@@ -133,6 +137,8 @@ pub struct Ask {
     pub id: u64,
     pub site: String,
     pub wishes: Vec<Permission>,
+    /// Shown only once the user wants to see it.
+    pub quiet: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -372,6 +378,8 @@ pub enum Event {
     Ended { update: bool },
     /// The page uses the camera, the microphone or the screen right now, or has stopped.
     Recording(bool),
+    /// What protected media needs is being downloaded for the page, or no longer.
+    Fetching(bool),
     /// What the page's site has been given (`true`) or refused.
     Permissions(Vec<(Permission, bool)>),
     /// The page opened a dropdown or menu that the UI must draw, at this box on the page (x, y, width,

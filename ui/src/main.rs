@@ -311,6 +311,8 @@ pub struct Tab {
     pub crashed: Option<String>,
     /// Its page uses the camera, the microphone or the screen.
     pub recording: bool,
+    /// What it needs for protected media is being downloaded.
+    pub fetching: bool,
     /// Questions of its page, oldest first.
     pub asks: Vec<engine::Ask>,
     /// What its site has been given or refused.
@@ -349,6 +351,11 @@ impl Tab {
     /// Whether it comes back at the next start: pages do, private ones never.
     fn kept(&self) -> bool {
         self.page == Page::Web && !self.private
+    }
+
+    /// What its page wants to know from the user right now.
+    pub fn question(&self) -> Option<&engine::Ask> {
+        self.asks.iter().find(|a| !a.quiet)
     }
 
     /// Just opened: what it shows arrives.
@@ -638,6 +645,8 @@ pub enum Message {
     /// With OK, or cancelled.
     DialogDone(u64, bool),
     Answer(u64, engine::Answer),
+    /// The user wants to see what the page only hinted at.
+    ShowQuestion,
     ForgetPermission(engine::Permission),
 
     OpenDownload(u64),
@@ -1471,6 +1480,7 @@ impl Shared {
             block_cookies: self.settings.block_foreign_cookies,
             resist_fingerprinting: self.settings.resist_fingerprinting,
             fingerprinting_allowed: self.settings.fingerprinting_allowed.clone(),
+            protected_media: self.settings.drm == Drm::Ask,
         };
         self.engines.configure(rules);
     }
@@ -1743,6 +1753,7 @@ impl Browser {
             plain: None,
             crashed: None,
             recording: false,
+            fetching: false,
             asks: vec![],
             permissions: vec![],
             id,
@@ -2048,7 +2059,7 @@ impl Browser {
             }
             tab.engine = engine;
             (tab.menu, tab.dialog, tab.crashed, tab.painted) = (None, None, None, None);
-            (tab.recording, tab.back, tab.forward) = (false, false, false);
+            (tab.recording, tab.fetching, tab.back, tab.forward) = (false, false, false, false);
             tab.popups.clear();
             tab.buttons.clear();
             tab.asks.clear();
@@ -2188,13 +2199,13 @@ impl Browser {
         // The page lies on top of our window only while it is there and nothing of ours is over it.
         // Fullscreen: a page over all of our window would leave it unseen, and the desktop then stops
         // giving it frames (seen with sway): beneath it, the page still shows through the hole.
-        let covered = page.is_none_or(|_| tab.painted.is_none()) || drawn || offering || self.tab_menu.is_some() || self.field_menu.is_some() || self.fullscreen && !cfg!(windows) || self.update_open && app.update.is_some() || tab.login_menu.is_some() || tab.save_login.is_some() || self.popup.is_some() || self.find.is_some() || !tab.asks.is_empty() || self.side_over
+        let covered = page.is_none_or(|_| tab.painted.is_none()) || drawn || offering || self.tab_menu.is_some() || self.field_menu.is_some() || self.fullscreen && !cfg!(windows) || self.update_open && app.update.is_some() || tab.login_menu.is_some() || tab.save_login.is_some() || self.popup.is_some() || self.find.is_some() || tab.question().is_some() || self.side_over
             // True glass: our window draws the page's round corners (the Mac: the page's own window has them; Windows: ours
             // is always above).
             || app.settings.glass && cfg!(target_os = "linux");
         #[cfg(target_os = "macos")]
         chromium::compositor::GLASS.store(app.settings.glass, std::sync::atomic::Ordering::Relaxed);
-        let front = tab.asks.first().map(|a| a.id).filter(|_| tab.page == Page::Web);
+        let front = tab.question().map(|a| a.id).filter(|_| tab.page == Page::Web);
         if self.asking.map(|a| a.0) != front {
             self.asking = front.map(|id| (id, std::time::Instant::now()));
         }
@@ -2341,13 +2352,14 @@ impl Browser {
                     EngineEvent::Crashed(why) => {
                         (tab.menu, tab.dialog, tab.progress, tab.painted) = (None, None, None, None);
                         tab.asks.clear();
-                        tab.recording = false;
+                        (tab.recording, tab.fetching) = (false, false);
                         tab.crashed = Some(why);
                     }
                     EngineEvent::Closed => return self.page_closed(app, view),
                     EngineEvent::Ask(ask) => tab.asks.push(ask),
                     EngineEvent::AskOver(id) => tab.asks.retain(|a| a.id != id),
                     EngineEvent::Recording(on) => tab.recording = on,
+                    EngineEvent::Fetching(on) => tab.fetching = on,
                     EngineEvent::Permissions(list) => tab.permissions = list,
                     EngineEvent::Download(_) | EngineEvent::OpenedAgain(_) | EngineEvent::Extensions(..) | EngineEvent::Opened { .. } | EngineEvent::Rules | EngineEvent::WouldAsk(_) | EngineEvent::NewWindow(_) => {}
                     #[cfg(target_os = "macos")]
@@ -2961,6 +2973,7 @@ impl Browser {
                     self.send_active(app, Command::Answer(id, answer));
                 }
             }
+            Message::ShowQuestion => self.tab_mut().asks.iter_mut().for_each(|a| a.quiet = false),
             Message::ForgetPermission(permission) => self.send_active(app, Command::ForgetPermission(permission)),
 
             Message::OpenDownload(id) => {

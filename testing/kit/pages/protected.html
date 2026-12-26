@@ -1,0 +1,53 @@
+<!DOCTYPE html><meta charset="utf-8"><title>protected</title>
+<!-- Plays a clip that needs Widevine, from the public test files and the test licence server of Google's Shaka Player.
+     ?load: looks what there is as it loads, as many players do; ?form: does so on a page that came from a form. What happened goes to the server's list. -->
+<style>body { margin: 0; font: 20px sans-serif; background: #fff } button { display: block; width: 300px; height: 100px; font-size: 24px } video { width: 640px; height: 480px; background: #888 }</style>
+<button id="go">Play</button><video id="v" muted></video><pre id="log"></pre>
+<script>
+const FILES = "https://storage.googleapis.com/shaka-demo-assets/angel-one-widevine/";
+const LICENCE = "https://cwip-shaka-proxy.appspot.com/no_auth";
+const TYPE = 'video/mp4; codecs="avc1.42c01e"';
+const v = document.getElementById("v");
+const says = text => { document.getElementById("log").textContent += text + "\n"; document.title = text; fetch("/log", { method: "POST", body: text, keepalive: true }); };
+says("ready");
+const keys = () => navigator.requestMediaKeySystemAccess("com.widevine.alpha", [{ initDataTypes: ["cenc"], videoCapabilities: [{ contentType: TYPE, robustness: "SW_SECURE_CRYPTO" }] }]);
+
+async function play() {
+  let access;
+  const began = performance.now();
+  try {
+    access = await keys();
+  } catch (e) {
+    console.log("refused", e.message); says(`refused ${e.name} ${performance.now() - began < 1000 ? "at once" : "late"}`);
+    return;
+  }
+  says("access");
+  try {
+    const media = await access.createMediaKeys();
+    await v.setMediaKeys(media);
+    v.onencrypted = async e => {
+      v.onencrypted = null;
+      const session = media.createSession();
+      session.onmessage = async m => session.update(await (await fetch(LICENCE, { method: "POST", body: m.message })).arrayBuffer());
+      session.onkeystatuseschange = () => says("key " + [...session.keyStatuses.values()].join());
+      await session.generateRequest(e.initDataType, e.initData);
+    };
+    const source = new MediaSource();
+    v.src = URL.createObjectURL(source);
+    await new Promise(r => (source.onsourceopen = r));
+    const buffer = source.addSourceBuffer(TYPE);
+    buffer.appendBuffer(await (await fetch(FILES + "v-0144p-0100k-libx264.mp4", { headers: { Range: "bytes=0-400000" } })).arrayBuffer());
+    v.ontimeupdate = () => { if (v.currentTime > 1) { v.ontimeupdate = null; says("plays"); } };
+    await v.play();
+  } catch (e) {
+    says("failed " + e);
+  }
+}
+document.getElementById("go").onclick = play;
+if (location.search === "?load") play();
+if (location.search === "?form") {
+  // Comes back as the answer to a form.
+  const form = document.body.appendChild(document.createElement("form"));
+  form.method = "post"; form.action = "/protected.html?load"; form.submit();
+}
+</script>

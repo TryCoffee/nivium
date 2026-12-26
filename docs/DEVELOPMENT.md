@@ -183,7 +183,17 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
     look for in Firefox's window: a tab, and the boxes around the page they dock to (`view.xhtml`). Left out: a window of
     their own, performance profiles (shown on a website of Mozilla's), the view for small screens. Their menus are
     drawn in plain memory, not by the GPU: the compositor copies such popups to the desktop (`popup_picture`).
-  - Missing: location, sharing the screen, DRM.
+  - **Protected media** (`protected.sys.mjs`): Netflix, Spotify and others need Widevine, a closed module by Google.
+    Nothing is downloaded, and nobody is contacted, until the user lets the first site. Then Firefox's own code
+    (`GMPInstallManager`) gets it: a signed list of Mozilla's names the file at Google and its checksum. The list is looked
+    at again once a day, for security updates. The module runs in Firefox's sandbox for such modules. Each site has
+    to be let (`media.eme.require-app-approval` brings the engine's question to `notify.sys.mjs`). No page waits for the
+    answer: it hears "no" at once, and is loaded again after a yes, by its address if it came from a form. Many players only
+    look what there is while they load, so before the first click in a page the question is a button in the address bar
+    (`quiet`). Private tabs use the same module, but keep nothing. The switch in the settings deletes it, and what it kept
+    for sites. Firefox's own manager of such modules is replaced in `chrome.manifest`: it would ask Mozilla at every start.
+    Test: `gk_protected` in `engines.sh`, with public test files of Google's.
+  - Missing: location, sharing the screen.
 - `ui/src/outside.rs`: links for other programs (`mailto:`). An engine only says that a page wants one
   (`Event::Outside`); the browser asks each time, without a click once per page, and starts the program itself.
   Chromium: `on_before_browse`; without it the link's error page took the page's place (up to 0.4.0). Gecko: `Chooser` in
@@ -562,7 +572,7 @@ In a real page, after that fix, runs interleaved:
 
 ## Not there yet
 
-- Protected media does nothing on real pages (the UI says so).
+- Protected media plays in Gecko tabs only. Chromium would need a module and a signature of its own.
 - Trackers in WebSockets and behind a site's own subdomain (CNAME) are blocked in Chromium tabs only, not in the
   others'. WebTransport is not checked.
   Ad boxes with scrambled class names stay (wp.pl). The tab's own address is never blocked.

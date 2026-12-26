@@ -52,6 +52,7 @@ pub struct Rules {
     pub block_cookies: bool,
     pub resist_fingerprinting: bool,
     pub fingerprinting_allowed: Vec<String>,
+    pub protected_media: bool,
 }
 
 pub struct Remotes {
@@ -77,6 +78,16 @@ fn pipe(mut to: ChildStdin, engine: EngineKind) -> std::io::Result<Pipe> {
     };
     std::thread::Builder::new().name(format!("to-{}", engine.name())).spawn(write)?;
     Ok(pipe)
+}
+
+/// Tells a helper for private tabs where the module for protected media is. (Its sandbox reads this, too.)
+pub const WIDEVINE: &str = "NIVIUM_WIDEVINE";
+
+/// The newest that Gecko has downloaded.
+fn widevine(engine: EngineKind) -> Option<PathBuf> {
+    let versions = std::fs::read_dir(data_dir(engine).join("profile/gmp-widevinecdm")).ok()?;
+    let whole = versions.flatten().map(|v| v.path()).filter(|v| v.join("manifest.json").is_file());
+    whole.max_by_key(|v| v.metadata().and_then(|m| m.modified()).ok())
 }
 
 /// The origin of the login field that had the keyboard last, for each view.
@@ -197,6 +208,10 @@ impl Helper {
         let mut command = crate::downloads::program(program);
         if private {
             command.arg("--private");
+            // What the other tabs have for protected media, instead of a download for each time.
+            if let Some(module) = widevine(engine) {
+                command.env(WIDEVINE, module);
+            }
         } else {
             let data = data_dir(engine);
             std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
@@ -267,6 +282,7 @@ impl Helper {
         self.send(&ToHelper::Trackers { on: rules.block, allowed: rules.allowed.clone() });
         self.send(&ToHelper::ForeignCookies { block: rules.block_cookies, allowed: rules.allowed.clone() });
         self.send(&ToHelper::Fingerprinting { resist: rules.resist_fingerprinting, allowed: rules.fingerprinting_allowed.clone() });
+        self.send(&ToHelper::ProtectedMedia(rules.protected_media));
     }
 
     fn send(&self, message: &ToHelper) {
@@ -339,6 +355,8 @@ fn permission(wish: Wish) -> Permission {
         Wish::Camera => Permission::Camera,
         Wish::Microphone => Permission::Microphone,
         Wish::Notifications => Permission::Notifications,
+        Wish::Protected => Permission::Protected,
+        Wish::Widevine => Permission::Widevine,
     }
 }
 
@@ -393,7 +411,8 @@ fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe
             (view, Event::LoginSent { origin, username, password, update })
         }
         FromHelper::Outside { view, site, url, clicked } => (view, Event::Outside { site, url, clicked }),
-        FromHelper::Ask { view, id, site, wishes } => (view, Event::Ask(Ask { id, site, wishes: wishes.into_iter().map(permission).collect() })),
+        FromHelper::Ask { view, id, site, wishes, quiet } => (view, Event::Ask(Ask { id, site, wishes: wishes.into_iter().map(permission).collect(), quiet })),
+        FromHelper::Fetching(v, on) => (v, Event::Fetching(on)),
         FromHelper::Permissions { view, list } => (view, Event::Permissions(list.into_iter().map(|(w, given)| (permission(w), given)).collect())),
         FromHelper::Recording(v, on) => (v, Event::Recording(on)),
         #[cfg(target_os = "linux")]
@@ -649,7 +668,7 @@ impl Remotes {
                 },
             },
             Command::ForgetPermission(p) if gecko => {
-                let Some(what) = [Wish::Camera, Wish::Microphone, Wish::Notifications].into_iter().find(|w| permission(*w) == p) else { return };
+                let Some(what) = [Wish::Camera, Wish::Microphone, Wish::Notifications, Wish::Protected].into_iter().find(|w| permission(*w) == p) else { return };
                 ToHelper::AskAgain { view: v, what }
             }
             Command::FillLogin(name) if gecko => {

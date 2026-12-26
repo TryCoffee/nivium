@@ -3,6 +3,7 @@
 
 import { allowed } from "chrome://nivium/content/media.sys.mjs";
 import { tell } from "chrome://nivium/content/pipe.sys.mjs";
+import { prompt as keys } from "chrome://nivium/content/protected.sys.mjs";
 import { hex } from "chrome://nivium/content/view.sys.mjs";
 
 /** Questions the engine itself has for the user, one kind at a time. Those we do not know are refused. */
@@ -12,6 +13,10 @@ export class Prompt {
   prompt(request) {
     const types = request.types.QueryInterface(Ci.nsIArray);
     const type = types.length === 1 && types.queryElementAt(0, Ci.nsIContentPermissionType).type;
+    if (type === "media-key-system-access") {
+      keys(request);
+      return;
+    }
     const view = request.element?.view;
     // A page has to wait for a click or a key: most that ask while they load only annoy.
     if (type !== "desktop-notification" || !view?.window || request.principal.privateBrowsingId || !request.hasValidTransientUserGestureActivation) {

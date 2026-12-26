@@ -3,7 +3,7 @@
 // of permissions, so that pages that check see the truth.
 
 const CAPTURE = { Camera: "camera", Microphone: "microphone" };
-const TYPES = { ...CAPTURE, Notifications: "desktop-notification" };
+const TYPES = { ...CAPTURE, Notifications: "desktop-notification", Protected: "media-key-system-access" };
 /** Lets the engine open the camera; no permission of the user's. */
 const OPEN = "MediaManagerVideo";
 
@@ -90,8 +90,9 @@ const { perms } = Services;
 const until = principal => (principal.privateBrowsingId ? perms.EXPIRE_SESSION : perms.EXPIRE_NEVER);
 
 /** Asks the user for what is not decided yet; true if the page may have all of it. `gone`: given a function to call when
- *  the page needs no answer any more. */
-export async function allowed(view, principal, wishes, gone = () => {}) {
+ *  the page needs no answer any more. `also`: what comes with it, of which nothing is kept. `quiet`: the browser only shows
+ *  that there is a question. */
+export async function allowed(view, principal, wishes, { gone = () => {}, also = [], quiet = false } = {}) {
   const before = wishes.map(w => perms.testExactPermissionFromPrincipal(principal, TYPES[w]));
   if (before.includes(perms.DENY_ACTION)) {
     return false;
@@ -101,7 +102,7 @@ export async function allowed(view, principal, wishes, gone = () => {}) {
     return true;
   }
   const yes = await new Promise(resolve => {
-    const id = view.ask("Ask", { site: principal.host, wishes: open }, resolve);
+    const id = view.ask("Ask", { site: principal.host, wishes: [...open, ...also], quiet }, resolve);
     gone(() => {
       view.withdraw(id);
       resolve(null);
@@ -117,7 +118,7 @@ export async function allowed(view, principal, wishes, gone = () => {}) {
 }
 
 /** The view a page belongs to: a tab's own, not an extension's popup over it. */
-const viewOf = context => {
+export const viewOf = context => {
   const view = context?.top.embedderElement?.view;
   return view?.browser?.browsingContext === context?.top ? view : null;
 };
@@ -141,7 +142,7 @@ export class NiviumCaptureParent extends JSWindowActorParent {
     }
     const wishes = data.wishes.filter(w => Object.hasOwn(CAPTURE, w));
     let over;
-    const yes = wishes.length && await allowed(view, data.itself ? this.manager.documentPrincipal : page, wishes, gone => this.#gone.add((over = gone)));
+    const yes = wishes.length && await allowed(view, data.itself ? this.manager.documentPrincipal : page, wishes, { gone: gone => this.#gone.add((over = gone)) });
     this.#gone.delete(over);
     if (yes && wishes.includes("Camera")) {
       perms.addFromPrincipal(page, OPEN, perms.ALLOW_ACTION, perms.EXPIRE_SESSION);

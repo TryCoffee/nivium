@@ -244,6 +244,11 @@ export function register(tell) {
     },
   });
   ChromeUtils.registerWindowActor("NiviumCapture", { ...page, parent: { esModuleURI: `${HERE}media.sys.mjs` }, child: { esModuleURI: `${HERE}media.sys.mjs` } });
+  ChromeUtils.registerWindowActor("NiviumProtected", {
+    ...page,
+    parent: { esModuleURI: `${HERE}protected.sys.mjs` },
+    child: { esModuleURI: `${HERE}protected.sys.mjs`, observers: ["mediakeys-request"] },
+  });
   ChromeUtils.registerWindowActor("NiviumLogins", {
     messageManagerGroups: ["browsers"],
     parent: { esModuleURI: `${HERE}logins.sys.mjs` },

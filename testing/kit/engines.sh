@@ -2,7 +2,7 @@
 # Gecko and Ladybird, the engines that run as helpers: what each can do, in normal and private tabs.
 # usage: [WORK=dir] [B=browser] [JOBS=n] engines.sh. Exit code: how many failed.
 . "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"
-engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_address gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find gk_signin gk_password gk_media gk_media_frame gk_notify gk_login gk_print gk_save gk_tools visits gk_again still_chromium still_gecko outside gk_outside gk_certificate gk_extension held held_lady plain plain_lady back back_lady gk_size gk_size_glass size size_lady gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_lady lady_kept lady_private"
+engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_address gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find gk_signin gk_password gk_media gk_media_frame gk_notify gk_login gk_print gk_save gk_tools gk_protected visits gk_again still_chromium still_gecko outside gk_outside gk_certificate gk_extension held held_lady plain plain_lady back back_lady gk_size gk_size_glass size size_lady gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_lady lady_kept lady_private"
 # Every run ends by quitting: killed with the browser, Gecko aborts, which counts as a crash.
 bye="ctrl 16; gone 8"
 gk_trackers() { go a gecko "until 20 11x =(blocked|LOADED)$; wait 300; $bye" $U/trackers.html; check "Gecko: trackers blocked, also in workers and frames" "$(count '=blocked')" 9; check "Gecko: other scripts load" "$(has 'jquery)=LOADED') $(has 'own script=LOADED')" "yes yes"; }
@@ -116,6 +116,30 @@ gk_save() {   # with what belongs to it; not if the page wants the key, or the u
 }
 # Firefox's developer tools: F12, the console, their menu (closed, and docked by), "Inspect", another page and a reload meanwhile, a
 # second tab closed with its tools open; at the end the browser quits with tools open.
+# Protected media, with the real Widevine (needs the internet: 20 MB from Google, a clip and its licence). A page that looks for
+# it as it loads gets "no" at once and a button in the address bar; a click in the page brings the question. Refused, given
+# back, allowed: downloaded, loaded again, plays. After a restart the site plays at once, another one is asked for, and so is
+# each in a private tab, which uses the same download. Switched off, all of it is deleted. No download: the page stays, and the browser says so.
+gk_protected() {
+  local p="$WORK/data-a/browser/gecko/profile" other="http://other.localhost:$PORT/protected.html" m
+  config never 'default_engine = "Gecko"\ndrm = "Never"\n'
+  go a gecko "until 20 ^refused; wait 1200; shot @/quiet.raw; move 2369 65; click; wait 1300; shot @/asks.raw; move 240 274; click; wait 500; key 63; until 10 2x ^refused; wait 900; shot @/blocked.raw; move 150 140; click; until 5 3x ^refused; wait 1300; shot @/still.raw; move 196 66; click; wait 700; move 314 147; click; wait 500; key 1; wait 300; move 150 140; click; until 5 4x ^refused; wait 1300; move 309 274; click; until 40 ^plays; wait 300; $bye" "$U/protected.html?load"
+  check "Gecko: protected media: told no at once, asked, refused, given" "$(grep -v ^ready "$WORK/log" | sed 's/usable.*/usable/' | paste -sd'|')" "refused NotSupportedError at once|refused NotSupportedError at once|refused NotSupportedError at once|refused NotSupportedError at once|access|key usable|plays"
+  for m in quiet blocked; do echo "$m $(python3 "$K/screen.py" near "$WORK/$m.raw" 2424 60 button:DBDFEC none:ECEEF1)"; done > "$WORK/mark"
+  check "Gecko: a button for it in the address bar, gone once refused" "$(paste -sd' ' "$WORK/mark")" "quiet button blocked none"
+  go a gecko "until 20 ^plays; ctrl 38; wait 300; type ${other#http://}; key 28; until 20 2x ^ready; wait 900; move 150 140; click; until 5 ^refused; wait 1300; shot @/other.raw; move 309 234; click; until 10 3x ^ready; wait 900; move 150 140; click; until 15 2x ^plays; $bye" "$U/protected.html?load"
+  check "Gecko: after a restart it plays, another site has to ask" "$(count ^plays) $(count ^refused)" "2 1"
+  go a gecko "served 20 /plain.html; wait 1200; ctrlshift 49; wait 1500; type ${other#http://}; key 28; until 20 ^ready; wait 900; move 150 140; click; until 5 ^refused; wait 1300; shot @/private.raw; move 309 234; click; until 10 2x ^ready; wait 900; move 150 140; click; until 15 ^plays; $bye" $U/plain.html
+  check "Gecko: private tabs ask again" "$(count ^plays) $(count ^refused)" "1 1"
+  check "Gecko: one Widevine for all" "$(ls "$p/gmp-widevinecdm" | wc -l) $(find "$WORK/data-a" -name libwidevinecdm.so | wc -l)" "1 1"
+  go a never "until 20 ^refused; wait 1500; shot @/off.raw; $bye" "$U/protected.html?load"
+  check "Gecko: switched off: no button, Widevine and what it kept deleted" "$(python3 "$K/screen.py" near "$WORK/off.raw" 2424 60 button:DBDFEC none:ECEEF1) $(ls -d "$p/gmp" "$p/gmp-widevinecdm" 2>/dev/null | wc -l) $(grep -c gmp-widevine "$p/prefs.js")" "none 0 0"
+  go a gecko "until 20 ^refused; wait 1200; move 2369 65; click; wait 1300; move 309 274; click; until 40 ^plays; wait 300; $bye" "$U/protected.html?form"
+  check "Gecko: a page that came from a form: loaded again without sending it twice" "$(grep -c '^POST ' "$WORK/log.served") $(count ^plays)" "1 1"
+  mkdir -p "$WORK/data-b/browser/gecko/profile"; printf 'user_pref("media.gmp-manager.url", "https://127.0.0.1:9/");\nuser_pref("media.gmp-manager.allowLocalSources", false);\n' > "$WORK/data-b/browser/gecko/profile/user.js"
+  go b gecko "until 20 ^ready; wait 700; move 150 140; click; until 5 ^refused; wait 1300; move 309 274; click; wait 2500; shot @/failed.raw; key 28; wait 500; move 150 140; click; until 5 2x ^refused; $bye" $U/protected.html
+  check "Gecko: no download, no reload" "$(count ^ready)" 1
+}
 gk_tools() {
   local F12="key 88" ESC="key 1" ENTER="key 28" menu="move 2520 654; wait 300; click; wait 1200"
   go a gecko "until 20 ^tools loaded; wait 900; $F12; until 15 ^tools is part; wait 2500; move 170 654; click; wait 1500; type rep(document.title+6*7); $ENTER; until 5 tools42

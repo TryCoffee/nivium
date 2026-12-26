@@ -76,6 +76,8 @@ pub enum ToHelper {
     ForeignCookies { block: bool, allowed: Vec<String> },
     /// Protection from fingerprinting, except on these sites.
     Fingerprinting { resist: bool, allowed: Vec<String> },
+    /// Whether sites may ask to play protected video and music. If not, the module for it is deleted.
+    ProtectedMedia(bool),
     /// An entry of a [`FromHelper::Menu`] was picked, or none.
     Picked { view: u64, id: u64, item: Option<usize> },
     /// A [`FromHelper::Dialog`] was closed: with OK (and what was typed), or cancelled.
@@ -150,8 +152,11 @@ pub enum FromHelper {
     LoginFieldGone(u64),
     /// What a login form sends.
     LoginSent { view: u64, origin: String, username: String, password: String },
-    /// The page must ask the user for these. Withdrawn by [`FromHelper::Gone`].
-    Ask { view: u64, id: u64, site: String, wishes: Vec<Wish> },
+    /// The page must ask the user for these. Withdrawn by [`FromHelper::Gone`]. `quiet`: nobody has clicked in the page
+    /// yet, so that it only shows that there is a question.
+    Ask { view: u64, id: u64, site: String, wishes: Vec<Wish>, #[serde(default)] quiet: bool },
+    /// What protected media needs is being downloaded for the page, or no longer.
+    Fetching(u64, bool),
     /// What the page's site has been given (true) or refused.
     Permissions { view: u64, list: Vec<(Wish, bool)> },
     /// The page uses the camera or the microphone.
@@ -238,6 +243,10 @@ pub enum Wish {
     Camera,
     Microphone,
     Notifications,
+    /// To play protected video and music.
+    Protected,
+    /// To download the module for that first.
+    Widevine,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

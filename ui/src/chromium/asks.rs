@@ -186,7 +186,7 @@ impl Shared {
         let id = self.next_ask.fetch_add(1, Ordering::Relaxed);
         self.asks.lock().unwrap().push(Pending { id, view, reply });
         let site = url::Url::parse(origin).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_else(|| origin.to_owned());
-        self.send(view, Event::Ask(Ask { id, site, wishes }));
+        self.send(view, Event::Ask(Ask { id, site, wishes, quiet: false }));
     }
 
     fn drop_asks(&self, which: impl Fn(&Pending) -> bool) {

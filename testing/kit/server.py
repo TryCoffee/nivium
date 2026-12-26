@@ -57,7 +57,7 @@ class H(http.server.SimpleHTTPRequestHandler):
             b=b.replace(b':8123',b':%d'%server.server_port); s.send_header('Content-Length',str(len(b))); s.end_headers(); s.wfile.write(b); return
         super().do_GET()
     def do_POST(s):
-        if s.path.endswith('.html'): s.rfile.read(int(s.headers['Content-Length'])); served.write('POST '); s.do_GET(); return
+        if s.path.partition('?')[0].endswith('.html'): s.rfile.read(int(s.headers['Content-Length'])); served.write('POST '); s.do_GET(); return
         log.write(s.rfile.read(int(s.headers['Content-Length'])).decode()+'\n'); s.send_response(204); s.end_headers()
     def log_message(s,*a): pass
 server=http.server.ThreadingHTTPServer(('127.0.0.1',0 if len(sys.argv)>3 else 8123),H)

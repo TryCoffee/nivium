@@ -462,7 +462,7 @@ impl Browser {
         let lead: Element<'_, Message> = if web && !editing {
             let pill = button(row![text(tab.engine.name()).size(12), icon(Icon::Down, look.engine(tab.engine), 11.0)].spacing(4).align_y(Alignment::Center))
                 .padding(Padding { top: 3.0, right: 6.0, bottom: 3.0, left: 8.0 })
-                .style(look.pill(tab.engine))
+                .style(look.pill(look.engine(tab.engine)))
                 .on_press(Message::Toggle(Popup::Engine));
             let pill = popover(pill, (self.popup == Some(Popup::Engine)).then(|| self.engine_popup(app, look)))
                 .position(popover::Position::Bottom)
@@ -511,8 +511,22 @@ impl Browser {
         } else {
             space().boxed()
         };
+        // A page that would like to play something protected, before anybody has clicked in it.
+        let protected: Element<'_, Message> = if !web || editing {
+            space().boxed()
+        } else if tab.fetching {
+            text("Downloading Widevine\u{2026}").size(12).color(look.muted).boxed()
+        } else if tab.asks.iter().any(|a| a.quiet) {
+            button(row![icon(Icon::Play, look.accent, 11.0), text("Protected media").size(12)].spacing(4).align_y(Alignment::Center))
+                .padding(Padding { top: 3.0, right: 8.0, bottom: 3.0, left: 6.0 })
+                .style(look.pill(look.accent))
+                .on_press(Message::ShowQuestion)
+                .boxed()
+        } else {
+            space().boxed()
+        };
         let focused = editing;
-        let field = container(row![lead, input, star, shield].spacing(6).align_y(Alignment::Center))
+        let field = container(row![lead, input, protected, star, shield].spacing(6).align_y(Alignment::Center))
             .padding(Padding { top: 2.0, right: 6.0, bottom: 2.0, left: 8.0 })
             .width(Fill)
             .style(look.field(focused));
@@ -668,7 +682,7 @@ impl Browser {
                 }
                 if let Some(save) = &tab.save_login {
                     layers = layers.push(container(self.save_login_box(look, save)).align_left(Fill).padding(12).boxed());
-                } else if let Some(ask) = tab.asks.first() {
+                } else if let Some(ask) = tab.question() {
                     layers = layers.push(container(self.ask_box(look, ask)).align_left(Fill).padding(12).boxed());
                 }
                 if let Some(menu) = &tab.login_menu {
@@ -1073,14 +1087,18 @@ impl Browser {
     fn ask_box<'a>(&self, look: Look, ask: &'a Ask) -> Element<'a, Message> {
         let mut wishes = column![].spacing(4);
         for wish in &ask.wishes {
-            wishes = wishes.push(text(format!("•  {}", wish.texts().1)).size(13).boxed());
+            wishes = wishes.push(row![text("•").size(13), text(wish.texts().1).size(13).width(Fill)].spacing(8).boxed());
         }
         let answer = |label: &'static str, answer: Answer| {
             button(text(label).size(13)).padding(Padding { top: 6.0, right: 14.0, bottom: 6.0, left: 14.0 }).on_press(Message::Answer(ask.id, answer))
         };
         // Screen sharing is asked for every time, and some answers Chromium does not keep.
         let keeps = !ask.wishes.iter().any(|w| matches!(w, Permission::ShareScreen | Permission::Files | Permission::Storage));
-        let note = if keeps { "Your answer is kept. Change it under the lock in the address bar." } else { "Only this time." };
+        let note = match (keeps, self.tab().private) {
+            (true, false) => "Your answer is kept. Change it under the lock in the address bar.",
+            (true, true) => "Your answer is forgotten when you close the browser. Change it under the lock in the address bar.",
+            _ => "Only this time.",
+        };
         let body = column![
             row![
                 container(text(format!("{} wants to", ask.site)).size(14)).width(Fill),
@@ -1480,8 +1498,10 @@ impl Browser {
                     lines.push(setting(look, "Protect from fingerprinting", "Sites recognize a computer by its graphics, sound and fonts. Each gets slightly different values, new ones each time the browser starts. If a site misbehaves, switch it off there with the shield.",
                         motion::switch(look, s.resist_fingerprinting).on_toggle(|on| Message::Set(SettingChange::ResistFingerprinting(on))).boxed()));
                 }
-                lines.push(setting(look, "Protected media", "Not connected to real pages yet.",
-                    motion::switch(look, s.drm == Drm::Ask).on_toggle(|on| Message::Set(SettingChange::Drm(on))).boxed()));
+                if EngineKind::Gecko.available() {
+                    lines.push(setting(look, "Protected media", "Lets you play films and music from Netflix, Spotify and others in Gecko tabs. Each site asks. They need Widevine, a closed program by Google, which is downloaded the first time you say yes. Switching this off deletes it.",
+                        motion::switch(look, s.drm == Drm::Ask).on_toggle(|on| Message::Set(SettingChange::Drm(on))).boxed()));
+                }
                 lines.push(setting(look, "Clear data on exit", "Cookies, logins, history, cache and permission answers go when you close the browser.",
                     motion::switch(look, s.clear_on_exit).on_toggle(|on| Message::Set(SettingChange::ClearOnExit(on))).boxed()));
                 vec![(None, lines)]

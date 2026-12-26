@@ -190,9 +190,8 @@ impl Look {
     }
 
     /// The engine pill in the address field, in the engine's colour.
-    pub fn pill(self, engine: EngineKind) -> impl Fn(&Theme, button::Status) -> button::Style {
+    pub fn pill(self, c: Color) -> impl Fn(&Theme, button::Status) -> button::Style {
         move |_, status| {
-            let c = self.engine(engine);
             button::Style {
                 background: Some(c.scale_alpha(if status == button::Status::Hovered { 0.28 } else { 0.16 }).into()),
                 text_color: c,

@@ -163,6 +163,19 @@ export class View {
     }
   }
 
+  /** Loads the page again for something the browser has done, not the user: one that came from a form by its address
+   *  alone, so that nothing is sent twice, nor the user asked about it. */
+  again() {
+    const history = this.browser?.browsingContext?.sessionHistory;
+    const entry = history?.count ? history.getEntryAtIndex(history.index) : null;
+    if (!entry?.postData) {
+      this.reload();
+      return;
+    }
+    const uri = entry.URI.mutate().setRef("").finalize();
+    this.browser.loadURI(uri, { triggeringPrincipal: system, loadFlags: Ci.nsIWebNavigation.LOAD_FLAGS_REPLACE_HISTORY });
+  }
+
   get mayObject() {
     return !!this.browser && !this.browser.crashed && this.browser.hasBeforeUnload;
   }
@@ -729,7 +742,12 @@ export async function picture(window, url, principal) {
       }
       const binary = Cc["@mozilla.org/binaryinputstream;1"].createInstance(Ci.nsIBinaryInputStream);
       binary.setInputStream(stream);
-      const size = stream.available();
+      let size = 0;
+      try {
+        size = stream.available();
+      } catch {
+        // With nothing in it, it is closed already.
+      }
       size && size < 4_000_000 ? resolve([new Uint8Array(binary.readByteArray(size)), request.contentType]) : reject(size);
     });
   });

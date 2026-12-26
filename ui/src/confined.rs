@@ -39,6 +39,7 @@ pub fn run(args: Vec<OsString>) -> String {
     read.extend([("XDG_DATA_HOME", ".local/share"), ("XDG_CONFIG_HOME", ".config")].map(|(variable, usual)| {
         std::env::var_os(variable).map(PathBuf::from).unwrap_or_else(|| home.join(usual)).join("vulkan")
     }));
+    read.extend(std::env::var_os(crate::remote::WIDEVINE).map(PathBuf::from));
     let own: Vec<_> = own.iter().map(PathBuf::as_path).collect();
     let read: Vec<_> = read.iter().map(PathBuf::as_path).collect();
     if let Err(e) = confine::confine(&own, &read) {

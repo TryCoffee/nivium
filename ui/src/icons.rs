@@ -35,6 +35,7 @@ icons! {
     Minimize => r#"<path d="M6 12h12"/>"#,
     Maximize => r#"<rect x="6" y="6" width="12" height="12" rx="1"/>"#,
     Restore => r#"<rect x="6" y="9" width="9" height="9" rx="1"/><path d="M9 9V6h9v9h-3"/>"#,
+    Play => r#"<path d="M8 5l11 7-11 7z"/>"#,
     Up => r#"<path d="M6 15l6-6 6 6"/>"#,
     Down => r#"<path d="M6 9l6 6 6-6"/>"#,
     Mask => r#"<path d="M3 9c3-2 6-2 9 0 3-2 6-2 9 0-1 5-4 7-6 7-1.5 0-2.3-1.5-3-3-.7 1.5-1.5 3-3 3-2 0-5-2-6-7z"/>"#,

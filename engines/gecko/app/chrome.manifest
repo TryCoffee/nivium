@@ -3,6 +3,8 @@ content branding branding/
 locale branding en-US branding/
 resource nivium ./
 category l10n-registry 5-nivium resource://nivium/localization/{locale}/
+# In place of Firefox's own, which would ask Mozilla's server at every start.
+category addon-provider-module GMPProvider chrome://nivium/content/protected.sys.mjs
 category webextension-modules nivium chrome://nivium/content/ext/nivium.json
 category webextension-scripts c-nivium chrome://nivium/content/ext/base.js
 category webextension-scripts-addon nivium chrome://nivium/content/ext/child.js
