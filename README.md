@@ -18,7 +18,7 @@
   <img src="docs/images/hero.png" alt="Nivium's start page, its tabs opening at the side, the engine menu and the filter lists" width="100%">
 </p>
 
-- **Your engine, per site.** Chromium, Ladybird or Gecko, switched from the address bar. Nivium remembers
+- **Your engine, per site.** Chromium, Gecko or Ladybird, switched from the address bar. Nivium remembers
   your choice.
 - **Private by default.** Ads and trackers are blocked with uBlock Origin's lists, and nothing calls Google behind
   your back. Other sites' cookies are refused and pages load over HTTPS only (not in Ladybird tabs yet).
@@ -47,7 +47,7 @@ and installs the AppImage anywhere else. To remove it, end the command with `| s
 takes [one more step](docs/INSTALL.md#macos).
 
 > [!IMPORTANT]
-> **This is early software.** Ladybird and Gecko (the engine of Firefox) are experimental, as is the macOS
+> **This is early software.** Gecko (the engine of Firefox) and Ladybird are experimental, as is the macOS
 > version. A Windows version is being tested.
 
 > [!NOTE]

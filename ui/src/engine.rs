@@ -20,7 +20,7 @@ pub enum EngineKind {
 }
 
 impl EngineKind {
-    pub const ALL: [EngineKind; 3] = [EngineKind::Chromium, EngineKind::Ladybird, EngineKind::Gecko];
+    pub const ALL: [EngineKind; 3] = [EngineKind::Chromium, EngineKind::Gecko, EngineKind::Ladybird];
 
     pub fn name(self) -> &'static str {
         match self {

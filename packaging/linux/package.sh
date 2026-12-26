@@ -51,7 +51,7 @@ Section: web
 Priority: optional
 Homepage: $url
 Description: $summary
- Chromium for the sites that need it, Ladybird or Gecko where you prefer them, chosen per site;
+ Chromium for the sites that need it, Gecko or Ladybird where you prefer them, chosen per site;
  ads and trackers blocked before they load. For Linux with a Wayland desktop.
 EOF
     dpkg-deb --root-owner-group -Zzstd -z19 --build "$d" "/out/nivium_${v}_amd64.deb"

@@ -106,7 +106,7 @@ tick();
 clock.hidden = false;
 
 // The same page in another engine. Shown once by itself when it comes into sight, unless the reader is quicker.
-const stage = find(".window"), engines = ["chromium", "ladybird", "gecko"];
+const stage = find(".window"), engines = ["chromium", "gecko", "ladybird"];
 let turn = 0;
 function engine(name) {
   const on = stage.querySelector(".on"), next = stage.querySelector(`[data-engine="${name}"]`);
