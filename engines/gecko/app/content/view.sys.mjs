@@ -43,6 +43,10 @@ export class View {
   /** For a window a page has opened: what ties the two together. */
   #from = null;
   #wanted = null;
+  /** The browser has asked for another page, which has not begun to load. */
+  #going = false;
+  /** The address the browser shows. */
+  #told = "";
   #visible = true;
   #zoom = 1;
   #muted = false;
@@ -73,6 +77,7 @@ export class View {
 
   navigate(url) {
     this.#wanted = url;
+    [this.#going, this.#told] = [true, url];
     if (this.browser) {
       this.#load();
     } else if (!this.window) {
@@ -144,6 +149,9 @@ export class View {
 
   /** `fresh`: nothing kept from before is used. */
   reload(fresh) {
+    // Until the page has answered whether it may go.
+    this.reloading = true;
+    this.window?.setTimeout(() => (this.reloading = false), 1000);
     if (this.browser?.crashed) {
       this.#wanted = this.url;
       this.#load();
@@ -151,6 +159,26 @@ export class View {
       this.browser?.reloadWithFlags(Ci.nsIWebNavigation.LOAD_FLAGS_BYPASS_CACHE | Ci.nsIWebNavigation.LOAD_FLAGS_BYPASS_PROXY);
     } else {
       this.browser?.reload();
+    }
+  }
+
+  get mayObject() {
+    return !!this.browser && !this.browser.crashed && this.browser.hasBeforeUnload;
+  }
+
+  /** Tells when the page may go: at once, or once the user agrees to leave what is not saved. */
+  async askClose() {
+    let go = true;
+    if (this.mayObject) {
+      try {
+        ({ permitUnload: go } = await this.browser.asyncPermitUnload());
+      } catch (e) {
+        // Asked already: that answer counts.
+        return;
+      }
+    }
+    if (go) {
+      tell("Closed", this.id);
     }
   }
 
@@ -298,13 +326,14 @@ export class View {
     // Keys of the browser's that the page has seen and left alone.
     window.addEventListener("keydown", event => {
       const accel = Services.appinfo.OS === "Darwin" ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
-      if (event.keyCode !== event.DOM_VK_P || !accel || event.shiftKey || event.altKey) {
+      const key = { [event.DOM_VK_P]: "Print", [event.DOM_VK_S]: "Save" }[event.keyCode];
+      if (!key || !accel || event.shiftKey || event.altKey) {
         return;
       }
       if (!event.isReplyEventFromRemoteContent) {
         event.requestReplyFromRemoteContent();
       } else if (!event.defaultPrevented) {
-        tell("Unused", [this.id, "Print"]);
+        tell("Unused", [this.id, key]);
       }
     }, { mozSystemGroup: true });
     for (const type of ["mousedown", "keydown"]) {
@@ -411,12 +440,32 @@ export class View {
       return;
     }
     if (flags & STATE_START) {
+      this.#going = false;
       this.#tellProgress(0.1);
     } else if (flags & STATE_STOP) {
       this.#tellProgress(null);
       this.#tellHistory();
-      this.#tellTitle();
+      if (this.#going) {
+        this.#tellTitle();
+      } else {
+        this.stillHere();
+      }
     }
+  }
+
+  /** What was asked for may not have become a page (a download, stopped, the user stays): the browser shows its address
+   *  until it hears which page there is. */
+  stillHere() {
+    this.#going = false;
+    if (this.browser && this.#told !== this.url && (this.url !== "about:blank" || this.browser.canGoBack)) {
+      this.#tellUrl(this.url);
+    }
+    this.#tellTitle();
+  }
+
+  #tellUrl(url) {
+    this.#told = url;
+    tell("Url", [this.id, url]);
   }
 
   onProgressChange(progress, request, now, all, nowTotal, allTotal) {
@@ -445,7 +494,7 @@ export class View {
       tell("Blocked", [this.id, 0]);
       this.#forget();
     }
-    tell("Url", [this.id, location.spec]);
+    this.#tellUrl(location.spec);
     this.permissions();
     if (flags & LOCATION_CHANGE_ERROR_PAGE) {
       const problem = this.browser.documentURI?.spec.startsWith("about:certerror") ? "Certificate" : "NotLoaded";

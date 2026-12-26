@@ -82,12 +82,15 @@ fn pipe(mut to: ChildStdin, engine: EngineKind) -> std::io::Result<Pipe> {
 /// The origin of the login field that had the keyboard last, for each view.
 type LoginFields = Arc<Mutex<HashMap<u64, String>>>;
 
+/// Who wants to know which of a helper's pages may have unsaved changes.
+type Objections = Arc<Mutex<Option<std::sync::mpsc::Sender<Vec<ViewId>>>>>;
+
 /// What the desktop shows for a helper, and goes with it.
 #[derive(Default)]
 struct Desk {
     notes: HashMap<u64, crate::notify::Hold>,
-    /// Who waits for a PDF, by the view and the question.
-    prints: HashMap<(u64, u64), std::sync::mpsc::Sender<bool>>,
+    /// Who waits for a PDF or a saved page, by the view and the question.
+    made: HashMap<(u64, u64), std::sync::mpsc::Sender<bool>>,
 }
 
 struct Helper {
@@ -96,6 +99,7 @@ struct Helper {
     /// Its open views; told if it dies.
     views: Arc<Mutex<HashSet<ViewId>>>,
     logins: LoginFields,
+    objections: Objections,
     _folders: Folders,
 }
 
@@ -132,29 +136,43 @@ impl Drop for Folders {
     }
 }
 
+/// A file, or a folder with what is in it; how large that is.
+fn copy(from: &Path, to: &Path) -> std::io::Result<u64> {
+    if !from.is_dir() {
+        return std::fs::copy(from, to);
+    }
+    std::fs::create_dir_all(to)?;
+    let mut size = 0;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        // No links: they could lead anywhere.
+        if !entry.file_type()?.is_symlink() {
+            size += copy(&entry.path(), &to.join(entry.file_name()))?;
+        }
+    }
+    Ok(size)
+}
+
+/// A saved page goes where the user wants it, with the folder of what belongs to it (see `save.sys.mjs`).
+fn take_page(from: &Path, to: &Path) -> std::io::Result<u64> {
+    let parts = |page: &Path| page.with_file_name(format!("{}_files", page.file_stem().unwrap_or_default().to_string_lossy()));
+    let mut size = copy(from, to)?;
+    if parts(from).is_dir() {
+        size += copy(&parts(from), &parts(to))?;
+    }
+    Ok(size)
+}
+
 /// Copies what the user picked to where the helper may read it. On most file systems of today a copy
 /// takes no space until one of the two changes.
 fn hand_over(paths: Vec<PathBuf>, uploads: &Path, id: u64) -> Vec<PathBuf> {
-    fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
-        if !from.is_dir() {
-            return std::fs::copy(from, to).map(drop);
-        }
-        std::fs::create_dir(to)?;
-        for entry in std::fs::read_dir(from)? {
-            let entry = entry?;
-            // No links: they could lead anywhere.
-            if !entry.file_type()?.is_symlink() {
-                copy(&entry.path(), &to.join(entry.file_name()))?;
-            }
-        }
-        Ok(())
-    }
     let copied = paths.iter().enumerate().map(|(i, from)| {
         // A folder each: two files may have the same name.
         let folder = uploads.join(format!("{id}-{i}"));
         std::fs::create_dir_all(&folder)?;
         let to = folder.join(from.file_name().unwrap_or_default());
-        copy(from, &to).map(|_| to)
+        copy(from, &to)?;
+        Ok(to)
     });
     copied.collect::<std::io::Result<_>>().unwrap_or_else(|e| {
         eprintln!("the files could not be handed to the page: {e}");
@@ -204,18 +222,24 @@ impl Helper {
         let to = pipe(child.stdin.take().unwrap(), engine).map_err(|e| e.to_string())?;
         let views: Arc<Mutex<HashSet<ViewId>>> = Arc::default();
         let logins = LoginFields::default();
+        let objections = Objections::default();
         let from = BufReader::new(child.stdout.take().unwrap());
         #[cfg(target_os = "macos")]
         let group = child.id() as i32;
         std::thread::Builder::new()
             .name(format!("from-{}", engine.name()))
             .spawn({
-                let (to, views, logins) = (to.clone(), views.clone(), logins.clone());
+                let (to, views, logins, objections) = (to.clone(), views.clone(), logins.clone(), objections.clone());
                 let (uploads, temp) = (folders.uploads.clone(), folders.temp.clone());
                 move || {
                     let mut desk = Desk::default();
                     for line in from.lines().map_while(Result::ok) {
                         match serde_json::from_str(&line) {
+                            Ok(FromHelper::WouldAsk(pages)) => {
+                                if let Some(asked) = objections.lock().unwrap().take() {
+                                    let _ = asked.send(pages.into_iter().map(ViewId).collect());
+                                }
+                            }
                             Ok(message) => receive(message, (engine, private), &to, &events, (&uploads, &temp), &logins, &mut desk),
                             Err(e) => eprintln!("{}: not understood ({e})", engine.name()),
                         }
@@ -232,7 +256,7 @@ impl Helper {
                 }
             })
             .map_err(|e| e.to_string())?;
-        let helper = Self { child, to, views, logins, _folders: folders };
+        let helper = Self { child, to, views, logins, objections, _folders: folders };
         helper.configure(rules);
         Ok(helper)
     }
@@ -304,6 +328,8 @@ fn cursor(name: &str) -> iced::mouse::Interaction {
 const REMOTE: u64 = 1 << 63;
 const PRIVATE: u64 = 1 << 62;
 const GECKO: u64 = 1 << 61;
+/// A page that is saved, numbered by the question about where.
+const SAVED: u64 = 1 << 40;
 
 /// Among a page's popups the one an extension shows over it; the compositor counts the others from one.
 const EXTENSION_POPUP: u64 = u64::MAX;
@@ -325,6 +351,7 @@ fn hex(text: &str) -> Vec<u8> {
 }
 
 fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe, events: &mpsc::UnboundedSender<(ViewId, Event)>, (uploads, temp): (&Path, &Path), logins: &LoginFields, desk: &mut Desk) {
+    let number = |id| REMOTE | if private { PRIVATE } else { 0 } | if engine == EngineKind::Gecko { GECKO } else { 0 } | id;
     let (view, event) = match message {
         FromHelper::Url(v, url) => (v, Event::Url(url)),
         FromHelper::Title(v, title) => (v, Event::Title(title)),
@@ -339,7 +366,7 @@ fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe
                 "cancelled" => State::Cancelled,
                 _ => State::Failed("the download did not finish"),
             };
-            let id = REMOTE | if private { PRIVATE } else { 0 } | if engine == EngineKind::Gecko { GECKO } else { 0 } | id;
+            let id = number(id);
             // Of no tab: it also goes on after its tab is closed.
             (0, Event::Download(Download { id, path, received, total, state }))
         }
@@ -396,6 +423,7 @@ fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe
                 protocol::DialogKind::Alert => DialogKind::Alert,
                 protocol::DialogKind::Confirm => DialogKind::Confirm,
                 protocol::DialogKind::Prompt(text) => DialogKind::Prompt(text),
+                protocol::DialogKind::Leave { reload } => DialogKind::Leave { reload },
                 protocol::DialogKind::Question { title, yes, no } => DialogKind::Question { title, yes, no },
                 protocol::DialogKind::Login { site, origin, name, safe } => {
                     // Not in private tabs: nothing there should tell of the others.
@@ -408,10 +436,18 @@ fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe
             };
             (view, Event::Dialog { id, kind, message })
         }
-        FromHelper::Unused(v, protocol::PageKey::Print) => (v, Event::Unused(PageKey::Print)),
+        // Taken out before: see `Objections`.
+        FromHelper::WouldAsk(_) => return,
+        FromHelper::Unused(v, key) => {
+            let key = match key {
+                protocol::PageKey::Print => PageKey::Print,
+                protocol::PageKey::Save => PageKey::Save,
+            };
+            (v, Event::Unused(key))
+        }
         FromHelper::Print { view, id, title } => {
             let (done, made) = std::sync::mpsc::channel();
-            desk.prints.insert((view, id), done);
+            desk.made.insert((view, id), done);
             let (to, path) = (to.clone(), temp.join(format!("print-{id}.pdf")));
             return crate::print::run(title, move |paper| {
                 let how = paper.map(|p| Printout { path: path.clone(), paper: p.size, margins: p.margins });
@@ -420,8 +456,32 @@ fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe
                 made.recv().unwrap_or(false).then_some(path)
             });
         }
-        FromHelper::Printed { view, id, ok } => {
-            if let Some(done) = desk.prints.remove(&(view, id)) {
+        FromHelper::Save { view, id, name } => {
+            let (done, made) = std::sync::mpsc::channel();
+            desk.made.insert((view, id), done);
+            let wanted = Wanted { kind: Kind::Save, title: "Save page".into(), name, accept: vec![], label: String::new() };
+            let (to, events, folder) = (to.clone(), events.clone(), temp.join(format!("save-{id}")));
+            let number = number(SAVED | id);
+            return pick::pick(wanted, move |paths| {
+                let places = paths.into_iter().next().and_then(|target| Some((folder.join(target.file_name()?), target)));
+                let places = places.filter(|_| std::fs::create_dir_all(&folder).is_ok());
+                send(&to, &ToHelper::SaveAs { view, id, path: places.as_ref().map(|(from, _)| from.clone()) });
+                let Some((from, target)) = places else { return };
+                let tell = |state, received| {
+                    let _ = events.unbounded_send((ViewId(0), Event::Download(Download { id: number, path: target.clone(), received, total: None, state })));
+                };
+                tell(State::Running, 0);
+                // Also over if the helper is gone.
+                let size = made.recv().unwrap_or(false).then(|| take_page(&from, &target));
+                match size {
+                    Some(Ok(size)) => tell(State::Done, size),
+                    _ => tell(State::Failed("the page could not be saved"), 0),
+                }
+                let _ = std::fs::remove_dir_all(folder);
+            });
+        }
+        FromHelper::Printed { view, id, ok } | FromHelper::Saved { view, id, ok } => {
+            if let Some(done) = desk.made.remove(&(view, id)) {
                 let _ = done.send(ok);
             }
             return;
@@ -611,6 +671,8 @@ impl Remotes {
             Command::Reload => ToHelper::Reload(v),
             Command::Zoom(zoom) => ToHelper::Zoom(v, zoom),
             Command::Print => ToHelper::Print(v),
+            Command::Save => ToHelper::Save(v),
+            Command::AskClose => ToHelper::AskClose(v),
             Command::Visible(on) => ToHelper::Visible(v, on.is_some()),
             Command::Pick(id, item) => ToHelper::Picked { view: v, id, item },
             Command::Reply(id, text) => ToHelper::Answered { view: v, id, text },
@@ -626,6 +688,23 @@ impl Remotes {
             }
             _ => return,
         });
+    }
+
+    /// Asks the helpers which pages may have unsaved changes, if there is one that can say. The rest is for another thread:
+    /// it waits for the answers, but not long.
+    pub fn who_asks(&self) -> Option<impl FnOnce() -> Vec<ViewId> + Send + 'static> {
+        let ask = |helper: &Helper| {
+            let (to, from) = std::sync::mpsc::channel();
+            *helper.objections.lock().unwrap() = Some(to);
+            helper.send(&ToHelper::WhoAsks);
+            from
+        };
+        let answers: Vec<_> = self.helpers.iter().filter(|((engine, _), _)| *engine == EngineKind::Gecko).map(|(_, h)| ask(h)).collect();
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(700);
+        (!answers.is_empty()).then_some(move || {
+            let left = || until.saturating_duration_since(std::time::Instant::now());
+            answers.into_iter().flat_map(|a| a.recv_timeout(left()).unwrap_or_default()).collect()
+        })
     }
 
     /// Ends the helpers; returns when they are gone: they save cookies and the like as they go, and

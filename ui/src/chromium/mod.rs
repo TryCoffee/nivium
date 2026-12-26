@@ -117,6 +117,8 @@ struct View {
     private: bool,
     created: bool,
     last_find: String,
+    /// The user asked for another page (its address is shown already), and none has come yet.
+    awaited: bool,
     /// The page has been sent to the first place where that is.
     found: bool,
     /// Hosts whose requests were blocked on the current page.
@@ -1013,7 +1015,7 @@ wrap_display_handler! {
                     if view.leaving.is_some() && url == "about:blank" {
                         return;
                     }
-                    view.shown = true;
+                    (view.shown, view.awaited) = (true, false);
                     self.shared.page_changed(self.view, view, url.clone(), false);
                 }
                 self.shared.send(self.view, Event::Url(url));
@@ -1116,6 +1118,11 @@ wrap_load_handler! {
             self.shared.tell_connection(self.view, browser.as_deref());
             if is_loading == 0 {
                 self.shared.send(self.view, Event::Progress(None));
+                // Stopped, or an answer that is no page.
+                let same = self.shared.views.lock().unwrap().get_mut(&self.view).is_some_and(|v| std::mem::take(&mut v.awaited) && v.shown);
+                if same {
+                    self.shared.still_here(self.view, browser.map(|b| b.clone()));
+                }
             }
         }
     }
@@ -1782,6 +1789,7 @@ impl Chromium {
             }
             return;
         };
+        v.awaited |= matches!(command, Command::Navigate(_));
         let login_frame = v.login_frame.clone();
         let next_find = match &command {
             Command::Find { query, .. } => {

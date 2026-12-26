@@ -815,7 +815,7 @@ impl Browser {
             let choice = |label: &'static str, ok: bool| button(text(label).size(13)).padding(Padding::from([6, 16])).on_press(Message::DialogDone(dialog.id, ok));
             let body = column![
                 text(title).size(16),
-                text(format!("What you changed on {site} may not be saved.")).size(13).color(look.muted),
+                text("What you changed on this page may not be saved.").size(13).color(look.muted),
                 row![space().width(Fill), choice("Stay", false).style(look.row(false)), choice(go, true).style(look.primary())].spacing(8),
             ];
             return popup_box(look, body.spacing(12), 420.0);
@@ -1285,7 +1285,7 @@ impl Browser {
                 here.finds().then(|| item("Find in page", "Ctrl+F", Message::FindOpen)),
                 item("Full screen", "F11", Message::ToggleFullscreen),
                 here.prints().then(|| item("Print", "Ctrl+P", Message::Print)),
-                here.has_tools().then(|| item("Save page", "Ctrl+S", Message::SavePage)),
+                here.saves().then(|| item("Save page", "Ctrl+S", Message::SavePage)),
                 item("Page source", "Ctrl+U", Message::ViewSource),
                 here.has_tools().then(|| item("Developer tools", "F12", Message::DevTools)),
                 zoom_row,

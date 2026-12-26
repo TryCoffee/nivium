@@ -1,6 +1,7 @@
 // The helper's side of page.sys.mjs, and of what the engine asks an interface for: dropdowns and dialogs.
 
 import { ExtensionParent } from "resource://gre/modules/ExtensionParent.sys.mjs";
+import { FOLDER, REPOST } from "./questions.sys.mjs";
 import { save } from "./services.sys.mjs";
 
 const viewOf = actor => actor.browsingContext?.top.embedderElement?.view;
@@ -133,6 +134,16 @@ export class NiviumPromptParent extends JSWindowActorParent {
       prompt: { Prompt: args.value ?? "" },
     };
     let kind = kinds[args.promptType];
+    let message = args.text ?? "";
+    if (args.promptType === "confirmEx" && args.inPermitUnload) {
+      kind = { Leave: { reload: !!view?.reloading } };
+    } else if (args.title === REPOST) {
+      kind = { Question: { title: "Send the form again?", yes: "Send again", no: "Cancel" } };
+      message = "This page came from a form. Loading it again repeats what the form did, such as an order.";
+    } else if (args.title === FOLDER) {
+      kind = { Question: { title: "Upload this folder?", yes: "Upload", no: "Cancel" } };
+      message = `The site gets every file in "${args.text}".`;
+    }
     const asked = args.promptType === "promptUserAndPass" || args.promptType === "promptPassword";
     if (asked && args.channel) {
       // The server's own kind of login (Basic). It names the server that asks: that may not be the page's.
@@ -143,8 +154,11 @@ export class NiviumPromptParent extends JSWindowActorParent {
       return { ...args, ok: false, buttonNumClicked: 1 };
     }
     return new Promise(resolve => {
-      this.#id = view.ask("Dialog", { kind, message: args.text ?? "" }, text => {
+      this.#id = view.ask("Dialog", { kind, message }, text => {
         const ok = text !== null && text !== undefined;
+        if (!ok && kind.Leave) {
+          view.stillHere();
+        }
         const login = ok && asked ? { user: text.slice(0, text.indexOf("\n")), pass: text.slice(text.indexOf("\n") + 1) } : {};
         resolve({ ...args, ok, buttonNumClicked: ok ? 0 : 1, value: ok ? text : args.value, ...login });
       });

@@ -1,5 +1,5 @@
-# A stand-in for the desktop's print dialog (its portal), on a test desktop's own bus: agrees at once, on A5 across, and keeps
-# what it is given to print as FOLDER/1.pdf, 2.pdf ... usage: printer.py FOLDER [refuse]
+# A stand-in for the desktop's dialogs (its portal), on a test desktop's own bus. Printing: agrees at once, on A5 across, and
+# keeps what it is given as FOLDER/1.pdf, 2.pdf ... Choosing files: always FOLDER/chosen; saving: under the name suggested, in FOLDER. usage: portal.py FOLDER [refuse]
 import os, sys
 import dbus, dbus.service, dbus.mainloop.glib
 from gi.repository import GLib
@@ -26,6 +26,14 @@ class Portal(dbus.service.Object):
         with os.fdopen(fd, 'rb') as f, open(f'{sys.argv[1]}/{self.count}.pdf', 'wb') as to: to.write(f.read())
         with open(f'{sys.argv[1]}/printed', 'a') as f: f.write(f"{title}: {options.get('token')}\n")
         return self.answer(sender, options, 0, {})
+    @dbus.service.method('org.freedesktop.portal.FileChooser', in_signature='ssa{sv}', out_signature='o', sender_keyword='sender')
+    def OpenFile(self, parent, title, options, sender):
+        return self.answer(sender, options, 0, {'uris': dbus.Array([f'file://{sys.argv[1]}/chosen'], signature='s')})
+    @dbus.service.method('org.freedesktop.portal.FileChooser', in_signature='ssa{sv}', out_signature='o', sender_keyword='sender')
+    def SaveFile(self, parent, title, options, sender):
+        if 'refuse' in sys.argv: return self.answer(sender, options, 1, {})
+        from urllib.parse import quote
+        return self.answer(sender, options, 0, {'uris': dbus.Array(['file://' + quote(f"{sys.argv[1]}/{options['current_name']}")], signature='s')})
     @dbus.service.method('org.freedesktop.DBus.Properties', in_signature='ss', out_signature='v')
     def Get(self, interface, name): return dbus.UInt32(4)
     @dbus.service.method('org.freedesktop.DBus.Properties', in_signature='s', out_signature='a{sv}')

@@ -1,0 +1,7 @@
+<!doctype html><meta charset=utf-8><title>again</title><body style="font:20px sans-serif;margin:40px">
+<form method=post action=/again.html><button style="width:300px;height:60px">Send</button></form>
+<input id=f type=file webkitdirectory style="margin-top:40px">
+<script>
+const rep=s=>navigator.sendBeacon('/log','again '+s);
+rep('loaded');f.onchange=()=>rep('files '+[...f.files].map(x=>x.webkitRelativePath).sort());
+</script>

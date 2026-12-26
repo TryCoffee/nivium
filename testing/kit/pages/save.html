@@ -1,0 +1,7 @@
+<!doctype html><meta charset=utf-8><title>keep/this</title><link rel=stylesheet href=save.css><body style="font:20px sans-serif;margin:40px">
+<img src=picture.svg width=80><p id=p>as it came</p>
+<script>
+const rep=s=>navigator.sendBeacon('/log','save '+s);
+p.textContent='as it is now';rep('loaded');
+addEventListener('keydown',e=>{if(e.key=='s'&&e.ctrlKey&&location.search=='?own'){e.preventDefault();rep('its own')}});
+</script>

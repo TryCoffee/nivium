@@ -48,7 +48,12 @@ impl EngineKind {
         matches!(self, EngineKind::Chromium | EngineKind::Gecko)
     }
 
-    /// Whether it can save pages and show developer tools.
+    /// Whether it can save pages.
+    pub fn saves(self) -> bool {
+        self.prints()
+    }
+
+    /// Whether it can show developer tools.
     pub fn has_tools(self) -> bool {
         self == EngineKind::Chromium
     }
@@ -447,7 +452,10 @@ impl Engines {
 
     /// Asks a page to close; whether its engine can.
     pub fn ask_close(&mut self, view: ViewId) -> bool {
-        let can = self.chromium.is_some() && self.views.get(&view) == Some(&EngineKind::Chromium);
+        let can = match self.views.get(&view) {
+            Some(EngineKind::Chromium) => self.chromium.is_some(),
+            engine => engine == Some(&EngineKind::Gecko),
+        };
         if can {
             self.send(view, Command::AskClose);
         }
@@ -457,7 +465,10 @@ impl Engines {
     /// Finds out which pages may have unsaved changes; whether there is anybody to ask.
     pub fn who_asks(&self) -> bool {
         if let Some(c) = self.chromium {
-            c.who_asks();
+            match self.remotes.who_asks() {
+                Some(others) => drop(std::thread::spawn(move || c.who_asks(others()))),
+                None => c.who_asks(vec![]),
+            }
         }
         self.chromium.is_some()
     }

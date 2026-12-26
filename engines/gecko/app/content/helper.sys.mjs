@@ -9,9 +9,12 @@ import { tabs } from "chrome://nivium/content/tabs.sys.mjs";
 import * as extensions from "chrome://nivium/content/extensions.sys.mjs";
 import * as logins from "chrome://nivium/content/logins.sys.mjs";
 import { print } from "chrome://nivium/content/print.sys.mjs";
+import { cancel as cancelSave, save } from "chrome://nivium/content/save.sys.mjs";
 import { register } from "chrome://nivium/content/services.sys.mjs";
 import * as rules from "chrome://nivium/content/rules.sys.mjs";
 
+/** The browser numbers downloads and saved pages in one list (`SAVED` in ui/src/remote.rs). */
+const SAVED = 2 ** 40;
 const { views } = tabs;
 let quitting = false;
 function quit() {
@@ -32,7 +35,7 @@ function receive(message) {
     quit();
     return;
   }
-  const [[kind, value]] = Object.entries(message);
+  const [[kind, value]] = typeof message === "string" ? [[message]] : Object.entries(message);
   switch (kind) {
     case "Dark":
       tabs.dark = value;
@@ -57,10 +60,22 @@ function receive(message) {
       pipe.answered(value);
       return;
     case "CancelDownload":
-      services.cancelDownload(value);
+      if (value >= SAVED) {
+        cancelSave(value - SAVED);
+      } else {
+        services.cancelDownload(value);
+      }
       return;
     case "Notified":
       notified(value.id, value.what);
+      return;
+    case "WhoAsks":
+      pipe.tell("WouldAsk", [...views.values()].filter(v => v.mayObject).map(v => v.id));
+      return;
+    case "SaveAs":
+      if (!views.get(value.view)?.reply(value.id, value.path)) {
+        pipe.tell("Saved", { view: value.view, id: value.id, ok: false });
+      }
       return;
     case "Printout":
       // Its page is gone meanwhile.
@@ -124,6 +139,12 @@ function receive(message) {
       break;
     case "Find":
       view.find(value.query, value.forward);
+      break;
+    case "AskClose":
+      view.askClose();
+      break;
+    case "Save":
+      save(view).catch(e => console.error("gecko: save:", e));
       break;
     case "Print":
       print(view);

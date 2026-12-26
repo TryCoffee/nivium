@@ -27,6 +27,14 @@ pub enum ToHelper {
     /// Searches in the page; answered by [`FromHelper::Found`].
     Find { view: u64, query: String, forward: bool },
     StopFind(u64),
+    /// Close the page, unless it objects and the user stays: [`FromHelper::Closed`] once it may go.
+    AskClose(u64),
+    /// Which pages may object to that? For a [`FromHelper::WouldAsk`].
+    WhoAsks,
+    /// Save the page: a [`FromHelper::Save`] follows.
+    Save(u64),
+    /// Where the page goes at first: the browser takes it from there. None: the user does not want to.
+    SaveAs { view: u64, id: u64, path: Option<std::path::PathBuf> },
     /// Print the page: a [`FromHelper::Print`] follows.
     Print(u64),
     /// How to print, or not at all.
@@ -96,6 +104,7 @@ pub enum Manage {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub enum PageKey {
     Print,
+    Save,
 }
 
 /// A PDF to make, in millimetres. `margins`: top, right, bottom, left.
@@ -161,8 +170,14 @@ pub enum FromHelper {
     /// alert(), confirm() or prompt().
     Dialog { view: u64, id: u64, kind: DialogKind, message: String },
     Files { view: u64, id: u64, many: bool, folder: bool, extensions: Vec<String> },
+    /// The pages that may have unsaved changes.
+    WouldAsk(Vec<u64>),
     /// A key of the browser's that web apps may want for themselves, left alone by the page.
     Unused(u64, PageKey),
+    /// The page is to be saved, under this name if the user likes it: a [`ToHelper::SaveAs`] answers.
+    Save { view: u64, id: u64, name: String },
+    /// The end of a [`ToHelper::SaveAs`] that named a place. `ok`: the page is there.
+    Saved { view: u64, id: u64, ok: bool },
     /// The page wants to be printed (or the user wants it): a [`ToHelper::Printout`] answers, once the user has said how.
     Print { view: u64, id: u64, title: String },
     /// The end of a [`ToHelper::Printout`]. `ok`: the PDF is there.
@@ -207,6 +222,8 @@ pub enum DialogKind {
     Confirm,
     /// With the text to start from.
     Prompt(String),
+    /// The page has unsaved changes and is about to be left, or loaded again.
+    Leave { reload: bool },
     /// A server wants to know who the user is, before it sends anything. `site`: as shown; `name`: to start from, or
     /// none if only the password is asked for; `safe`: encrypted. Answered with the name and the password, a line each.
     Login { site: String, origin: String, name: Option<String>, safe: bool },

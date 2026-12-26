@@ -88,7 +88,7 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   closes the windows in turn, the one it was pressed in first; a window goes as soon as its pages have let go, and
   the next one asks (brought to the front where the desktop allows); staying with a page stops all of it, and
   windows closed by then come back with Ctrl+Shift+T. Closing the last window quits.
-  Helpers' pages are not asked. Test: `testing/kit/leave.sh`.
+  Gecko's pages are asked the same way (`AskClose`, `WhoAsks`), Ladybird's are not. Test: `testing/kit/leave.sh`.
 - `ui/src/scene.rs`: the start page's mountains, another view each day (and for the dark and the light
   theme), drawn in about 0.2 s on threads of its own; `main.rs` keeps the picture on the GPU, so new tabs
   open with it at once. `ui/src/clock.rs`: its clock. The sites on it are the most visited ones
@@ -167,10 +167,18 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
     the PDF is opened instead. The engine makes a hidden copy of the page for each print; after `window.print()` the
     page waits until that is gone. Up to ten pages take the engine about half a second each: it pauses between them.
     Not through `ashpd`, which refuses a dialog's answer that leaves a value out. Ctrl+P goes to the page first; the
-    engine hands back what the page leaves alone (`Unused`). Test stand-in: `testing/kit/printer.py`.
+    engine hands back what the page leaves alone (`Unused`). Test stand-in: `testing/kit/portal.py`.
   - **Tracking codes in addresses:** `address.sys.mjs` holds back a page (or frame) whose address has a query until the
     browser's rules (`$removeparam`) have looked at it. Not at `http-on-opening-request`: there a request cannot wait yet.
-  - Missing: location, sharing the screen, saving a page, developer tools, DRM.
+  - **Questions of the engine itself** (`questions.sys.mjs`): leave a page with unsaved changes, send a form again, upload a
+    folder. Firefox keeps these in its window code; without them the engine silently leaves the page, and neither loads a
+    form's page again nor uploads folders. Page processes ask some of them, so the words are ours (`pageParent.sys.mjs`).
+  - **The address shown:** the browser shows a typed address at once. If it never becomes a page (no content, a download,
+    stopped, the user stays), `stillHere()` says which page there is; in Chromium `still_here`. Test: `still` in `engines.sh`.
+  - **Saving a page** (`save.sys.mjs`): the browser asks where, the engine puts the page as it is now into the helper's
+    folder, with a folder for what belongs to it, and the browser takes both to the place chosen. The helper itself may write
+    to the downloads only. What is not HTML is downloaded. Ctrl+S goes to the page first, like Ctrl+P.
+  - Missing: location, sharing the screen, developer tools, DRM.
 - `ui/src/outside.rs`: links for other programs (`mailto:`). An engine only says that a page wants one
   (`Event::Outside`); the browser asks each time, without a click once per page, and starts the program itself.
   Chromium: `on_before_browse`; without it the link's error page took the page's place (up to 0.4.0). Gecko: `Chooser` in
@@ -550,10 +558,10 @@ In a real page, after that fix, runs interleaved:
 - Trackers in WebSockets and behind a site's own subdomain (CNAME) are blocked in Chromium tabs only, not in the
   others'. WebTransport is not checked.
   Ad boxes with scrambled class names stay (wp.pl). The tab's own address is never blocked.
-- Location, clicks on a page's notifications (they show as "Chromium"), resuming downloads after a restart. Helpers' pages are not asked about unsaved changes. Clearing data without closing; folders for
+- Location, clicks on a page's notifications (they show as "Chromium"), resuming downloads after a restart. Ladybird's pages are not asked about unsaved changes. Clearing data without closing; folders for
   bookmarks (imported ones lose theirs); cursors that are a page's own picture (the arrow stands in).
 - Display scaling other than 1.
-- Gecko: location and sharing the screen are refused; a page cannot be saved; no
+- Gecko: location and sharing the screen are refused; no developer tools; no
   extensions in private tabs. Which camera or microphone is used, the engine decides.
 - Ladybird: links for other programs do nothing, except `mailto:`, which is opened without asking.
 - macOS: input methods and dead keys in the helper engines. Windows: every engine but Chromium, our own CEF.

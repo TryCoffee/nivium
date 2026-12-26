@@ -2,7 +2,7 @@
 # Gecko and Ladybird, the engines that run as helpers: what each can do, in normal and private tabs.
 # usage: [WORK=dir] [B=browser] [JOBS=n] engines.sh. Exit code: how many failed.
 . "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"
-engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_address gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find gk_signin gk_password gk_media gk_media_frame gk_notify gk_login gk_print outside gk_outside gk_certificate gk_extension held held_lady plain plain_lady back back_lady gk_size gk_size_glass size size_lady gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_lady lady_kept lady_private"
+engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_address gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find gk_signin gk_password gk_media gk_media_frame gk_notify gk_login gk_print gk_save gk_again still_chromium still_gecko outside gk_outside gk_certificate gk_extension held held_lady plain plain_lady back back_lady gk_size gk_size_glass size size_lady gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_lady lady_kept lady_private"
 # Every run ends by quitting: killed with the browser, Gecko aborts, which counts as a crash.
 bye="ctrl 16; gone 8"
 gk_trackers() { go a gecko "until 20 11x =(blocked|LOADED)$; wait 300; $bye" $U/trackers.html; check "Gecko: trackers blocked, also in workers and frames" "$(count '=blocked')" 9; check "Gecko: other scripts load" "$(has 'jquery)=LOADED') $(has 'own script=LOADED')" "yes yes"; }
@@ -87,15 +87,41 @@ gk_login() {
 }
 # Printing, with a stand-in for the desktop's dialog: the page's own print (it waits, and what is printed is the page as it was),
 # Ctrl+P, a page that keeps that key for itself, and a user who changes their mind.
+portal() { mkdir -p "$WORK/$1"; printf '#!/bin/bash\npython3 "%s" "%s" %s > "%s/out" 2>&1 & sleep .7\n' "$K/portal.py" "$WORK/$1" "$2" "$WORK/$1" > "$WORK/$1/start"; chmod +x "$WORK/$1/start"; BEFORE="$WORK/$1/start"; }
+# What the engine asks by itself: send a form again (no, then yes), upload a folder.
+gk_again() {
+  local -x BEFORE; portal desk; mkdir -p "$WORK/desk/chosen/in"; echo 1 > "$WORK/desk/chosen/one.txt"; echo 2 > "$WORK/desk/chosen/in/two.txt"
+  go a gecko "until 20 ^again loaded; wait 800; move 180 165; click; wait 2000; ctrl 19; wait 1200; shot @/ga1.raw; key 1; wait 1500; ctrl 19; wait 1200; key 28; wait 2000; move 75 243; click; wait 2000; shot @/ga2.raw; key 28; until 6 ^again files; $bye" $U/again.html
+  check "Gecko: a form's page is loaded again if the user agrees" "$(paste -sd'|' "$WORK/log.served")" "/again.html|POST /again.html|POST /again.html"
+  check "Gecko: a folder is uploaded" "$(grep files "$WORK/log")" "again files chosen/in/two.txt,chosen/one.txt"
+}
+# What was typed does not become a page: no content, a download, stopped, the user stays. The address must be the page's again.
+still() {
+  config still "https_only = false\nrestore_tabs = true\ndefault_engine = \"$1\"\n"
+  saved() { echo "cp '$WORK/data-a/browser/session.json' '$WORK/still.$1'" > "$WORK/save$1"; echo "wait 4500; do @/save$1"; }
+  typed() { echo "ctrl 38; wait 300; type ${U#http://}/$1; key 28; wait 1200"; }
+  go a still "until 20 a loaded; wait 800; $(typed nothing); $(saved 1); $(typed dl/small); $(saved 2); $(typed hang); move 86 65; click; wait 300; $(saved 3)
+    ; move 300 160; click; type a; wait 500; $(typed ok.html); key 1; $(saved 4); ctrl 16; wait 1200; key 28; gone 8" "$U/unsaved.html"
+  check "$1: the address is the page's again after: no content, a download, stopped, stayed" "$(for i in 1 2 3 4; do python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["windows"][0][0]["url"].split("/")[-1])' "$WORK/still.$i"; done | paste -sd' ')" "unsaved.html unsaved.html unsaved.html unsaved.html"
+}
+still_chromium() { still Chromium; }
+still_gecko() { still Gecko; }
+gk_save() {   # with what belongs to it; not if the page wants the key, or the user does not
+  local -x BEFORE; portal desk
+  go a gecko "until 20 ^save loaded; wait 900; move 300 500; click; wait 300; ctrl 31; exists 10 @/desk/keep_this_files; wait 1200; shot @/gs1.raw; $bye" $U/save.html
+  check "Gecko: a page is saved as it is now, with its picture and style" "$(cd "$WORK/desk"; ls -d *.html; ls *_files | sed 's/_[^_]*\././' | paste -sd,; grep -o 'as it is now</p>\|_files/[a-z]*' *.html | paste -sd,)" $'keep_this.html\npicture.svg,save.css\n_files/save,_files/picture,as it is now</p>'
+  go a gecko "until 20 ^save loaded; wait 900; move 300 500; click; wait 300; ctrl 31; until 5 its own; wait 1500; $bye" "$U/save.html?own"; portal refused refuse
+  go a gecko "until 20 ^save loaded; wait 900; move 300 500; click; wait 300; ctrl 31; wait 2500; $bye" $U/save.html
+  check "Gecko: not saved if the page wants the key, or the user does not want to" "$(ls "$WORK/desk" | grep -c html) $(ls "$WORK/refused" | grep -c html) $(ls "$WORK/downloads" | wc -l)" "1 0 0"
+}
 gk_print() {
-  printer() { mkdir -p "$WORK/$1"; printf '#!/bin/bash\npython3 "%s" "%s" %s > "%s/out" 2>&1 & sleep .7\n' "$K/printer.py" "$WORK/$1" "$2" "$WORK/$1" > "$WORK/$1/start"; chmod +x "$WORK/$1/start"; BEFORE="$WORK/$1/start"; }
   words() { pdftotext "$1" - | tr -d '\f' | grep . | paste -sd'|'; }
-  local -x BEFORE; printer agreed
+  local -x BEFORE; portal agreed
   go a gecko "until 20 ^print loaded; wait 900; move 80 125; click; until 12 ^went on; wait 500; ctrl 25; exists 12 @/agreed/2.pdf; wait 300; $bye" $U/print.html
   check "Gecko: a page prints itself, and goes on afterwards" "$(sed -n 1,4p "$WORK/log" | paste -sd'|') $(words "$WORK/agreed/1.pdf")" "print loaded|beforeprint|afterprint|went on only on paper|as it was|the end"
   check "Gecko: Ctrl+P prints the page as it is now" "$(words "$WORK/agreed/2.pdf")" "only on paper|changed since|the end"
   check "Gecko: on the paper chosen in the desktop's dialog" "$(pdfinfo "$WORK/agreed/1.pdf" | grep -o '596 x 420 pts') $(sort -u "$WORK/agreed/printed")" "596 x 420 pts To print: 7"
-  go a gecko "until 20 ^print loaded; wait 900; move 300 300; click; wait 300; ctrl 25; until 5 its own; wait 1500; $bye" "$U/print.html?own"; printer refused refuse
+  go a gecko "until 20 ^print loaded; wait 900; move 300 300; click; wait 300; ctrl 25; until 5 its own; wait 1500; $bye" "$U/print.html?own"; portal refused refuse
   go a gecko "until 20 ^print loaded; wait 900; move 80 125; click; until 8 ^went on; wait 500; $bye" $U/print.html
   check "Gecko: not printed if the page wants the key, or the user does not want to" "$(ls "$WORK/agreed" | grep -c pdf) $(ls "$WORK/refused" | grep -c pdf) $(has 'went on')" "2 0 yes"
 }

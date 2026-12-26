@@ -2743,12 +2743,13 @@ impl Browser {
             Message::Print | Message::SavePage | Message::DevTools => {
                 self.popup = None;
                 let engine = self.tab().engine;
-                if self.tab().page == Page::Web && if let Message::Print = message { engine.prints() } else { engine.has_tools() } {
-                    self.send_active(app, match message {
-                        Message::Print => Command::Print,
-                        Message::SavePage => Command::Save,
-                        _ => Command::DevTools,
-                    });
+                let (can, command) = match message {
+                    Message::Print => (engine.prints(), Command::Print),
+                    Message::SavePage => (engine.saves(), Command::Save),
+                    _ => (engine.has_tools(), Command::DevTools),
+                };
+                if self.tab().page == Page::Web && can {
+                    self.send_active(app, command);
                 }
             }
             Message::CertificateDetails => self.certificate_details ^= true,

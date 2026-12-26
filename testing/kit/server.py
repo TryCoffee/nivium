@@ -35,6 +35,9 @@ class H(http.server.SimpleHTTPRequestHandler):
         if s.path.startswith('/wait/'):   # a picture that takes this many milliseconds
             import time; time.sleep(int(s.path[6:])/1000); b=b'<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><rect width="80" height="80" fill="teal"/></svg>'
             s.send_response(200); s.send_header('Content-Type','image/svg+xml'); s.send_header('Cache-Control','no-store'); s.send_header('Content-Length',str(len(b))); s.end_headers(); s.wfile.write(b); return
+        if s.path=='/nothing': served.write(s.path+'\n'); s.send_response(204); s.end_headers(); return
+        if s.path=='/hang':   # no answer for long
+            import time; served.write(s.path+'\n'); time.sleep(25); return
         if s.path.startswith('/dl/'):
             k=s.path[4:]; n={'small':200000,'evil':10,'slow':40_000_000,'slow2':40_000_000,'cut':5_000_000,'nolen':300000,'raw':1234}[k]
             s.send_response(200); s.send_header('Content-Type','application/octet-stream')
@@ -54,6 +57,7 @@ class H(http.server.SimpleHTTPRequestHandler):
             b=b.replace(b':8123',b':%d'%server.server_port); s.send_header('Content-Length',str(len(b))); s.end_headers(); s.wfile.write(b); return
         super().do_GET()
     def do_POST(s):
+        if s.path.endswith('.html'): s.rfile.read(int(s.headers['Content-Length'])); served.write('POST '); s.do_GET(); return
         log.write(s.rfile.read(int(s.headers['Content-Length'])).decode()+'\n'); s.send_response(204); s.end_headers()
     def log_message(s,*a): pass
 server=http.server.ThreadingHTTPServer(('127.0.0.1',0 if len(sys.argv)>3 else 8123),H)

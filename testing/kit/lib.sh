@@ -118,7 +118,8 @@ between() { awk -v a="mark $1" -v b="mark $2" '$0 == b {on=0} on {print} $0 == a
 window() { echo "swaymsg \"[pid=\$(cat '$WORK/pid')] floating enable, resize set $1 $2, move position 0 0\" > /dev/null" > "$WORK/window-$1-$2"; }
 # Processes still there that belong to a data folder. After a run: $WORK/left, those there when its script ended.
 left() { for e in /proc/[0-9]*/environ; do tr '\0' '\n' 2>/dev/null < "$e" | grep -qxF "XDG_DATA_HOME=$WORK/data-$1" && echo "${e//[!0-9]/}"; done 2>/dev/null; }
-check() { if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "FAIL  $1: got '$2', want '$3'"; fails=$((fails+1)); fi; }
+# WHO: said before each (one engine of several).
+check() { if [ "$2" = "$3" ]; then echo "ok    $WHO$1"; else echo "FAIL  $WHO$1: got '$2', want '$3'"; fails=$((fails+1)); fi; }
 # How many of the pages' reports match; contain this text; whether one does.
 count() { grep -acE "$1" "$WORK/log"; }
 times() { grep -acF "$1" "$WORK/log"; }

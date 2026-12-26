@@ -164,12 +164,12 @@ impl Chromium {
         go_empty(&browser);
     }
 
-    /// Which pages may object to being closed: the answer is [`Event::WouldAsk`].
-    pub fn who_asks(&self) {
+    /// Which pages may object to being closed, with those of the `others`: the answer is [`Event::WouldAsk`].
+    pub fn who_asks(&self, others: Vec<ViewId>) {
         let shared = self.shared.clone();
         on_ui(move || {
             let pages: Vec<_> = shared.views.lock().unwrap().iter().filter(|(_, v)| !v.closing).filter_map(|(id, v)| Some((*id, v.browser.clone()?))).collect();
-            shared.send(ViewId(0), Event::WouldAsk(pages.into_iter().filter(|(_, b)| may_ask(b)).map(|(id, _)| id).collect()));
+            shared.send(ViewId(0), Event::WouldAsk(pages.into_iter().filter(|(_, b)| may_ask(b)).map(|(id, _)| id).chain(others).collect()));
         });
     }
 }
