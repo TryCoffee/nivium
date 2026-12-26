@@ -1,7 +1,9 @@
 //! One view: a window in the browser's compositor with a page of Servo's in it.
 
 use crate::blocker::Hidden;
-use crate::protocol::{APP_ID_PREFIX, DialogKind, FromHelper, Item};
+#[cfg(target_os = "linux")]
+use crate::protocol::APP_ID_PREFIX;
+use crate::protocol::{DialogKind, FromHelper, Item};
 use crate::{Shared, block, blocker, keys, tell};
 use servo::{
     ClipboardDelegate, ContextMenuAction, ContextMenuItem, CreateNewWebViewRequest, Cursor, DeviceIntRect,
@@ -20,9 +22,12 @@ use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::ModifiersState;
+#[cfg(target_os = "linux")]
 use winit::platform::wayland::WindowAttributesExtWayland;
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
-use winit::window::{CursorIcon, Window};
+#[cfg(target_os = "linux")]
+use winit::window::CursorIcon;
+use winit::window::Window;
 
 /// How far one notch of the wheel scrolls, in logical pixels.
 const NOTCH: f64 = 100.0;
@@ -30,23 +35,30 @@ const NOTCH: f64 = 100.0;
 const ANIMATION_STEP: Duration = Duration::from_micros(16_600);
 
 pub struct View {
-    id: u64,
+    pub id: u64,
     shared: Rc<Shared>,
     /// Before the window: it draws there. Gone once the view is closed.
     page: RefCell<Option<WebView>>,
     rendering: Rc<WindowRenderingContext>,
+    #[cfg(target_os = "macos")]
+    pub lent: Option<crate::mac::Lent>,
+    /// Of the screen the browser's window is on.
+    #[cfg(target_os = "macos")]
+    pub scale: Cell<f64>,
     pub window: Window,
     visible: Cell<bool>,
     pointer: Cell<DevicePoint>,
+    /// How many buttons are down.
+    held: Cell<u32>,
     drawn: Cell<Instant>,
     /// When the user last did something here.
     used: Cell<Instant>,
     /// When an animation may draw next (see `redraw`).
     due: Cell<Option<Instant>>,
     /// The last press asks for links to open behind this tab (middle button, Ctrl).
-    behind: Cell<bool>,
+    pub behind: Cell<bool>,
     /// When the last press was; taken by its one repetition (see `hide_embedder_control`).
-    pressed: Cell<Option<Instant>>,
+    pub pressed: Cell<Option<Instant>>,
     modifiers: Cell<ModifiersState>,
     url: RefCell<String>,
     /// Hosts whose requests were blocked on this page.
@@ -88,26 +100,38 @@ enum Entry {
 
 impl View {
     pub fn new(id: u64, url: Url, events: &ActiveEventLoop, shared: Rc<Shared>) -> Result<Rc<Self>, String> {
-        let name = format!("{APP_ID_PREFIX}{id}");
         let attributes = Window::default_attributes()
             .with_title("Servo")
             .with_decorations(false)
-            .with_inner_size(PhysicalSize::new(1280u32, 800))
-            .with_name(name, "");
+            .with_inner_size(PhysicalSize::new(1280u32, 800));
+        #[cfg(target_os = "linux")]
+        let attributes = attributes.with_name(format!("{APP_ID_PREFIX}{id}"), "");
+        #[cfg(target_os = "macos")]
+        let attributes = attributes.with_visible(false);
         let window = events.create_window(attributes).map_err(|e| e.to_string())?;
+        #[cfg(target_os = "macos")]
+        crate::mac::hide(&window);
         let display = events.display_handle().map_err(|e| e.to_string())?;
         let handle = window.window_handle().map_err(|e| e.to_string())?;
         let rendering = WindowRenderingContext::new(display, handle, window.inner_size()).map_err(|e| format!("no GPU context: {e:?}"))?;
         let rendering = Rc::new(rendering);
         rendering.make_current().map_err(|e| format!("no GPU context: {e:?}"))?;
+        #[cfg(target_os = "linux")]
         never_wait_in_swap();
+        #[cfg(target_os = "macos")]
+        let lent = crate::mac::lend(id, &window);
         let view = Rc::new_cyclic(|me| View {
             id,
             shared: shared.clone(),
             page: RefCell::default(),
             rendering: rendering.clone(),
+            #[cfg(target_os = "macos")]
+            lent,
+            #[cfg(target_os = "macos")]
+            scale: Cell::new(window.scale_factor()),
             window,
             visible: Cell::new(true),
+            held: Cell::new(0),
             pointer: Cell::default(),
             drawn: Cell::new(Instant::now()),
             used: Cell::new(Instant::now()),
@@ -244,16 +268,35 @@ impl View {
         }
     }
 
-    fn input(&self, event: InputEvent) {
+    pub fn input(&self, event: InputEvent) {
         self.used.set(Instant::now());
         self.page().notify_input_event(event);
     }
 
-    fn button(&self, action: MouseButtonAction, button: MouseButton) {
+    /// Where the pointer is now. With a button held it stays on the page: Servo tells a page nothing of what happens
+    /// outside, so that it would never hear that the button was let go.
+    pub fn point_at(&self, x: f32, y: f32) -> DevicePoint {
+        let size = self.rendering.size();
+        let (x, y) = match self.held.get() {
+            0 => (x, y),
+            _ => (x.clamp(0.0, size.width as f32 - 1.0), y.clamp(0.0, size.height as f32 - 1.0)),
+        };
+        let point = DevicePoint::new(x, y);
+        self.pointer.set(point);
+        point
+    }
+
+    pub fn button(&self, action: MouseButtonAction, button: MouseButton) {
+        self.held.set(if let MouseButtonAction::Down = action { self.held.get() + 1 } else { self.held.get().saturating_sub(1) });
         self.input(InputEvent::MouseButton(MouseButtonEvent::new(action, button, self.pointer.get().into())));
     }
 
     pub fn event(&self, event: WindowEvent) {
+        // Its size and all input come from the browser (mac.rs).
+        #[cfg(target_os = "macos")]
+        if !matches!(event, WindowEvent::RedrawRequested) {
+            return;
+        }
         match event {
             WindowEvent::RedrawRequested if self.visible.get() => {
                 self.page().paint();
@@ -270,8 +313,7 @@ impl View {
                 self.window.request_redraw();
             }
             WindowEvent::CursorMoved { position, .. } => {
-                let point = DevicePoint::new(position.x as f32, position.y as f32);
-                self.pointer.set(point);
+                let point = self.point_at(position.x as f32, position.y as f32);
                 self.input(InputEvent::MouseMove(MouseMoveEvent::new(point.into())));
             }
             WindowEvent::CursorLeft { .. } => {
@@ -376,6 +418,7 @@ impl View {
     }
 }
 
+#[cfg(target_os = "linux")]
 /// Waiting for the desktop is the window's business (`pre_present_notify`). Here it would stop all
 /// other views, too, and for good if this one gets hidden.
 fn never_wait_in_swap() {
@@ -389,7 +432,7 @@ fn never_wait_in_swap() {
 }
 
 /// "EwResize" -> "ew-resize".
-fn css_name(cursor: Cursor) -> String {
+pub fn css_name(cursor: Cursor) -> String {
     let mut name = String::new();
     for c in format!("{cursor:?}").chars() {
         if c.is_uppercase() && !name.is_empty() {
@@ -471,7 +514,11 @@ impl WebViewDelegate for View {
     }
 
     fn notify_cursor_changed(&self, _: WebView, cursor: Cursor) {
+        #[cfg(target_os = "macos")]
+        self.tell_cursor(cursor);
+        #[cfg(target_os = "linux")]
         self.window.set_cursor_visible(cursor != Cursor::None);
+        #[cfg(target_os = "linux")]
         if let Ok(icon) = css_name(cursor).parse::<CursorIcon>() {
             self.window.set_cursor(icon);
         }

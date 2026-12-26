@@ -7,6 +7,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   DownloadPaths: "resource://gre/modules/DownloadPaths.sys.mjs",
   Downloads: "resource://gre/modules/Downloads.sys.mjs",
   FileUtils: "resource://gre/modules/FileUtils.sys.mjs",
+  NetUtil: "resource://gre/modules/NetUtil.sys.mjs",
 });
 
 const HERE = "chrome://nivium/content/";
@@ -119,6 +120,36 @@ class Save {
       launcher.saveDestinationAvailable(null);
     });
   }
+}
+
+/** Downloads what a page (its window global) links to or shows, whatever it is. */
+export function save(url, page) {
+  const channel = lazy.NetUtil.newChannel({
+    uri: url, loadingPrincipal: page.documentPrincipal,
+    contentPolicyType: Ci.nsIContentPolicy.TYPE_SAVEAS_DOWNLOAD,
+    securityFlags: Ci.nsILoadInfo.SEC_ALLOW_CROSS_ORIGIN_INHERITS_SEC_CONTEXT,
+  });
+  if (channel instanceof Ci.nsIPrivateBrowsingChannel) {
+    channel.setPrivate(page.browsingContext.usePrivateBrowsing);
+  }
+  if (channel instanceof Ci.nsIHttpChannel) {
+    const ReferrerInfo = Components.Constructor("@mozilla.org/referrer-info;1", "nsIReferrerInfo", "init");
+    channel.referrerInfo = new ReferrerInfo(Ci.nsIReferrerInfo.EMPTY, true, page.documentURI);
+    channel.loadInfo.cookieJarSettings = page.cookieJarSettings;
+  }
+  let to;
+  channel.asyncOpen({
+    QueryInterface: ChromeUtils.generateQI(["nsIStreamListener", "nsIRequestObserver"]),
+    onStartRequest(request) {
+      if (Components.isSuccessCode(request.status)) {
+        const service = Cc["@mozilla.org/uriloader/external-helper-app-service;1"].getService(Ci.nsIExternalHelperAppService);
+        to = service.createListener(channel.contentType, channel, page.browsingContext.top, true);
+        to.onStartRequest(request);
+      }
+    },
+    onDataAvailable: (...data) => to.onDataAvailable(...data),
+    onStopRequest: (...end) => to?.onStopRequest(...end),
+  });
 }
 
 export function register(tell) {

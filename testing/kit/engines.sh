@@ -2,7 +2,7 @@
 # Gecko and Ladybird, the engines that run as helpers (Servo: regress.sh): what each can do, in normal and private tabs.
 # usage: [WORK=dir] [B=browser] [JOBS=n] engines.sh. Exit code: how many failed.
 . "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"
-engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find lady_kept lady_private"
+engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find held held_lady lady_kept lady_private"
 # Every run ends by quitting: killed with the browser, Gecko aborts, which counts as a crash.
 bye="ctrl 16; gone 8"
 gk_trackers() { go a gecko "until 20 11x =(blocked|LOADED)$; wait 300; $bye" $U/trackers.html; check "Gecko: trackers blocked, also in workers and frames" "$(count '=blocked')" 9; check "Gecko: other scripts load" "$(has 'jquery)=LOADED') $(has 'own script=LOADED')" "yes yes"; }
@@ -36,8 +36,15 @@ gk_dialogs() {
   check "Gecko: dialogs and dropdown" "$(has 'confirm true') $(has 'prompt Ada') $(has 'chosen Four')" "yes yes yes"; check "Gecko: says it is Firefox's engine" "$(count 'ready rv:[0-9.]+\) Gecko/20100101 Firefox/[0-9.]+$')" 1
 }
 gk_find() { go a gecko "until 20 daily loaded; wait 700; ctrl 33; wait 400; type plain words; wait 900; shot @/g4.raw; key 1; wait 300; $bye" $U/daily.html; }
+# A button let go outside the page area (words marked up into the toolbar): the page is told, and that the pointer left.
+held_with() {   # ENGINE NAME DATA
+  go "$3" "$1" "until 20 held loaded; wait 700; move 300 160; press; wait 100; move 320 162; wait 50; move 400 164; wait 100; move 400 50; wait 200; release; wait 300; move 420 50; wait 300; move 400 300; wait 50; move 404 302; wait 400; $bye" $U/held.html
+  check "$2: a button let go over the toolbar" "$(count '^held up') $(grep '^held move' "$WORK/log" | tail -1)" "1 held move 0"
+}
+held() { held_with http Chromium a; held_with gecko Gecko a; held_with servo Servo a; }
+held_lady() { local WORK="${XDG_RUNTIME_DIR:-/tmp}/nh-$BASHPID"; mkdir -p "$WORK"; configs; serve; held_with lady Ladybird q; unserve; rm -rf "${WORK:?}"; }   # a short path, as in `kept`
 engines_sheet() { sheet 1100 gk_download/g1 gk_dialogs/g2 gk_dialogs/g3 gk_find/g4; mv "$WORK/sheet.png" "$WORK/engines.png"; echo "Look at $WORK/engines.png: finished download, question, open dropdown, found words marked."; }
-new="$new gk_kept gk_private lady_kept lady_private"
+new="$new held_lady gk_kept gk_private lady_kept lady_private"
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 rm -rf "$WORK"/data-*
 together ${ONLY:-$engines_jobs}; no_crashes() { check "no crashes" "$(coredumpctl list --since "@$KIT_START" --no-pager 2>/dev/null | grep -cE 'gecko|firefox|ladybird')" 0; }; no_crashes; [ -n "$ONLY" ] || engines_sheet; echo "$fails failed, after $SECONDS s."; exit "$fails"

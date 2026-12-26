@@ -11,8 +11,11 @@ mod protocol;
 #[path = "../../../ui/src/site.rs"]
 mod site;
 
+#[cfg_attr(target_os = "macos", path = "confine_mac.rs")]
 mod confine;
 mod keys;
+#[cfg(target_os = "macos")]
+mod mac;
 mod view;
 
 use net_traits::privacy::{self, Privacy};
@@ -64,7 +67,14 @@ fn main() {
     }
     rustls::crypto::aws_lc_rs::default_provider().install_default().expect("no other TLS provider");
 
-    let events = EventLoop::<Wake>::with_user_event().build().expect("the browser's compositor");
+    let mut events = EventLoop::<Wake>::with_user_event();
+    #[cfg(target_os = "macos")]
+    {
+        use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+        // Not in the Dock, no menu, and it never takes the keyboard.
+        events.with_activation_policy(ActivationPolicy::Accessory).with_default_menu(false).with_activate_ignoring_other_apps(false);
+    }
+    let events = events.build().expect("the desktop");
     let proxy = events.create_proxy();
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines() {
@@ -84,7 +94,7 @@ fn main() {
 
     let opts = Opts { temporary_storage: data.is_none(), config_dir: data, ..Default::default() };
     let servo = ServoBuilder::default().opts(opts).event_loop_waker(Box::new(Waker(events.create_proxy()))).build();
-    let mut helper = Helper { shared: Rc::new(Shared { servo, clipboard: RefCell::default(), theme: Cell::new(Theme::Light), https_only: Cell::new(true) }), lists, lists_from: vec![], views: HashMap::new(), windows: HashMap::new(), privacy: Privacy::default() };
+    let mut helper = Helper { shared: Rc::new(Shared { servo, clipboard: RefCell::default(), theme: Cell::new(Theme::Light), https_only: Cell::new(true) }), lists, lists_from: vec![], views: HashMap::new(), windows: HashMap::new(), #[cfg(target_os = "macos")] places: HashMap::new(), privacy: Privacy::default() };
     if let Err(e) = events.run_app(&mut helper) {
         eprintln!("servo: {e}");
     }
@@ -140,6 +150,9 @@ struct Helper {
     lists_from: Vec<std::time::SystemTime>,
     views: HashMap<u64, Rc<View>>,
     windows: HashMap<WindowId, u64>,
+    /// Where the browser wants the pages.
+    #[cfg(target_os = "macos")]
+    places: HashMap<u64, (winit::dpi::PhysicalSize<u32>, f64, [f64; 2])>,
     privacy: Privacy,
 }
 
@@ -158,6 +171,10 @@ impl Helper {
                 match View::new(id, url, events, self.shared.clone()) {
                     Ok(view) => {
                         self.windows.insert(view.window.id(), id);
+                        #[cfg(target_os = "macos")]
+                        if let Some((size, scale, at)) = self.places.get(&id) {
+                            view.place(*size, *scale, *at);
+                        }
                         self.views.insert(id, view);
                     }
                     Err(e) => tell(FromHelper::Crashed(id, e)),
@@ -169,6 +186,8 @@ impl Helper {
             ToHelper::Zoom(id, zoom) => self.with(id, |v| v.page().set_page_zoom(zoom)),
             ToHelper::Visible(id, on) => self.with(id, |v| v.show(on)),
             ToHelper::Close(id) => {
+                #[cfg(target_os = "macos")]
+                self.places.remove(&id);
                 if let Some(view) = self.views.remove(&id) {
                     self.windows.remove(&view.window.id());
                     view.close();
@@ -197,10 +216,19 @@ impl Helper {
             ToHelper::Picked { view, id, item } => self.with(view, |v| v.picked(id, item)),
             ToHelper::Answered { view, id, text } => self.with(view, |v| v.answered(id, text)),
             ToHelper::Files { view, id, paths } => self.with(view, |v| v.files(id, paths)),
+            #[cfg(target_os = "macos")]
+            ToHelper::Place { view, width, height, scale, at } => {
+                self.places.insert(view, (winit::dpi::PhysicalSize::new(width, height), scale, at));
+                self.with(view, |v| v.place(winit::dpi::PhysicalSize::new(width, height), scale, at));
+            }
+            #[cfg(target_os = "macos")]
+            ToHelper::Input { view, input } => self.with(view, |v| v.take(input)),
+            #[cfg(not(target_os = "macos"))]
+            ToHelper::Place { .. } | ToHelper::Input { .. } => {}
             // Its pages start none: the browser has nothing of Servo's to cancel.
             ToHelper::CancelDownload(_) => {}
             // Not asked of this helper.
-            ToHelper::Page { .. } | ToHelper::Place { .. } | ToHelper::Input { .. } | ToHelper::ReloadFresh(_) | ToHelper::Stop(_) | ToHelper::Mute(..) | ToHelper::ExitFullscreen(_) | ToHelper::Find { .. } | ToHelper::StopFind(_) => {}
+            ToHelper::Page { .. } | ToHelper::ReloadFresh(_) | ToHelper::Stop(_) | ToHelper::Mute(..) | ToHelper::ExitFullscreen(_) | ToHelper::Find { .. } | ToHelper::StopFind(_) => {}
         }
     }
 

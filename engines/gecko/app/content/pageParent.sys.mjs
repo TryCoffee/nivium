@@ -1,5 +1,7 @@
 // The helper's side of page.sys.mjs, and of what the engine asks an interface for: dropdowns and dialogs.
 
+import { save } from "./services.sys.mjs";
+
 const viewOf = actor => actor.browsingContext?.top.embedderElement?.view;
 
 export class NiviumPageParent extends JSWindowActorParent {
@@ -25,12 +27,16 @@ export class NiviumPageParent extends JSWindowActorParent {
     const command = (label, name, enabled = true) => ({ label, enabled, run: () => this.sendAsyncMessage("Command", name) });
     const copy = (label, text) => ({ label, run: () => Cc["@mozilla.org/widget/clipboardhelper;1"].getService(Ci.nsIClipboardHelper).copyString(text) });
     const open = (label, url) => ({ label, run: () => view.newTab(url, true) });
+    const keep = (label, url) => ({ label, run: () => save(url, this.manager) });
     const groups = [];
     if (link) {
-      groups.push([open("Open link in new tab", link), copy("Copy link address", link)]);
+      groups.push([open("Open link in new tab", link), copy("Copy link address", link), keep("Save link", link)]);
     }
     if (image) {
-      groups.push([open("Open image in new tab", image), copy("Copy image address", image)]);
+      groups.push([
+        open("Open image in new tab", image), { label: "Copy image", run: () => this.sendAsyncMessage("CopyImage") },
+        copy("Copy image address", image), keep("Save image", image),
+      ]);
     }
     if (editable) {
       groups.push([command("Undo", "cmd_undo"), command("Redo", "cmd_redo")]);

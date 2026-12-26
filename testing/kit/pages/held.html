@@ -1,0 +1,6 @@
+<!doctype html><meta charset=utf-8><title>held</title><body style="font:24px sans-serif;margin:40px"><p>Some words to select by dragging up into the toolbar.</p><p>A second line of words, further down.</p><script>
+const rep=s=>fetch('/log',{method:'POST',body:'held '+s,keepalive:true});
+addEventListener('mousedown',()=>rep('down'));addEventListener('mouseup',e=>rep('up '+(e.clientY<0?'above':'inside')));
+document.documentElement.addEventListener('mouseleave',()=>rep('left'));document.documentElement.addEventListener('mouseenter',()=>rep('entered'));
+let last;addEventListener('mousemove',e=>{const now=e.buttons+(e.clientY<0?' above':'');if(now!==last)rep('move '+(last=now))});
+addEventListener('load',()=>rep('loaded'))</script>

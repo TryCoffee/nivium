@@ -15,6 +15,7 @@ use smithay::input::dnd::{DnDGrab, DndGrabHandler, GrabType, Source};
 use smithay::input::pointer::{AxisFrame, ButtonEvent, CursorIcon, CursorImageStatus, Focus, MotionEvent};
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::output::{Mode as OutputMode, Output, PhysicalProperties, Scale, Subpixel};
+use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::calloop::{EventLoop, Interest, LoopHandle, Mode, PostAction, channel, generic::Generic};
 use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
@@ -123,6 +124,8 @@ struct Window {
     page: Option<WlSurface>,
     /// The size of page the UI was last told is showing.
     painted: Option<(i32, i32)>,
+    /// See `State::pace`.
+    answered: Option<Instant>,
     layer: Layer,
     /// Dropdowns, menus, tooltips; later ones lie on top.
     popups: Vec<PagePopup>,
@@ -325,7 +328,7 @@ impl State {
     fn map(&mut self, view: ViewId, toplevel: ToplevelSurface) {
         self.output.enter(toplevel.wl_surface());
         self.configure(&toplevel, view);
-        self.windows.insert(view, Window { toplevel, page: None, painted: None, layer: Layer::new(), popups: vec![] });
+        self.windows.insert(view, Window { toplevel, page: None, painted: None, answered: None, layer: Layer::new(), popups: vec![] });
         if self.active.is_none() || self.active == Some(view) {
             self.active = Some(view);
             self.focus();
@@ -735,6 +738,31 @@ impl State {
         }
     }
 
+    /// Answers a window that asked when to draw but showed nothing: at once, but no more often than the screen has
+    /// frames. Gecko takes its clock from this, and would ask again and again without an end.
+    fn pace(&mut self, view: ViewId, callbacks: Vec<WlCallback>) {
+        if callbacks.is_empty() {
+            return;
+        }
+        let Some(win) = self.windows.get_mut(&view) else { return };
+        let now = Instant::now();
+        let due = win.answered.map_or(now, |at| at + self.refresh);
+        win.answered = Some(due.max(now));
+        let start = self.start;
+        let answer = move |callbacks: Vec<WlCallback>| {
+            let now = start.elapsed().as_millis() as u32;
+            callbacks.into_iter().for_each(|c| c.done(now));
+        };
+        if due <= now {
+            return answer(callbacks);
+        }
+        let mut waiting = Some(callbacks);
+        let _ = self.handle.insert_source(Timer::from_deadline(due), move |_, _, _| {
+            waiting.take().into_iter().for_each(answer);
+            TimeoutAction::Drop
+        });
+    }
+
     /// The desktop is ready for the next frame after `id`: Chromium may draw it.
     pub fn desktop_ready(&mut self, id: FrameId) {
         let now = self.start.elapsed().as_millis() as u32;
@@ -983,10 +1011,7 @@ impl CompositorHandler for State {
                     self.send(view, Event::PopupClosed(popup));
                 }
             }
-            let now = self.start.elapsed().as_millis() as u32;
-            for cb in callbacks {
-                cb.done(now);
-            }
+            self.pace(view, callbacks);
             for f in feedback {
                 f.discarded();
             }
@@ -999,8 +1024,7 @@ impl CompositorHandler for State {
             // Not shown (a buffer in plain memory), but answered: the client waits for that before it
             // draws on. Ladybird's window is one such, under the surface its page is on.
             give_back(&buffer, &release);
-            let now = self.start.elapsed().as_millis() as u32;
-            callbacks.into_iter().for_each(|cb| cb.done(now));
+            self.pace(view, callbacks);
             feedback.into_iter().for_each(|f| f.discarded());
             return;
         };

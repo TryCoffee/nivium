@@ -23,6 +23,11 @@ pub struct State {
     /// Last place reported, and for which view (a tab that switches engine gets a new view, which
     /// needs its size too).
     reported: Option<(ViewId, Rectangle<u32>)>,
+    /// Buttons pressed on the page: until they are let go the pointer is its, wherever it goes.
+    held: Vec<mouse::Button>,
+    /// The pointer was on the page last, and where.
+    inside: bool,
+    last: iced::Point,
 }
 
 impl<Message: Clone> shader::Program<Message> for Page<Message> {
@@ -37,22 +42,46 @@ impl<Message: Clone> shader::Program<Message> for Page<Message> {
         cursor: mouse::Cursor,
     ) -> Option<Action<Message>> {
         use iced::Event::*;
-        let at = cursor.position_in(bounds);
+        let within = cursor.position_in(bounds);
+        let at = if state.held.is_empty() { within } else { cursor.position().map(|p| p - iced::Vector::new(bounds.x, bounds.y)) };
+        state.last = at.unwrap_or(state.last);
         let input = match (event, at) {
             (Window(iced::window::Event::RedrawRequested(_)), _) => {
                 // There is no resize event for a widget; check once per frame.
                 let [x, y, width, height] = [bounds.x, bounds.y, bounds.width, bounds.height].map(|v| v.round() as u32);
                 let place = Rectangle { x, y, width, height };
                 if state.reported != Some((self.view, place)) && width > 0 && height > 0 {
+                    if state.reported.is_some_and(|(view, _)| view != self.view) {
+                        state.held.clear();
+                    }
                     state.reported = Some((self.view, place));
                     return Some(Action::publish((self.on_place)(self.view, place)));
                 }
                 return None;
             }
-            (Mouse(mouse::Event::CursorMoved { .. }), Some(p)) => Input::MouseMove { x: p.x, y: p.y },
-            (Mouse(mouse::Event::CursorLeft), _) => Input::MouseLeave,
-            (Mouse(mouse::Event::ButtonPressed(b)), Some(p)) => button(*b, p, true)?,
-            (Mouse(mouse::Event::ButtonReleased(b)), Some(p)) => button(*b, p, false)?,
+            (Mouse(mouse::Event::CursorMoved { .. }), Some(p)) => {
+                state.inside = true;
+                Input::MouseMove { x: p.x, y: p.y }
+            }
+            // To the toolbar, or out of the window: what the pointer was on is no longer pointed at.
+            (Mouse(mouse::Event::CursorMoved { .. }), None) if state.inside => {
+                state.inside = false;
+                Input::MouseLeave
+            }
+            (Mouse(mouse::Event::CursorLeft), _) => {
+                (state.inside, state.held) = (false, vec![]);
+                Input::MouseLeave
+            }
+            (Mouse(mouse::Event::ButtonPressed(b)), _) => {
+                let input = button(*b, within?, true)?;
+                state.held.push(*b);
+                input
+            }
+            // It may have left the window by now: both can come at once.
+            (Mouse(mouse::Event::ButtonReleased(b)), _) if within.is_some() || state.held.contains(b) => {
+                state.held.retain(|h| h != b);
+                button(*b, state.last, false)?
+            }
             (Mouse(mouse::Event::WheelScrolled { delta }), Some(_)) if crate::direct::CTRL.load(std::sync::atomic::Ordering::Relaxed) => {
                 let up = match delta {
                     mouse::ScrollDelta::Lines { y, .. } | mouse::ScrollDelta::Pixels { y, .. } => *y > 0.0,

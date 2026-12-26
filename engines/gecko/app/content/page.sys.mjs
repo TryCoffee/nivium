@@ -28,6 +28,9 @@ export class NiviumPageChild extends JSWindowActorChild {
   receiveMessage({ name, data }) {
     if (name === "Command") {
       this.docShell?.doCommand(data);
+    } else if (name === "CopyImage") {
+      const viewer = this.docShell?.docViewer?.QueryInterface(Ci.nsIDocumentViewerEdit);
+      viewer?.copyImage(Ci.nsIDocumentViewerEdit.COPY_IMAGE_ALL);
     }
   }
 
@@ -87,6 +90,8 @@ export class NiviumPageChild extends JSWindowActorChild {
     const editable = field ? !target.readOnly && !target.disabled : target.isContentEditable;
     const text = field ? target.value.slice(target.selectionStart ?? 0, target.selectionEnd ?? 0) : lazy.SelectionUtils.getSelectionDetails(window).fullText;
     event.preventDefault();
+    // What "Copy image" is about.
+    this.docShell.docViewer?.QueryInterface(Ci.nsIDocumentViewerEdit).setCommandNode(target);
     this.sendAsyncMessage("Menu", {
       at: [event.screenX * window.devicePixelRatio, event.screenY * window.devicePixelRatio],
       link: link && this.#may(link) ? link : null,
