@@ -11,6 +11,8 @@ const selector = objc.declare("sel_registerName", ctypes.default_abi, pointer, c
 const named = objc.declare("objc_getClass", ctypes.default_abi, pointer, ctypes.char.ptr);
 const nameOf = objc.declare("object_getClassName", ctypes.default_abi, ctypes.char.ptr, pointer);
 const senders = new Map();
+const Point = new ctypes.StructType("CGPoint", [{ x: ctypes.double }, { y: ctypes.double }]);
+const Rect = new ctypes.StructType("CGRect", [{ origin: Point }, { size: Point }]);
 
 /** [object message], with arguments as [type, value]. */
 function send(result, object, message, ...args) {
@@ -64,10 +66,20 @@ export function lend(window) {
   }
   const options = send(pointer, named("NSDictionary"), "dictionary");
   const context = send(pointer, send(pointer, named("CAContext"), "remoteContextWithOptions:", [pointer, options]), "retain");
-  send(pointer, layer, "retain");
-  send(ctypes.void_t, layer, "removeFromSuperlayer");
-  send(ctypes.void_t, context, "setLayer:", [pointer, layer]);
-  return { context, layer, id: Number(send(ctypes.uint32_t, context, "contextId")) };
+  // The engine counts from the upper left corner, as the view it was in; a context does not.
+  const frame = send(pointer, send(pointer, named("CALayer"), "layer"), "retain");
+  send(ctypes.void_t, frame, "setGeometryFlipped:", [ctypes.bool, true]);
+  send(ctypes.void_t, frame, "setAnchorPoint:", [Point, Point(0, 0)]);
+  send(ctypes.void_t, frame, "addSublayer:", [pointer, layer]);
+  send(ctypes.void_t, context, "setLayer:", [pointer, frame]);
+  const lent = { context, layer: frame, id: Number(send(ctypes.uint32_t, context, "contextId")) };
+  resize(lent, window);
+  return lent;
+}
+
+/** The page has another size now. */
+export function resize({ layer }, { innerWidth, innerHeight }) {
+  send(ctypes.void_t, layer, "setBounds:", [Rect, Rect(Point(0, 0), Point(innerWidth, innerHeight))]);
 }
 
 export function release({ context, layer }) {
@@ -99,6 +111,13 @@ const CODES = Object.fromEntries(("0 KeyA 1 KeyS 2 KeyD 3 KeyF 4 KeyH 5 KeyG 6 K
   "83 Numpad1 84 Numpad2 85 Numpad3 86 Numpad4 87 Numpad5 88 Numpad6 89 Numpad7 91 Numpad8 92 Numpad9 96 F5 97 F6 98 F7 99 F3 100 F8 101 F9 103 F11 " +
   "109 F10 111 F12 114 Insert 115 Home 116 PageUp 117 Delete 118 F4 119 End 120 F2 121 PageDown 122 F1 123 ArrowLeft 124 ArrowRight 125 ArrowDown 126 ArrowUp")
   .split(" ").reduce((pairs, word, i) => (i % 2 ? pairs[pairs.length - 1].push(word) : pairs.push([word]), pairs), []));
+// The number old pages know a key by: of its letter or digit, else of its place.
+const NUMBERS = { Semicolon: 59, Equal: 61, Minus: 173, Comma: 188, Period: 190, Slash: 191, Backquote: 192, BracketLeft: 219, Backslash: 220, BracketRight: 221, Quote: 222, IntlBackslash: 60,
+  Space: 32, NumpadMultiply: 106, NumpadAdd: 107, NumpadSubtract: 109, NumpadDecimal: 110, NumpadDivide: 111 };
+function numberOf(code, plain) {
+  const pad = /^Numpad(\d)$/.exec(code);
+  return pad ? 96 + Number(pad[1]) : /^[a-z0-9]$/i.test(plain) ? plain.toUpperCase().charCodeAt(0) : NUMBERS[code] ?? (/^(Key|Digit)(.)$/.exec(code)?.[2].charCodeAt(0) ?? 0);
+}
 const MODIFIERS = [["Shift", 1], ["Control", 2], ["Alt", 4], ["Meta", 8]];
 // What the system's own text fields do with these: the engine asks AppKit, which knows nothing of keys sent this way.
 const COMMANDS = {
@@ -242,7 +261,7 @@ export class Input {
     } else {
       [key, flags] = [code === "NumpadEnter" ? "Enter" : code === "NumLock" ? "Clear" : code, TIP.KEY_NON_PRINTABLE_KEY];
     }
-    const event = new KeyboardEvent("", { key, code, repeat });
+    const event = new KeyboardEvent("", { key, code, repeat, keyCode: flags ? 0 : numberOf(code, plain) });
     if (!pressed) {
       this.#keys.keyup(event, flags);
       return;

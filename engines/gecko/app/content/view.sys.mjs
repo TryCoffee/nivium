@@ -163,6 +163,7 @@ export class View {
     this.#input.focus(true);
     this.#lent = mac.lend(this.window);
     tell("Layer", [this.id, this.#lent.id]);
+    this.window.addEventListener("resize", () => this.#lent && mac.resize(this.#lent, this.window));
   }
 
   close() {

@@ -6,11 +6,12 @@ use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
-/// A key as the system told of it: what it types, and what it would without Ctrl and Cmd.
+/// A key as the system told of it: what it types, what it would without Ctrl and Cmd, and which of those were down.
 #[derive(Clone, Default)]
 struct Typed {
     text: String,
     plain: String,
+    keys: u8,
 }
 
 thread_local! {
@@ -54,7 +55,7 @@ pub fn note(event: &NSEvent) {
         NSEventType::LeftMouseDown | NSEventType::RightMouseDown | NSEventType::OtherMouseDown => CLICKS.set(event.clickCount().clamp(1, 3) as u8),
         NSEventType::KeyDown => {
             let of = |text: Option<objc2::rc::Retained<objc2_foundation::NSString>>| text.map(|t| t.to_string()).unwrap_or_default();
-            let typed = Typed { text: of(event.characters()), plain: of(event.charactersIgnoringModifiers()) };
+            let typed = Typed { text: of(event.characters()), plain: of(event.charactersIgnoringModifiers()), keys: held(event.modifierFlags()) };
             let code = event.keyCode();
             TYPED.with_borrow_mut(|t| t.insert(code, typed));
             // A held key: the UI tells pages of the first press only.
@@ -65,6 +66,7 @@ pub fn note(event: &NSEvent) {
                 crate::remote::tell(view, |view| ToHelper::Input { view, input: key(linux as u32, true, true) });
             }
         }
+        NSEventType::KeyUp | NSEventType::FlagsChanged => TYPED.with_borrow_mut(|t| t.entry(event.keyCode()).or_default().keys = held(event.modifierFlags())),
         _ => {}
     }
 }
@@ -73,7 +75,7 @@ pub fn note(event: &NSEvent) {
 pub fn key(code: u32, pressed: bool, repeat: bool) -> Input {
     let code = CODES.get(code as usize).copied().unwrap_or(255) as u16;
     let typed = TYPED.with_borrow(|t| t.get(&code).cloned()).unwrap_or_default();
-    Input::Key { code, pressed, repeat, text: typed.text, plain: typed.plain, keys: modifiers() }
+    Input::Key { code, pressed, repeat, text: typed.text, plain: typed.plain, keys: typed.keys }
 }
 
 #[cfg(test)]

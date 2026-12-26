@@ -137,19 +137,27 @@ impl Handle {
 
     pub fn send(&self, message: ToCompositor) {
         use ToCompositor as C;
-        // Link labels come from a thread of their own (and are not shown here yet).
         if MainThreadMarker::new().is_none() {
+            // Keys come straight from where the UI's events are sorted (`direct.rs`), in their order.
+            if let C::Key(view, code, pressed) = message {
+                dispatch2::DispatchQueue::main().exec_async(move || on_main(C::Key(view, code, pressed)));
+            }
+            // Link labels come from a thread of their own (and are not shown here yet).
             return;
         }
-        LATER.with_borrow_mut(|later| later.push_back(message));
-        if BUSY.replace(true) {
-            return;
-        }
-        while let Some(message) = LATER.with_borrow_mut(|later| later.pop_front()) {
-            carry_out(message);
-        }
-        BUSY.set(false);
+        on_main(message);
     }
+}
+
+fn on_main(message: ToCompositor) {
+    LATER.with_borrow_mut(|later| later.push_back(message));
+    if BUSY.replace(true) {
+        return;
+    }
+    while let Some(message) = LATER.with_borrow_mut(|later| later.pop_front()) {
+        carry_out(message);
+    }
+    BUSY.set(false);
 }
 
 fn carry_out(message: ToCompositor) {
