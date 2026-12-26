@@ -21,6 +21,7 @@ export class View {
   #visible = true;
   #zoom = 1;
   #muted = false;
+  #dark;
   #progress = null;
   #blocked = 0;
   #icon = "";
@@ -31,8 +32,9 @@ export class View {
   #lent = null;
   #place = null;
 
-  constructor(id) {
+  constructor(id, dark) {
     this.id = id;
+    this.#dark = dark;
     if (Services.appinfo.OS === "Darwin") {
       mac ??= ChromeUtils.importESModule("chrome://nivium/content/mac.sys.mjs");
     }
@@ -121,6 +123,16 @@ export class View {
     this.#zoom = zoom;
     if (this.browser?.browsingContext) {
       this.browser.fullZoom = zoom;
+    }
+  }
+
+  /** Whether pages are asked for dark colours. (The engine's setting for all pages does nothing here.) */
+  dark(dark) {
+    this.#dark = dark;
+    if (this.browser?.browsingContext) {
+      this.browser.browsingContext.prefersColorSchemeOverride = dark ? "dark" : "light";
+      // What shows before the first page does.
+      this.window.document.documentElement.style.colorScheme = dark ? "dark" : "light";
     }
   }
 
@@ -241,6 +253,7 @@ export class View {
   #settle() {
     this.browser.docShellIsActive = this.#visible;
     this.browser.fullZoom = this.#zoom;
+    this.dark(this.#dark);
     if (this.#muted !== this.browser.audioMuted) {
       this.#muted ? this.browser.mute() : this.browser.unmute();
     }

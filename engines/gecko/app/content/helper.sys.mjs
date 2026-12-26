@@ -6,6 +6,7 @@ import { register } from "chrome://nivium/content/services.sys.mjs";
 import * as rules from "chrome://nivium/content/rules.sys.mjs";
 
 const views = new Map();
+let dark = false;
 let output;
 
 export function tell(kind, value) {
@@ -50,8 +51,10 @@ function receive(message) {
   const [[kind, value]] = Object.entries(message);
   switch (kind) {
     case "Dark":
-      Services.prefs.setIntPref("layout.css.prefers-color-scheme.content-override", value ? 0 : 1);
-      Services.prefs.setIntPref("browser.theme.content-theme", value ? 0 : 1);
+      dark = value;
+      for (const view of views.values()) {
+        view.dark(dark);
+      }
       return;
     case "HttpsOnly":
       Services.prefs.setBoolPref("dom.security.https_only_mode", value);
@@ -76,7 +79,7 @@ function receive(message) {
     case "Clipboard":
       return;
     case "Open":
-      views.set(value, new View(value));
+      views.set(value, new View(value, dark));
       return;
   }
   const id = Array.isArray(value) ? value[0] : (value.view ?? value);
