@@ -69,11 +69,16 @@ cp "$lib/ladybird/LICENSES.txt" /out/licenses/LADYBIRD-CREDITS.txt
 cp /gecko/LICENSES.html /out/licenses/GECKO-LICENSES.html
 sed "s/@VERSION@/$(cat /gecko/VERSION)/g" /src/engines/gecko/SOURCE.txt > /out/licenses/GECKO-SOURCE.txt
 
-# The libraries the programs need from the system: all but our own and the C library's loader.
-find "$lib" -type f \( -name '*.so*' -o -perm -u+x \) -exec sh -c 'file -b "$1" | grep -q ELF && readelf -d "$1"' _ {} \; \
-    | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | sort -u | grep -vxFf <(find "$lib" -name '*.so*' -printf '%f\n') > /out/needed.txt
-# Those we bring ourselves.
-find "$lib" -name '*.so*' -printf '%f\n' | sort -u > /out/bundled.txt
+# The libraries the programs need from the system: all but our own and the C library's loader. Gecko's count for Gecko
+# alone: it brings some (NSS) under the same names as those of the system that Chromium's engine needs.
+needs() {   # FOLDER [FOLDER to leave out]
+    find "$1" -path "${2:--}" -prune -o -type f \( -name '*.so*' -o -perm -u+x \) -exec sh -c 'file -b "$1" | grep -q ELF && readelf -d "$1"' _ {} \; \
+        | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | sort -u | grep -vxFf <(find "$1" -path "${2:--}" -prune -o -name '*.so*' -printf '%f\n')
+}
+needs "$lib/gecko" > /out/needed-gecko.txt
+needs "$lib" "$lib/gecko" | sort -u - /out/needed-gecko.txt > /out/needed.txt
+# Those we bring ourselves, for all but Gecko.
+find "$lib" -path "$lib/gecko" -prune -o -name '*.so*' -printf '%f\n' | sort -u > /out/bundled.txt
 # The oldest C library the programs run on.
 for f in "$lib"/browser "$lib"/browser-servo "$lib"/*.so* "$lib"/ladybird/{bin,libexec}/* "$lib"/ladybird/lib/*.so* "$lib"/gecko/engine/{firefox-bin,*.so}; do
     [ -f "$f" ] || continue

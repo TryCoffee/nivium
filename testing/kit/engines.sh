@@ -2,7 +2,7 @@
 # Gecko and Ladybird, the engines that run as helpers (Servo: regress.sh): what each can do, in normal and private tabs.
 # usage: [WORK=dir] [B=browser] [JOBS=n] engines.sh. Exit code: how many failed.
 . "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"
-engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find held held_lady lady_kept lady_private"
+engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find held held_lady plain plain_lady lady_kept lady_private"
 # Every run ends by quitting: killed with the browser, Gecko aborts, which counts as a crash.
 bye="ctrl 16; gone 8"
 gk_trackers() { go a gecko "until 20 11x =(blocked|LOADED)$; wait 300; $bye" $U/trackers.html; check "Gecko: trackers blocked, also in workers and frames" "$(count '=blocked')" 9; check "Gecko: other scripts load" "$(has 'jquery)=LOADED') $(has 'own script=LOADED')" "yes yes"; }
@@ -42,9 +42,17 @@ held_with() {   # ENGINE NAME DATA
   check "$2: a button let go over the toolbar" "$(count '^held up') $(grep '^held move' "$WORK/log" | tail -1)" "1 held move 0"
 }
 held() { held_with http Chromium a; held_with gecko Gecko a; held_with servo Servo a; }
-held_lady() { local WORK="${XDG_RUNTIME_DIR:-/tmp}/nh-$BASHPID"; mkdir -p "$WORK"; configs; serve; held_with lady Ladybird q; unserve; rm -rf "${WORK:?}"; }   # a short path, as in `kept`
+held_lady() { local WORK="${XDG_RUNTIME_DIR:-/tmp}/nh-$BASHPID"; mkdir -p "$WORK"; configs; serve; held_with lady Ladybird q; unserve; rm -rf "${WORK:?}"; }   # a short path, as in `cookies_stay`
+# A page that names no colours is black on white, also in a dark browser, which asks pages for dark colours.
+plain_in() {   # ENGINE DATA
+  config dark "theme = \"Dark\"\nhttps_only = false\ndefault_engine = \"$1\"\n"
+  go "$2" dark "until 20 ^plain; wait 700; shot @/plain-$1.raw; $bye" $U/plain.html
+  check "$1: a plain page in the dark" "$(grep -a '^plain' "$WORK/log" | tail -1) on $(python3 "$K/screen.py" colour "$WORK/plain-$1.raw" 1200 900)" "plain rgb(0, 0, 0) asked dark on ffffff"
+}
+plain() { plain_in Chromium a; plain_in Gecko a; plain_in Servo a; }
+plain_lady() { local WORK="${XDG_RUNTIME_DIR:-/tmp}/np-$BASHPID"; mkdir -p "$WORK"; configs; serve; plain_in Ladybird q; unserve; rm -rf "${WORK:?}"; }   # a short path, as in `cookies_stay`
 engines_sheet() { sheet 1100 gk_download/g1 gk_dialogs/g2 gk_dialogs/g3 gk_find/g4; mv "$WORK/sheet.png" "$WORK/engines.png"; echo "Look at $WORK/engines.png: finished download, question, open dropdown, found words marked."; }
-new="$new held_lady gk_kept gk_private lady_kept lady_private"
+new="$new held_lady plain_lady gk_kept gk_private lady_kept lady_private"
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 rm -rf "$WORK"/data-*
 together ${ONLY:-$engines_jobs}; no_crashes() { check "no crashes" "$(coredumpctl list --since "@$KIT_START" --no-pager 2>/dev/null | grep -cE 'gecko|firefox|ladybird')" 0; }; no_crashes; [ -n "$ONLY" ] || engines_sheet; echo "$fails failed, after $SECONDS s."; exit "$fails"

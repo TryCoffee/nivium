@@ -23,11 +23,20 @@ deb)
     # Chromium's sandbox helper, as Chrome's own package installs it: it is used where user namespaces are not
     # allowed.
     chmod 4755 "$d/usr/lib/nivium/chrome-sandbox"
-    # The packages with the libraries the programs need, as Debian's own tools see it.
+    # The packages with the libraries the programs need, as Debian's own tools see it: Gecko on its own, whose
+    # libraries have names that Chromium's engine wants from the system.
     mkdir -p "$work/debian"; printf 'Source: nivium\n\nPackage: nivium\nArchitecture: amd64\n' > "$work/debian/control"
-    deps=$(cd "$work" && dpkg-shlibdeps -O --ignore-missing-info -l"$d/usr/lib/nivium" -l"$d/usr/lib/nivium/ladybird/lib" -l"$d/usr/lib/nivium/gecko/engine" \
-        $(find "$d/usr/lib/nivium" -type f \( \( -name 'browser*' ! -name browser-gecko \) -o -name '*.so*' -o -name firefox-bin -o -name chrome-sandbox -o -path '*/ladybird/libexec/*' \) -printf '-e%p ') 2>"$work/shlibdeps.log" \
-        | sed -n 's/^shlibs:Depends=//p') || { grep -v ': warning:' "$work/shlibdeps.log" >&2; exit 1; }
+    p=$d/usr/lib/nivium
+    asks() {   # -lFOLDER... -- FILE...
+        local own=(); while [ "$1" != -- ]; do own+=("$1"); shift; done; shift
+        (cd "$work" && dpkg-shlibdeps -O --ignore-missing-info "${own[@]}" "${@/#/-e}") 2>"$work/shlibdeps.log" | sed -n 's/^shlibs:Depends=//p' \
+            || { grep -v ': warning:' "$work/shlibdeps.log" >&2; return 1; }
+    }
+    mapfile -t files < <(find "$p" -path "$p/gecko" -prune -o -type f \( -name 'browser*' -o -name '*.so*' -o -name chrome-sandbox -o -path '*/ladybird/libexec/*' \) -print)
+    mapfile -t gecko < <(find "$p/gecko" -type f \( -name '*.so' -o -name firefox-bin \))
+    deps=$(asks "-l$p" "-l$p/ladybird/lib" -- "${files[@]}"); more=$(asks "-l$p/gecko/engine" -- "${gecko[@]}")
+    [ -n "$deps" ] && [ -n "$more" ] || { echo "no libraries found for the .deb" >&2; exit 1; }
+    deps=$(printf '%s, %s' "$deps" "$more" | sed 's/, */\n/g' | sort -u | paste -sd, | sed 's/,/, /g')
     cat > "$d/DEBIAN/control" <<EOF
 Package: nivium
 Version: $v
@@ -72,7 +81,8 @@ rpm)
     for f in "$lic"/*; do echo "%license /usr/share/licenses/nivium/$(basename "$f")" >> "$top/files"; done
     rpmbuild -bb --quiet --define "_topdir $top" --define "version_ $v" --define "tree $tree" --define "licenses $lic" \
         --define "files_list $top/files" \
-        --define "bundled ^($(sed 's/[.+]/\\&/g' /out/build/bundled.txt | paste -sd'|'))" /src/packaging/linux/nivium.spec
+        --define "bundled ^($(sed 's/[.+]/\\&/g' /out/build/bundled.txt | paste -sd'|'))" --define "gecko_needs $(sed 's/$/()(64bit)/' /out/build/needed-gecko.txt | paste -sd' ')" \
+        /src/packaging/linux/nivium.spec
     cp "$top"/RPMS/x86_64/*.rpm /out/
     ;;
 pkg)

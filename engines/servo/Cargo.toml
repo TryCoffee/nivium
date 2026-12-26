@@ -14,6 +14,7 @@ servo = { version = "=0.9.0", default-features = false, features = [
 ] }
 # For `privacy`, which is ours (servo.patch).
 net_traits = { package = "servo-net-traits", version = "=0.9.0" }
+embedder_traits = { package = "servo-embedder-traits", version = "=0.9.0" }
 euclid = "0.22"
 url = "2"
 winit = { version = "0.30", default-features = false, features = ["rwh_06"] }

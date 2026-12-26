@@ -3,7 +3,7 @@
 # front, does the steps (drive.m) and prints what it says. Pictures lie in $KEEP.
 here=$(cd "$(dirname "$0")" && pwd); [ -d "$1" ] || { echo "usage: drive.sh APP STEPS [ADDRESS]"; exit 1; }; app=$(cd "$1" && pwd)
 keep=${KEEP:-$(mktemp -d)}; mkdir -p "$keep/home/.config/browser"; cd "$keep" || exit 1
-[ drive.dylib -nt "$here/drive.m" ] || { clang -fobjc-arc -O1 -dynamiclib -framework AppKit -o drive.dylib "$here/drive.m" && codesign -s - -f drive.dylib 2>/dev/null; } || exit 1
+[ drive.dylib -nt "$here/drive.m" ] || { clang -fobjc-arc -O1 -dynamiclib -framework AppKit -framework QuartzCore -o drive.dylib "$here/drive.m" && codesign -s - -f drive.dylib 2>/dev/null; } || exit 1
 [ -f home/.config/browser/settings.toml ] || printf 'check_updates = false\nhttps_only = false\ndefault_engine = "%s"\n%s\n' "${ENGINE:-Chromium}" "$SETTINGS" > home/.config/browser/settings.toml
 : > out; rm -f *.png *.want camera.ready camera.stop
 # The camera: Terminal has the user's leave to take pictures of windows, this script (over SSH) has not.

@@ -19,6 +19,9 @@ Recommends:     gstreamer1-plugins-base gstreamer1-plugins-good xdg-utils libavc
 # Libraries of our own, next to the browser: neither offered to others nor asked of the system.
 %global __provides_exclude_from ^/usr/lib/nivium/.*$
 %global __requires_exclude %{bundled}
+# Gecko's libraries have names that Chromium's engine wants from the system: what Gecko needs is counted apart.
+%global __requires_exclude_from ^/usr/lib/nivium/gecko/.*$
+Requires:       %{gecko_needs}
 
 %description
 Chromium for the sites that need it, Ladybird, Gecko or Servo where you prefer them, chosen per site;

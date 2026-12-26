@@ -648,6 +648,7 @@ dependencies = [
  "serde",
  "serde_json",
  "servo",
+ "servo-embedder-traits",
  "servo-net-traits",
  "url",
  "winit",

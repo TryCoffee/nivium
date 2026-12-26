@@ -1,0 +1,2 @@
+<!doctype html><meta charset=utf-8><title>plain</title><h1 id=h>a page that names no colours</h1><script>
+addEventListener('load',()=>setTimeout(()=>navigator.sendBeacon('/log','plain '+getComputedStyle(h).color+' asked '+(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')),300))</script>

@@ -1,7 +1,8 @@
 // Drives a running browser from the inside, as buttons.m does: DRIVE is a list of steps, one per ";".
-//   wait SECONDS | move X Y | click X Y | right X Y | wheel X Y DY | drag X Y X2 Y2 | type TEXT | key CODE [MODIFIERS] [TEXT] | shot FILE | title | quit
+//   wait SECONDS | move X Y | click X Y | right X Y | wheel X Y DY | drag X Y X2 Y2 | type TEXT | key CODE [MODIFIERS] [TEXT] | shot FILE | title | pointer | draws | quit
 // X and Y are points from the window's upper left corner. MODIFIERS: any of s, c, a, m (shift, ctrl, option, command).
 #import <AppKit/AppKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 #import <stdatomic.h>
 
@@ -12,6 +13,20 @@ static NSWindow *ours(void) {
 }
 static void say(NSString *text) { fprintf(stdout, "%s\n", text.UTF8String); fflush(stdout); }
 static void onMain(void (^f)(void)) { dispatch_sync(dispatch_get_main_queue(), f); }
+// When the window drew itself, from the last key or button on.
+static double drawTimes[400]; static atomic_int drawCount; static double inputAt;
+static double ms(void) { return NSProcessInfo.processInfo.systemUptime * 1000; }
+static void input(void) { atomic_store(&drawCount, 0); inputAt = ms(); }
+static NSString *drawn(void) {
+  NSMutableArray *a = [NSMutableArray new];
+  for (int i = 0, n = atomic_load(&drawCount); i < n && i < 400; i++) if (drawTimes[i] >= inputAt) [a addObject:[NSString stringWithFormat:@"%.0f", drawTimes[i] - inputAt]];
+  return a.count ? [a componentsJoinedByString:@" "] : @"none";
+}
+static void watchDraws(void) {
+  Method m = class_getInstanceMethod(NSClassFromString(@"CAMetalLayer"), @selector(nextDrawable)); if (!m) return;
+  id (*was)(id, SEL) = (void *)method_getImplementation(m);
+  method_setImplementation(m, imp_implementationWithBlock(^id(id me) { int i = atomic_fetch_add(&drawCount, 1); if (i < 400) drawTimes[i] = ms(); return was(me, @selector(nextDrawable)); }));
+}
 static NSUInteger flags(NSString *m) {
   return ([m containsString:@"s"] ? NSEventModifierFlagShift : 0) | ([m containsString:@"c"] ? NSEventModifierFlagControl : 0) |
          ([m containsString:@"a"] ? NSEventModifierFlagOption : 0) | ([m containsString:@"m"] ? NSEventModifierFlagCommand : 0);
@@ -25,19 +40,28 @@ static void mouse(NSEventType type, double x, double y, NSInteger clicks) {
                                      context:nil eventNumber:7000 clickCount:clicks pressure:0];
     // Made that way it says "left button", whatever its type.
     if (right) { CGEventRef c = CGEventCreateCopy(e.CGEvent); CGEventSetIntegerValueField(c, kCGMouseEventButtonNumber, 1); e = [NSEvent eventWithCGEvent:c]; CFRelease(c); }
+    if (type == NSEventTypeLeftMouseDown || type == NSEventTypeRightMouseDown) input();
     [NSApp postEvent:e atStart:NO];
   });
   usleep(20000);
+}
+// How many keys the window's view has got.
+static int arrived;
+static void counted(Class c, SEL which) {
+  Method m = class_getInstanceMethod(c, which); void (*was)(id, SEL, NSEvent *) = (void *)method_getImplementation(m);
+  IMP now = imp_implementationWithBlock(^(id me, NSEvent *e) { arrived++; was(me, which, e); });
+  if (!class_addMethod(c, which, now, method_getTypeEncoding(m))) method_setImplementation(m, now);
 }
 static void key(unsigned short code, NSUInteger f, NSString *text, NSString *plain) {
   for (int up = 0; up < 2; up++) {
     onMain(^{
       NSEvent *e = [NSEvent keyEventWithType:up ? NSEventTypeKeyUp : NSEventTypeKeyDown location:NSZeroPoint modifierFlags:f timestamp:NSProcessInfo.processInfo.systemUptime
                                 windowNumber:ours().windowNumber context:nil characters:text charactersIgnoringModifiers:plain isARepeat:NO keyCode:code];
-      // The program is not in front, and AppKit has no window for keys then: past it, but through the program's own notes.
-      if (NSApp.keyWindow) { [NSApp sendEvent:e]; return; }
-      [NSApp sendEvent:e];
-      if (e.keyCode != 53) up ? [ours().contentView keyUp:e] : [ours().contentView keyDown:e];
+      // The program is not in front: AppKit may have no window for keys then. A key that did not arrive that way is handed to the view.
+      if (!up) input();
+      int before = arrived; [NSApp sendEvent:e];
+      if (NSApp.keyWindow || arrived != before || e.keyCode == 53) return;
+      up ? [ours().contentView keyUp:e] : [ours().contentView keyDown:e];
     });
     usleep(15000);
   }
@@ -53,6 +77,16 @@ static void shot(NSString *path) {
   [[NSString stringWithFormat:@"%ld", number] writeToFile:[path stringByAppendingString:@".want"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
   for (int i = 0; i < 80 && access(path.fileSystemRepresentation, F_OK); i++) usleep(50000);
   usleep(150000);
+}
+// The pointer our window's view asks for. (The program is not in front, so it is not the one on the screen.)
+static NSString *pointer(void) {
+  NSView *v = ours().contentView; __block NSCursor *asked = nil;
+  Method m = class_getInstanceMethod(v.class, @selector(addCursorRect:cursor:)); IMP was = method_getImplementation(m);
+  method_setImplementation(m, imp_implementationWithBlock(^(id me, NSRect r, NSCursor *c) { asked = c; }));
+  [v resetCursorRects]; method_setImplementation(m, was);
+  NSDictionary *names = @{ @"arrow": NSCursor.arrowCursor, @"text": NSCursor.IBeamCursor, @"hand": NSCursor.pointingHandCursor, @"grab": NSCursor.openHandCursor, @"cross": NSCursor.crosshairCursor };
+  for (NSString *n in names) if ([asked isEqual:names[n]]) return n;
+  return asked ? [@"other " stringByAppendingString:NSStringFromSize(asked.image.size)] : @"none";
 }
 static void step(NSString *line) {
   NSArray<NSString *> *w = [line componentsSeparatedByString:@" "];
@@ -91,7 +125,9 @@ static void step(NSString *line) {
     key(n(1), w.count > 2 ? flags(w[2]) : 0, text, text);
   } else if ([what isEqual:@"shot"]) shot(w[1]);
   else if ([what isEqual:@"title"]) onMain(^{ say([@"title: " stringByAppendingString:ours().title ?: @"-"]); });
-  else if ([what isEqual:@"pointer"]) onMain(^{ say([NSString stringWithFormat:@"pointer: %@", [NSCursor.currentCursor isEqual:NSCursor.IBeamCursor] ? @"text" : [NSCursor.currentCursor isEqual:NSCursor.pointingHandCursor] ? @"hand" : [NSCursor.currentCursor isEqual:NSCursor.arrowCursor] ? @"arrow" : @"other"]); });
+  else if ([what isEqual:@"pointer"]) onMain(^{ say([@"pointer: " stringByAppendingString:pointer()]); });
+  else if ([what isEqual:@"draws"]) say([NSString stringWithFormat:@"draws, ms after the last input: %@", drawn()]);
+  else if ([what isEqual:@"layers"]) onMain(^{ NSMutableArray *l = [NSMutableArray new]; for (CALayer *x in ours().contentView.layer.sublayers) [l addObject:[x isKindOfClass:CAMetalLayer.class] ? @"ours" : @"page"]; say([@"layers from below: " stringByAppendingString:[l componentsJoinedByString:@" "]]); });
   else if ([what isEqual:@"quit"]) onMain(^{ [NSApp terminate:nil]; });
   else say([@"unknown step: " stringByAppendingString:line]);
 }
@@ -106,6 +142,7 @@ __attribute__((constructor)) static void start(void) {
   unsetenv("DRIVE"); unsetenv("DYLD_INSERT_LIBRARIES");
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
     for (int i = 0; i < 100; i++) { __block BOOL there = NO; usleep(100000); onMain(^{ there = ours() != nil; }); if (there) break; }
+    onMain(^{ watchDraws(); Class c = ours().contentView.class; if (c) { counted(c, @selector(keyDown:)); counted(c, @selector(keyUp:)); } });
     say([NSString stringWithFormat:@"pid %d", getpid()]);
     for (NSString *line in [all componentsSeparatedByString:@";"]) {
       NSString *s = [line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];

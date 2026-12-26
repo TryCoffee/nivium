@@ -151,6 +151,7 @@ impl View {
             .hidpi_scale_factor(euclid::Scale::new(view.window.scale_factor() as f32))
             .delegate(view.clone())
             .clipboard_delegate(view.clone())
+            .user_content_manager(shared.style.clone())
             .build();
         page.notify_theme_change(shared.theme.get());
         page.set_focused(true);

@@ -11,10 +11,11 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 ENV RUSTUP_HOME=/opt/rustup
 RUN rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1 && chmod -R a+rX /opt/rustup
-# What Chromium's engine and Ladybird need at run time: package.sh asks Debian's tools which packages have it.
+# What Chromium's engine, Ladybird and Gecko need at run time: package.sh asks Debian's tools which packages have it.
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       libnss3 libnspr4 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 libxcomposite1 libxdamage1 libxrandr2 libgbm1 \
       libasound2t64 libpango-1.0-0 libcairo2 libatspi2.0-0t64 libexpat1 libx11-6 libxext6 libxfixes3 libxcb1 \
       libpulse0 libpipewire-0.3-0t64 libopengl0 libglx0 libgl1 libdrm2 libxcb-icccm4 libwayland-cursor0 libwayland-egl1 \
+      libgtk-3-0t64 libxcursor1 \
  && rm -rf /var/lib/apt/lists/*

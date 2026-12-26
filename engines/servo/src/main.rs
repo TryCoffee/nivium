@@ -18,9 +18,10 @@ mod keys;
 mod mac;
 mod view;
 
+use embedder_traits::user_contents::UserStyleSheet;
 use net_traits::privacy::{self, Privacy};
 use protocol::{FromHelper, ToHelper};
-use servo::{EventLoopWaker, Opts, PrefValue, Servo, ServoBuilder, Theme, WebResourceLoad};
+use servo::{EventLoopWaker, Opts, PrefValue, Servo, ServoBuilder, Theme, UserContentManager, WebResourceLoad};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fs::File;
@@ -94,7 +95,9 @@ fn main() {
 
     let opts = Opts { temporary_storage: data.is_none(), config_dir: data, ..Default::default() };
     let servo = ServoBuilder::default().opts(opts).event_loop_waker(Box::new(Waker(events.create_proxy()))).build();
-    let mut helper = Helper { shared: Rc::new(Shared { servo, clipboard: RefCell::default(), theme: Cell::new(Theme::Light), https_only: Cell::new(true) }), lists, lists_from: vec![], views: HashMap::new(), windows: HashMap::new(), #[cfg(target_os = "macos")] places: HashMap::new(), privacy: Privacy::default() };
+    let style = Rc::new(UserContentManager::new(&servo));
+    style.add_stylesheet(Rc::new(UserStyleSheet::new(LIGHT.into(), url::Url::parse("about:style").unwrap())));
+    let mut helper = Helper { shared: Rc::new(Shared { servo, style, clipboard: RefCell::default(), theme: Cell::new(Theme::Light), https_only: Cell::new(true) }), lists, lists_from: vec![], views: HashMap::new(), windows: HashMap::new(), #[cfg(target_os = "macos")] places: HashMap::new(), privacy: Privacy::default() };
     if let Err(e) = events.run_app(&mut helper) {
         eprintln!("servo: {e}");
     }
@@ -127,8 +130,14 @@ impl EventLoopWaker for Waker {
     }
 }
 
+/// In a dark theme Servo gives every page light text that does not say it is not made for that, and its background stays
+/// white. So for Servo pages are light, unless they bring dark colours of their own.
+const LIGHT: &str = ":root { color-scheme: light !important }";
+
 pub struct Shared {
     pub servo: Servo,
+    /// For every page (`LIGHT`).
+    pub style: Rc<UserContentManager>,
     pub clipboard: RefCell<String>,
     pub theme: Cell<Theme>,
     pub https_only: Cell<bool>,
