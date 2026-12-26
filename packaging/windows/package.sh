@@ -12,6 +12,9 @@ app=$out/Nivium; rm -rf "$app"; mkdir -p "$app/locales" "$app/licenses"
 # The program is a library; CEF's own starter loads it and locks in the page processes.
 node "$here/brand.mjs" "$cef/Release/bootstrap.exe" "$here/nivium.ico" "$version" "$app/Nivium.exe"
 cp "$library" "$app/Nivium.dll"
+# It names the folders it was compiled in, for messages about failures: x's for the builder's name, as many as it has letters.
+LC_ALL=C perl -pi -e 'BEGIN { ($as = $ENV{HOME}) =~ s#([^/]+)$#"x" x length($1)#e } s#\Q$ENV{HOME}\E/#$as/#g' "$app/Nivium.dll"
+! grep -qaF "$HOME/" "$app/Nivium.dll"
 cp "$cef"/Release/{libcef,chrome_elf,d3dcompiler_47,dxcompiler,vk_swiftshader,vulkan-1}.dll "$cef"/Release/{v8_context_snapshot.bin,vk_swiftshader_icd.json} "$app/"
 for f in dxil libEGL libGLESv2; do [ ! -f "$cef/Release/$f.dll" ] || cp "$cef/Release/$f.dll" "$app/"; done
 cp "$cef"/Resources/{icudtl.dat,resources.pak,chrome_100_percent.pak,chrome_200_percent.pak} "$app/"
