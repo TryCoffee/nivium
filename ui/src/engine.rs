@@ -324,6 +324,9 @@ pub enum Event {
     /// The system asks the browser to quit: Cmd+Q, the Dock, logging out (not from a view).
     #[cfg(target_os = "macos")]
     Quit,
+    /// Windows ends the program, without time for questions: the user signs out, or an update is being installed.
+    #[cfg(windows)]
+    Ended { update: bool },
     /// The page uses the camera, the microphone or the screen right now, or has stopped.
     Recording(bool),
     /// What the page's site has been given (`true`) or refused.

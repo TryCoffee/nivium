@@ -1476,8 +1476,14 @@ fn update_offer(app: &Shared, u: &Release) -> UpdateOffer {
             (format!("Downloads{size} while you go on browsing. The next time you open the browser, it is the new version."), None, vec![new, later, ("Update", Message::GetUpdate)], true)
         }
         (Installed::Elsewhere, _) => {
-            let file = u.appimage.clone().unwrap_or_else(|| u.page.clone());
+            let file = u.file.clone().unwrap_or_else(|| u.page.clone());
             ("The browser may not change the file it runs from. Download the new one and put it in its place.".into(), None, vec![new, later, ("Download", Message::OpenRelease(file))], true)
+        }
+        #[cfg(not(target_os = "linux"))]
+        (Installed::App, _) => {
+            let file = u.file.clone().unwrap_or_else(|| u.page.clone());
+            let how = if cfg!(windows) { "Download it and open it: it takes the place of this version, and your tabs come back." } else { "Download it, close the browser and drag the new one to Applications." };
+            (how.into(), None, vec![new, later, ("Download", Message::OpenRelease(file))], true)
         }
         (Installed::Package(command), _) => ("It comes with your system's updates. To have it now, run this in a terminal, then restart the browser:".into(), Some(*command), vec![new, later], false),
         (Installed::Loose, _) => ("Run this in a terminal, then restart the browser. Later versions come with your system's updates:".into(), Some(INSTALL), vec![new, later], false),

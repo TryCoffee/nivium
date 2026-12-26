@@ -435,6 +435,8 @@ pub struct Shared {
     updating_stop: Option<iced::task::Handle>,
     /// Quitting is for starting again, as the new version.
     restart: bool,
+    /// An installer ends the browser to put a new version in its place (Windows): the tabs come back as after a restart.
+    updated: bool,
     engines: Engines,
     /// Recently closed (not private) tabs and windows, newest last.
     closed: Vec<Closed>,
@@ -1000,6 +1002,11 @@ impl App {
                     None => self.quit_now(),
                 };
             }
+            #[cfg(windows)]
+            Message::Engine(_, EngineEvent::Ended { update }) => {
+                self.shared.updated = update;
+                return self.quit_now();
+            }
             // Only to draw the windows again: the lists' page shows them.
             Message::Engine(_, EngineEvent::Rules) => {}
             Message::Engine(_, EngineEvent::WouldAsk(pages)) => {
@@ -1266,8 +1273,9 @@ impl App {
         }
         places::flush();
         let s = &mut self.shared;
-        let keep = (s.settings.restore_tabs || s.restart) && !s.settings.clear_on_exit;
-        session::end(keep.then_some((&windows, &s.closed_windows(), s.restart)));
+        let again = s.restart || s.updated;
+        let keep = (s.settings.restore_tabs || again) && !s.settings.clear_on_exit;
+        session::end(keep.then_some((&windows, &s.closed_windows(), again)));
         if s.settings.clear_on_exit {
             places::forget_history();
             places::flush();
@@ -1338,6 +1346,7 @@ impl Shared {
             updating: None,
             updating_stop: None,
             restart: false,
+            updated: false,
             engines,
             closed: vec![],
             settings,
@@ -2257,6 +2266,8 @@ impl Browser {
                     EngineEvent::Download(_) | EngineEvent::OpenedAgain(_) | EngineEvent::Extensions(_) | EngineEvent::Rules | EngineEvent::WouldAsk(_) | EngineEvent::NewWindow(_) => {}
                     #[cfg(target_os = "macos")]
                     EngineEvent::Quit | EngineEvent::Layer(_) => {}
+                    #[cfg(windows)]
+                    EngineEvent::Ended { .. } => {}
                     EngineEvent::NothingToShow => {
                         // Back to the tab it was opened from, which is the one before.
                         tab.page = Page::NewTab;

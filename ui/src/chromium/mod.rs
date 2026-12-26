@@ -39,7 +39,7 @@ mod logins;
 pub mod privacy;
 mod uncover;
 
-use crate::engine::{Command, EngineKind, Event, Input, MouseButton, PageKey, ViewId};
+use crate::engine::{Command, EngineKind, Event, Input, MouseButton, ViewId};
 use crate::profile;
 use cef::{args::Args, *};
 use compositor::ToCompositor;
@@ -1359,8 +1359,8 @@ wrap_keyboard_handler! {
             const CTRL: u32 = 1 << 2;
             let Some(event) = event.filter(|e| e.type_ == KeyEventType::RAWKEYDOWN && e.modifiers & 0b1110 == CTRL) else { return 0 };
             let key = match event.windows_key_code as u8 {
-                b'P' => PageKey::Print,
-                b'S' => PageKey::Save,
+                b'P' => crate::engine::PageKey::Print,
+                b'S' => crate::engine::PageKey::Save,
                 _ => return 0,
             };
             self.shared.send(self.view, Event::Unused(key));

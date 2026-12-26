@@ -25,12 +25,22 @@ pub struct Release {
     pub version: String,
     /// The release's page: what is new, and all its files.
     pub page: String,
-    /// The AppImage among them, if there is one.
-    pub appimage: Option<String>,
+    /// The one for this system that needs no package manager (`OURS`), if there is one.
+    #[serde(alias = "appimage")]
+    pub file: Option<String>,
     /// How many bytes that is.
     #[serde(default)]
     pub size: Option<u64>,
 }
+
+/// How the name of that file ends.
+const OURS: &str = if cfg!(target_os = "macos") {
+    "-macos-arm64.dmg"
+} else if cfg!(windows) {
+    "-windows-x86_64-setup.exe"
+} else {
+    ".AppImage"
+};
 
 /// How this copy was installed, which decides how it is updated.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +53,9 @@ pub enum Installed {
     Package(&'static str),
     /// From a package got by hand: nothing brings it new versions yet.
     Loose,
+    /// The app that was downloaded, on macOS and Windows.
+    #[cfg(not(target_os = "linux"))]
+    App,
     /// Built from the source.
     Source,
 }
@@ -60,6 +73,10 @@ pub fn installed() -> &'static Installed {
             #[cfg(unix)]
             let ours = folder.is_some_and(|f| unsafe { libc::access(f.as_ptr(), libc::W_OK) } == 0);
             return if ours { Installed::AppImage(file) } else { Installed::Elsewhere };
+        }
+        #[cfg(not(target_os = "linux"))]
+        if std::env::current_exe().is_ok_and(|e| cfg!(windows) || e.components().any(|c| c.as_os_str() == "Contents")) {
+            return Installed::App;
         }
         match system() {
             Some(root) => source(&root).map_or(Installed::Loose, Installed::Package),
@@ -197,18 +214,19 @@ async fn ask() -> Option<Release> {
     let (done, answer) = iced::futures::channel::oneshot::channel();
     std::thread::spawn(move || drop(done.send(crate::chromium::fetch_public_as(&latest_url(), &format!("Nivium/{VERSION}")))));
     let body = answer.await.ok()??;
-    release(&serde_json::from_slice(&body).ok()?)
+    // Where the file is all there is to get, a release without it is none.
+    release(&serde_json::from_slice(&body).ok()?, OURS).filter(|r| cfg!(target_os = "linux") || r.file.is_some())
 }
 
-fn release(answer: &serde_json::Value) -> Option<Release> {
+fn release(answer: &serde_json::Value, ours: &str) -> Option<Release> {
     if answer["draft"].as_bool() != Some(false) || answer["prerelease"].as_bool() != Some(false) {
         return None;
     }
     let version = answer["tag_name"].as_str()?.trim_start_matches('v').to_owned();
     parse(&version)?;
     let assets = answer["assets"].as_array().into_iter().flatten();
-    let (appimage, size) = assets.filter_map(|a| Some((a["browser_download_url"].as_str()?, a["size"].as_u64()))).find(|(u, _)| u.ends_with(".AppImage")).unzip();
-    Some(Release { version, page: answer["html_url"].as_str()?.to_owned(), appimage: appimage.map(str::to_owned), size: size.flatten() })
+    let (file, size) = assets.filter_map(|a| Some((a["browser_download_url"].as_str()?, a["size"].as_u64()))).find(|(u, _)| u.ends_with(ours)).unzip();
+    Some(Release { version, page: answer["html_url"].as_str()?.to_owned(), file: file.map(str::to_owned), size: size.flatten() })
 }
 
 #[cfg(not(feature = "fake-updates"))]
@@ -259,17 +277,19 @@ mod tests {
     fn releases() {
         let answer = serde_json::json!({ "tag_name": "v0.2.0", "html_url": "https://example.com/r", "draft": false, "prerelease": false,
             "assets": [{ "browser_download_url": "https://example.com/nivium.deb" }, { "browser_download_url": "https://example.com/Nivium.AppImage", "size": 308_000_000 }] });
-        assert_eq!(release(&answer), Some(Release { version: "0.2.0".into(), page: "https://example.com/r".into(), appimage: Some("https://example.com/Nivium.AppImage".into()), size: Some(308_000_000) }));
+        let wanted = Release { version: "0.2.0".into(), page: "https://example.com/r".into(), file: Some("https://example.com/Nivium.AppImage".into()), size: Some(308_000_000) };
+        assert_eq!(release(&answer, ".AppImage"), Some(wanted.clone()));
+        assert_eq!(release(&answer, ".dmg"), Some(Release { file: None, size: None, ..wanted }));
         let mut pre = answer.clone();
         pre["prerelease"] = true.into();
-        assert_eq!(release(&pre), None);
+        assert_eq!(release(&pre, OURS), None);
         // GitHub's "Not Found", for a private project.
-        assert_eq!(release(&serde_json::json!({ "message": "Not Found" })), None);
+        assert_eq!(release(&serde_json::json!({ "message": "Not Found" }), OURS), None);
     }
 
     #[test]
     fn put_off_until_a_newer_one() {
-        let release = |v: &str| Some(Release { version: v.into(), page: String::new(), appimage: None, size: None });
+        let release = |v: &str| Some(Release { version: v.into(), page: String::new(), file: None, size: None });
         let kept = Kept { latest: release("9.0.0"), put_off: Some("9.0.0".into()), ..Default::default() };
         assert_eq!(kept.news(), None);
         let kept = Kept { latest: release("9.0.1"), ..kept };
@@ -281,7 +301,7 @@ mod tests {
     #[test]
     fn what_0_1_1_kept() {
         let kept: Kept = serde_json::from_str(r#"{"checked":5,"latest":{"version":"9.0.0","page":"p","appimage":"a"},"put_off":null}"#).unwrap();
-        assert_eq!((kept.told.as_deref(), kept.news().map(|r| r.version)), (None, Some("9.0.0".into())));
+        assert_eq!((kept.told.as_deref(), kept.news().map(|r| (r.version, r.file))), (None, Some(("9.0.0".into(), Some("a".into())))));
     }
 
     #[test]

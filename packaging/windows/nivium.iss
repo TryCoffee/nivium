@@ -1,6 +1,6 @@
 ; The installer for Windows (Inno Setup 6.3 or newer), from what package.sh laid out:
 ;   ISCC.exe /DVersion=0.3.0 nivium.iss      in the folder that has Nivium\ and nivium.ico
-; For the user alone, without administrator rights, unless they choose otherwise.
+; For the user alone, without administrator rights (for everybody: /ALLUSERS).
 #ifndef Version
   #error /DVersion is missing
 #endif
@@ -15,8 +15,9 @@ AppPublisherURL=https://nivium.org
 DefaultDirName={autopf}\Nivium
 DisableProgramGroupPage=yes
 DisableDirPage=auto
+DisableReadyPage=yes
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog commandline
+PrivilegesRequiredOverridesAllowed=commandline
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
@@ -28,8 +29,10 @@ UninstallDisplayName=Nivium
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
-; An update closes the running browser, and says so.
-CloseApplications=yes
+ShowLanguageDialog=no
+; An update ends the running browser, which keeps its tabs for the next start. "force" is for its page processes: they
+; have no window, so nothing else is said to be able to end them.
+CloseApplications=force
 RestartApplications=no
 ChangesAssociations=yes
 

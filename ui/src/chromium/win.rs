@@ -123,6 +123,8 @@ pub fn start(events: super::Events) -> Handle {
         let _ = unsafe { SetWindowsHookExW(WH_GETMESSAGE, Some(seen), None, GetCurrentThreadId()) };
         // SAFETY: the same.
         let _ = unsafe { SetWindowsHookExW(WH_CBT, Some(made), None, GetCurrentThreadId()) };
+        // SAFETY: a window of this thread, and a function as above.
+        let _ = unsafe { SetWindowSubclass(park(), Some(ending), 0, 0) };
     });
     Handle { socket: String::new() }
 }
@@ -491,6 +493,20 @@ fn pressed(on: HWND) {
         }
         tell(&s.events, view, Event::Pressed);
     });
+}
+
+/// Every window of a program hears that it has to end; one that is always there passes it on.
+unsafe extern "system" fn ending(window: HWND, message: u32, more: WPARAM, details: LPARAM, _: usize, _: usize) -> LRESULT {
+    if message == WM_ENDSESSION && more.0 != 0 {
+        STATE.with(|s| {
+            if let Ok(s) = s.try_borrow() {
+                // An installer that needs our files says so (ENDSESSION_CLOSEAPP).
+                tell(&s.events, ViewId(0), Event::Ended { update: details.0 & 1 != 0 });
+            }
+        });
+    }
+    // SAFETY: as every such function must.
+    unsafe { DefSubclassProc(window, message, more, details) }
 }
 
 /// What is about to happen to windows of this thread. An extension's popup opens where Chromium's toolbar, which is not

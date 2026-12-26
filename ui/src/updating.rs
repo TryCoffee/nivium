@@ -50,7 +50,7 @@ pub fn get(release: Release) -> UnboundedReceiver<State> {
 fn update(release: &Release, tell: &UnboundedSender<State>) -> Result<(), &'static str> {
     let Installed::AppImage(place) = installed() else { return Err(NOT_PUT) };
     let name = file_name(&release.version);
-    let from = release.appimage.as_deref().and_then(|url| url.strip_suffix(&name)).ok_or(CUT)?;
+    let from = release.file.as_deref().and_then(|url| url.strip_suffix(&name)).ok_or(CUT)?;
     let small = |file: &str| crate::chromium::fetch_public(&format!("{from}{file}")).ok_or(CUT);
     let want = checksum(&key(), &small("SHA256SUMS")?, &small("SHA256SUMS.asc")?, &name).ok_or(NOT_OURS)?;
     let part = part(place);
