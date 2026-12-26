@@ -1,0 +1,21 @@
+<!doctype html><meta charset=utf-8><title>shop</title>
+<style>body{margin:0;font:20px sans-serif}button,a{position:absolute;left:20px;width:300px;height:50px;display:block}</style>
+<!-- A site whose sign-in is a window of another site that answers it, and other ways to open windows. -->
+<button style="top:20px" id=open>Sign in</button>
+<a style="top:100px" id=plain target=_blank href="/signin-window.html?plain">A link to a new tab</a>
+<button style="top:180px" id=alone>Without a way back</button>
+<button style="top:260px" id=script>Written by script</button>
+<script>
+const say = t => navigator.sendBeacon('/log', t);
+const other = location.href.replace('sub.news.', 'login.').replace('signin.html', 'signin-window.html');
+let w;
+addEventListener('message', e => { say('shop heard ' + e.data + ' from ' + (e.source === w ? 'its window' : 'another')); });
+document.getElementById('open').onclick = () => {
+  w = open(other + '?popup', 'login', 'width=480,height=600');
+  say('window ' + (w ? 'given' : 'null'));
+  const t = setInterval(() => { if (w?.closed) { clearInterval(t); say('window closed'); } }, 100);
+};
+document.getElementById('alone').onclick = () => say('alone ' + open(other + '?alone', '_blank', 'noopener'));
+document.getElementById('script').onclick = () => { const s = open('', 'written'); s.document.write('<title>written</title><h1>written by script</h1>'); s.document.close(); say('written ' + s.document.title); };
+say('shop ready');
+</script>

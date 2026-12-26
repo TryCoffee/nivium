@@ -1,0 +1,11 @@
+{
+  "manifest_version": 2, "name": "Nivium test", "version": "1",
+  "browser_specific_settings": { "gecko": { "id": "test@nivium.org" } },
+  "permissions": ["tabs", "menus", "webRequest", "webRequestBlocking", "storage", "downloads", "identity", "contextualIdentities", "cookies", "<all_urls>"],
+  "background": { "scripts": ["bg.js"] },
+  "browser_action": { "default_title": "Test" },
+  "options_ui": { "page": "options.html", "open_in_tab": true },
+  "sidebar_action": { "default_panel": "options.html" },
+  "commands": { "_execute_sidebar_action": { "suggested_key": { "default": "Alt+Y" } }, "go": { "suggested_key": { "default": "Alt+K" }, "description": "test" } },
+  "content_scripts": [{ "matches": ["http://*.localhost/gext.html*"], "js": ["c.js"] }]
+}

@@ -2,7 +2,7 @@
 // seen; the browser shows the layer the page is drawn on (../../../protocol.rs), and sends the input.
 
 import { ctypes } from "resource://gre/modules/ctypes.sys.mjs";
-import { tell } from "chrome://nivium/content/helper.sys.mjs";
+import { tell } from "chrome://nivium/content/pipe.sys.mjs";
 
 const pointer = ctypes.voidptr_t;
 const objc = ctypes.open("/usr/lib/libobjc.A.dylib");

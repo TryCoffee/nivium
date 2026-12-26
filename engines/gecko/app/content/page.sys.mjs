@@ -90,11 +90,14 @@ export class NiviumPageChild extends JSWindowActorChild {
     }
     const target = event.composedTarget;
     const window = target.ownerGlobal ?? this.contentWindow;
-    const [link] = lazy.BrowserUtils.hrefAndLinkNodeForClickEvent(event);
+    const [link, node] = lazy.BrowserUtils.hrefAndLinkNodeForClickEvent(event);
     const image = ChromeUtils.getClassName(target) === "HTMLImageElement" ? target.currentSrc || target.src : null;
     const field = ["HTMLInputElement", "HTMLTextAreaElement"].includes(ChromeUtils.getClassName(target));
     const editable = field ? !target.readOnly && !target.disabled : target.isContentEditable;
-    const text = field ? target.value.slice(target.selectionStart ?? 0, target.selectionEnd ?? 0) : lazy.SelectionUtils.getSelectionDetails(window).fullText;
+    const text = field ? target.value.slice(target.selectionStart ?? 0, target.selectionEnd ?? 0) : lazy.SelectionUtils.getSelectionDetails(window).fullText ?? "";
+    const password = field && target.type === "password";
+    const media = { HTMLImageElement: "image", HTMLVideoElement: "video", HTMLAudioElement: "audio" }[ChromeUtils.getClassName(target)] ?? null;
+    const framed = this.browsingContext !== this.browsingContext.top;
     event.preventDefault();
     // What "Copy image" is about.
     this.docShell.docViewer?.QueryInterface(Ci.nsIDocumentViewerEdit).setCommandNode(target);
@@ -103,6 +106,11 @@ export class NiviumPageChild extends JSWindowActorChild {
       link: link && this.#may(link) ? link : null,
       image: image && this.#may(image) ? image : null,
       editable, selected: !!text,
+      // What extensions with entries of their own go by (ext/menus.js).
+      about: {
+        editable, password, media, link: link || null, linkText: node?.textContent?.trim().slice(0, 1000) ?? "", source: media ? target.currentSrc || target.src : null,
+        text: password ? "" : text.slice(0, 16_384), frame: framed, frameUrl: this.document.documentURI, frameId: framed ? this.browsingContext.id : 0,
+      },
     });
   }
 }

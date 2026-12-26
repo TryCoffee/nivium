@@ -26,8 +26,9 @@
 - **Made to feel instant.** Pages go straight to your desktop, without a copy in between.
 - **Sync over a server of your own.** Bookmarks, settings and open tabs on all your computers, encrypted, without an
   account. [Run one](docs/SYNC.md) in a few minutes.
-- **What you expect from a browser.** Chrome extensions (in Chromium tabs), passwords, bookmarks, tabs on top or
-  at the side, and import from Brave, Chrome, Chromium, Vivaldi and Edge.
+- **Extensions from both stores.** Chrome's in Chromium tabs, Firefox's in Gecko tabs, the full uBlock Origin among them.
+- **What you expect from a browser.** Passwords, bookmarks, tabs on top or at the side, and import from Brave, Chrome,
+  Chromium, Vivaldi and Edge.
 
 ## Install
 

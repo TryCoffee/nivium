@@ -152,23 +152,43 @@ export function save(url, page) {
   });
 }
 
+/** Mozilla's settings server is asked for one list only (askMozilla), and else never: "asking" while it starts, "busy"
+ *  until it is there. */
+let mozilla = null;
+export async function askMozilla(client) {
+  mozilla = "asking";
+  // It looks at the switch at once, before anything else can.
+  const done = client.sync();
+  mozilla = "busy";
+  try {
+    await done;
+  } finally {
+    mozilla = null;
+  }
+}
+
 export function register(tell) {
-  // Mozilla's settings server is never asked. (The engine has this switch for its tests, and for companies' rules.)
+  // (The engine has these switches for its tests, and for companies' rules.)
   const { Utils } = ChromeUtils.importESModule("resource://services-settings/Utils.sys.mjs");
-  Object.defineProperty(Utils, "shouldSkipRemoteActivity", { get: () => true });
+  const { SERVER_URL } = Utils;
+  const { REMOTE_SETTINGS_SERVER_URLS } = ChromeUtils.importESModule("resource://gre/modules/AppConstants.sys.mjs").AppConstants;
+  Object.defineProperty(Utils, "shouldSkipRemoteActivity", { get: () => mozilla !== "asking" });
+  Object.defineProperty(Utils, "SERVER_URL", { get: () => (mozilla ? REMOTE_SETTINGS_SERVER_URLS[0] : SERVER_URL) });
   // The engine's own actors (dropdowns, autoscroll, error pages ...); two of them must talk to us.
   ChromeUtils.importESModule("resource://gre/modules/ActorManagerParent.sys.mjs");
   ChromeUtils.unregisterWindowActor("Select");
   const page = { messageManagerGroups: ["browsers"], allFrames: true };
+  // Also in extensions' popups.
+  const all = { ...page, messageManagerGroups: ["browsers", "webext-browsers"] };
   ChromeUtils.registerWindowActor("Select", {
-    ...page,
+    ...all,
     parent: { esModuleURI: `${HERE}selectParent.sys.mjs` },
     child: { esModuleURI: "resource://gre/actors/SelectChild.sys.mjs", events: { mozshowdropdown: {}, "mozshowdropdown-sourcetouch": {}, mozhidedropdown: { mozSystemGroup: true } } },
   });
-  ChromeUtils.registerWindowActor("Prompt", { ...page, parent: { esModuleURI: `${HERE}promptParent.sys.mjs` } });
+  ChromeUtils.registerWindowActor("Prompt", { ...all, parent: { esModuleURI: `${HERE}promptParent.sys.mjs` } });
   const system = { mozSystemGroup: true };
   ChromeUtils.registerWindowActor("NiviumPage", {
-    ...page,
+    ...all,
     parent: { esModuleURI: `${HERE}pageParent.sys.mjs` },
     child: {
       esModuleURI: `${HERE}page.sys.mjs`,
@@ -184,7 +204,7 @@ export function register(tell) {
     child: { esModuleURI: `${HERE}hide.sys.mjs`, events: { DOMDocElementInserted: {} } },
   });
   ChromeUtils.registerWindowActor("NiviumVary", { ...page, child: { esModuleURI: `${HERE}vary.sys.mjs`, events: { DOMWindowCreated: {} } } });
-  Services.ppmm.loadProcessScript(`data:,ChromeUtils.importESModule("${HERE}vary.sys.mjs").watchWorkers()`, true);
+  Services.ppmm.loadProcessScript(`${HERE}workers.js`, true);
   ChromeUtils.registerWindowActor("NiviumFullscreen", {
     ...page,
     parent: { esModuleURI: `${HERE}fullscreen.sys.mjs` },

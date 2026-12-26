@@ -1,35 +1,14 @@
 // Firefox's engine as a helper of the browser: one JSON message per line (../../../protocol.rs), on standard input
-// and on the pipe the launcher leaves as 3. Pages are bare windows (view.sys.mjs); nothing here draws anything.
+// and on a pipe of its own (pipe.sys.mjs). Pages are bare windows (view.sys.mjs); nothing here draws anything.
 
 import { count } from "chrome://nivium/content/vary.sys.mjs";
-import { View } from "chrome://nivium/content/view.sys.mjs";
+import * as pipe from "chrome://nivium/content/pipe.sys.mjs";
+import { tabs } from "chrome://nivium/content/tabs.sys.mjs";
+import * as extensions from "chrome://nivium/content/extensions.sys.mjs";
 import { register } from "chrome://nivium/content/services.sys.mjs";
 import * as rules from "chrome://nivium/content/rules.sys.mjs";
 
-const views = new Map();
-let dark = false;
-let output;
-
-export function tell(kind, value) {
-  const bytes = new TextEncoder().encode(JSON.stringify({ [kind]: value }) + "\n");
-  try {
-    output.writeByteArray(bytes);
-  } catch (e) {
-    // The browser is gone.
-    quit();
-  }
-}
-
-/** Questions of our own to the browser: number -> function that takes the answer. */
-const asked = new Map();
-let questions = 0;
-export function ask(kind, value) {
-  return new Promise(resolve => {
-    asked.set(++questions, resolve);
-    tell(kind, { ...value, ask: questions });
-  });
-}
-
+const { views } = tabs;
 let quitting = false;
 function quit() {
   if (quitting) {
@@ -52,9 +31,9 @@ function receive(message) {
   const [[kind, value]] = Object.entries(message);
   switch (kind) {
     case "Dark":
-      dark = value;
+      tabs.dark = value;
       for (const view of views.values()) {
-        view.dark(dark);
+        view.dark(value);
       }
       return;
     case "HttpsOnly":
@@ -70,8 +49,7 @@ function receive(message) {
       rules.fingerprinting(value.resist, value.allowed);
       return;
     case "Page":
-      asked.get(value.ask)?.(value);
-      asked.delete(value.ask);
+      pipe.answered(value);
       return;
     case "CancelDownload":
       services.cancelDownload(value);
@@ -80,7 +58,10 @@ function receive(message) {
     case "Clipboard":
       return;
     case "Open":
-      views.set(value, new View(value, dark));
+      tabs.add(value);
+      return;
+    case "Manage":
+      extensions.manage(value.id, value.what);
       return;
   }
   const id = Array.isArray(value) ? value[0] : (value.view ?? value);
@@ -107,6 +88,19 @@ function receive(message) {
       break;
     case "Visible":
       view.show(value[1]);
+      if (value[1]) {
+        tabs.shown(view);
+      }
+      break;
+    case "Window":
+      // An extension's own window stays one for it.
+      view.group = view.apart ? view.group : value[1];
+      break;
+    case "Extension":
+      extensions.press(view, value[1]);
+      break;
+    case "Dismiss":
+      view.popup?.close();
       break;
     case "ReloadFresh":
       view.reload(true);
@@ -142,8 +136,7 @@ function receive(message) {
       view.reply(value.id, value.paths);
       break;
     case "Close":
-      views.delete(id);
-      view.close();
+      tabs.remove(id);
       break;
   }
 }
@@ -172,12 +165,8 @@ export function start(threads) {
   count(threads);
   // It lives without a window, too.
   Services.startup.enterLastWindowClosingSurvivalArea();
-  const file = Cc["@mozilla.org/network/file-output-stream;1"].createInstance(Ci.nsIFileOutputStream);
-  const pipe = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile);
-  pipe.initWithPath(Services.appinfo.OS === "Darwin" ? "/dev/fd/3" : "/proc/self/fd/3");
-  file.init(pipe, 0x02, 0, 0);
-  output = Cc["@mozilla.org/binaryoutputstream;1"].createInstance(Ci.nsIBinaryOutputStream);
-  output.setOutputStream(file);
-  services = register(tell);
+  pipe.open(quit);
+  services = register(pipe.tell);
+  extensions.start();
   listen();
 }

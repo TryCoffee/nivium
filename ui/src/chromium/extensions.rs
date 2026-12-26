@@ -3,7 +3,7 @@
 //! pressing one's button. Extension windows and tabs become tabs of ours (see `PageNavigation`).
 
 use super::{Shared, devtools, on_ui};
-use crate::engine::{Event, Extension, ViewId};
+use crate::engine::{EngineKind, Event, Extension, ExtensionIcon, ViewId};
 use cef::*;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -64,7 +64,7 @@ fn tell(shared: &Arc<Shared>) {
         last.0 = number;
         if last.1 != list {
             last.1.clone_from(&list);
-            shared.send(ViewId(0), Event::Extensions(list));
+            shared.send(ViewId(0), Event::Extensions(EngineKind::Chromium, list));
         }
     });
 }
@@ -87,9 +87,10 @@ fn read(id: &str, about: &Value, home: &Path) -> Option<Extension> {
     Some(Extension {
         id: id.to_owned(),
         name: text(&manifest, manifest["name"].as_str()?, &folder),
-        icon: icon(&manifest["icons"], &folder).or_else(|| icon(action.map(|a| &a["default_icon"])?, &folder)),
+        icon: icon(&manifest["icons"], &folder).or_else(|| icon(action.map(|a| &a["default_icon"])?, &folder)).map(ExtensionIcon::File),
         button: action.is_some(),
         on: !off,
+        more: None,
     })
 }
 

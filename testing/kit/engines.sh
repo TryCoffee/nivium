@@ -2,7 +2,7 @@
 # Gecko and Ladybird, the engines that run as helpers (Servo: regress.sh): what each can do, in normal and private tabs.
 # usage: [WORK=dir] [B=browser] [JOBS=n] engines.sh. Exit code: how many failed.
 . "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"
-engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find held held_lady plain plain_lady back back_lady gk_size gk_size_glass size size_servo size_lady gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_servo use_lady lady_kept lady_private"
+engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find gk_signin gk_extension held held_lady plain plain_lady back back_lady gk_size gk_size_glass size size_servo size_lady gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_servo use_lady lady_kept lady_private"
 # Every run ends by quitting: killed with the browser, Gecko aborts, which counts as a crash.
 bye="ctrl 16; gone 8"
 gk_trackers() { go a gecko "until 20 11x =(blocked|LOADED)$; wait 300; $bye" $U/trackers.html; check "Gecko: trackers blocked, also in workers and frames" "$(count '=blocked')" 9; check "Gecko: other scripts load" "$(has 'jquery)=LOADED') $(has 'own script=LOADED')" "yes yes"; }
@@ -36,6 +36,23 @@ gk_dialogs() {
   check "Gecko: dialogs and dropdown" "$(has 'confirm true') $(has 'prompt Ada') $(has 'chosen Four')" "yes yes yes"; check "Gecko: says it is Firefox's engine" "$(count 'ready rv:[0-9.]+\) Gecko/20100101 Firefox/[0-9.]+$')" 1
 }
 gk_find() { go a gecko "until 20 daily loaded; wait 700; ctrl 33; wait 400; type plain words; wait 900; shot @/g4.raw; key 1; wait 300; $bye" $U/daily.html; }
+# A site whose sign-in is a window of another site: it answers the site that opened it, and closes itself. A plain link's page knows nothing of its opener.
+gk_signin() {
+  go a gecko "until 20 ^shop ready; wait 700; move 100 135; click; until 10 ^popup opened; wait 900; click; until 5 ^window closed; wait 700; move 100 375; click; until 5 ^written; wait 700; ctrl 17; wait 700; move 100 215; click; until 8 ^plain opened; wait 300; $bye" $U/signin.html
+  check "Gecko: sign-in windows" "$(paste -sd'|' "$WORK/log")" "shop ready|window given|popup opened, opener true|shop heard token from its window|window closed|written written|plain opened, opener false"
+}
+# What the browser does for extensions: gecko-extension/ goes through it, and tells.
+gk_extension() {
+  local profile="$WORK/data-x/browser/gecko/profile"; mkdir -p "$profile/extensions"
+  (cd "$K/gecko-extension" && python3 -m zipfile -c "$profile/extensions/test@nivium.org.xpi" *)
+  printf 'user_pref("xpinstall.signatures.required", false);\nuser_pref("extensions.autoDisableScopes", 0);\n' > "$profile/user.js"
+  # From the second start on, it has its say before the first page asks for anything.
+  go x gecko "served 20 /gext.html; until 20 ^ext ready; $bye" $U/gext.html
+  go x gecko "until 30 ^ext ready; wait 300; alt 37; until 5 ^ext command; move 900 900; rclick; wait 600; move 980 1047; click; wait 500; move 940 916; click; until 5 ^ext menu one; move 44 124; rclick; wait 600; move 104 234; click; wait 500; move 100 172; click; until 5 ^ext menu two; move 2426 66; click; until 5 ^ext has a popup; wait 300; click; until 5 ^ext popup over; wait 900; shot @/x1.raw; move 2390 114; click; until 5 ^ext popup closes; wait 500; shot @/x2.raw; ctrlshift 49; wait 700; type $U/gext.html?private; key 28; served 10 private; wait 1200; $bye" $U/gext.html
+  check "Gecko: extensions: requests, tabs, windows, pictures, storage, containers, sign-ins, downloads" "$(grep -a '^ext' "$WORK/log" | sed '/^ext ready/,$d; s/^ext //' | paste -sd'|')" "request refused|tabs: true true for extensions|made: behind true, renamed, 2 tabs, then 1|window: 1 more, popup, 1 tab, then 0|front: true|picture: true|kept: 1|container: true|sign-in: ?code=7|download: complete"
+  check "Gecko: extensions: shortcut, menu, button, popup, not in private tabs" "$(grep -a '^ext' "$WORK/log" | sed '1,/^ext ready/d; s/^ext //' | paste -sd'|')" "command go|menu one, link none, checked undefined, tab true|menu two, link /links.html, checked true, tab true|clicked in /gext.html, active true|has a popup now|popup over /gext.html, 260 x 120|popup closes"
+  check "Gecko: extensions: the popup is seen, then gone" "$(python3 "$K/screen.py" colour "$WORK/x1.raw" 2500 180) $(python3 "$K/screen.py" colour "$WORK/x2.raw" 2500 180)" "224466 ffffff"
+}
 # A button let go outside the page area (words marked up into the toolbar): the page is told, and that the pointer left.
 held_with() {   # ENGINE NAME DATA
   go "$3" "$1" "until 20 held loaded; wait 700; move 300 160; press; wait 100; move 320 162; wait 50; move 400 164; wait 100; move 400 50; wait 200; release; wait 300; move 420 50; wait 300; move 400 300; wait 50; move 404 302; wait 400; $bye" $U/held.html

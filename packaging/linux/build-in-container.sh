@@ -42,7 +42,7 @@ ln -s ../lib/nivium/browser "$root/usr/bin/nivium"
 cp -a /ladybird "$lib/ladybird"
 ln -s ladybird/bin/browser-ladybird "$lib/browser-ladybird"
 # Gecko, likewise; Mozilla's files as they are.
-cp -a /gecko "$lib/gecko"; rm "$lib/gecko/LICENSES.html"
+cp -a /gecko "$lib/gecko"; rm -r "$lib/gecko/LICENSES.html" "$lib/gecko/parts"
 ln -s gecko/browser-gecko "$lib/browser-gecko"
 
 # Desktop entry, icons, AppStream metadata.

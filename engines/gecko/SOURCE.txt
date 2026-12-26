@@ -6,5 +6,7 @@ Its source code: https://archive.mozilla.org/pub/firefox/releases/@VERSION@/sour
 
 What Nivium adds is in lib/nivium/gecko/engine/nivium, under Nivium's own licence (GPL-3.0-only):
 https://github.com/TryCoffee/nivium
+Except, under the Mozilla Public License 2.0 as well: content/ext, which follows Mozilla's own code for extensions, and
+content/firefox and defaults/settings, which are files of Firefox as they are.
 
 Nivium is not made or endorsed by Mozilla. Firefox is a trademark of the Mozilla Foundation.

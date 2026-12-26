@@ -1,0 +1,70 @@
+{
+  "browserAction": {
+    "url": "chrome://nivium/content/ext/browserAction.js",
+    "schema": "chrome://extensions/content/schemas/browser_action.json",
+    "scopes": ["addon_parent"],
+    "events": ["uninstall"],
+    "manifest": ["browser_action", "action"],
+    "paths": [["browserAction"], ["action"]]
+  },
+  "browsingData": {
+    "url": "chrome://extensions/content/parent/ext-browsingData.js",
+    "schema": "chrome://extensions/content/schemas/browsing_data.json",
+    "scopes": ["addon_parent"],
+    "paths": [["browsingData"]]
+  },
+  "commands": {
+    "url": "chrome://nivium/content/firefox/parent/ext-commands.js",
+    "schema": "chrome://nivium/content/firefox/schemas/commands.json",
+    "scopes": ["addon_parent"],
+    "events": ["uninstall"],
+    "manifest": ["commands"],
+    "paths": [["commands"]]
+  },
+  "contextualIdentities": {
+    "url": "chrome://extensions/content/parent/ext-contextualIdentities.js",
+    "schema": "chrome://extensions/content/schemas/contextual_identities.json",
+    "scopes": ["addon_parent"],
+    "settings": true,
+    "events": ["startup"],
+    "permissions": ["contextualIdentities"],
+    "paths": [["contextualIdentities"]]
+  },
+  "identity": {
+    "url": "chrome://nivium/content/ext/identity.js",
+    "schema": "chrome://extensions/content/schemas/identity.json",
+    "scopes": ["addon_parent"],
+    "paths": [["identity"]]
+  },
+  "menusChild": {
+    "schema": "chrome://nivium/content/firefox/schemas/menus_child.json",
+    "scopes": ["addon_child"]
+  },
+  "menusInternal": {
+    "url": "chrome://nivium/content/ext/menus.js",
+    "schema": "chrome://nivium/content/firefox/schemas/menus.json",
+    "scopes": ["addon_parent"],
+    "events": ["startup"],
+    "permissions": ["menus", "contextMenus"],
+    "paths": [["contextMenus"], ["menus"], ["menusInternal"]]
+  },
+  "pageAction": {
+    "url": "chrome://nivium/content/ext/pageAction.js",
+    "schema": "chrome://extensions/content/schemas/page_action.json",
+    "scopes": ["addon_parent"],
+    "manifest": ["page_action"],
+    "paths": [["pageAction"]]
+  },
+  "tabs": {
+    "url": "chrome://nivium/content/ext/tabs.js",
+    "schema": "chrome://nivium/content/firefox/schemas/tabs.json",
+    "scopes": ["addon_parent"],
+    "paths": [["tabs"]]
+  },
+  "windows": {
+    "url": "chrome://nivium/content/ext/windows.js",
+    "schema": "chrome://nivium/content/firefox/schemas/windows.json",
+    "scopes": ["addon_parent"],
+    "paths": [["windows"]]
+  }
+}

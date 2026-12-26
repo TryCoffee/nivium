@@ -1,12 +1,15 @@
 // One page of the browser's: a window with a <browser> in it, and what the browser wants to know of it.
 
-import { tell } from "chrome://nivium/content/helper.sys.mjs";
+import { tell } from "chrome://nivium/content/pipe.sys.mjs";
+import { tabs } from "chrome://nivium/content/tabs.sys.mjs";
 import * as fullscreen from "chrome://nivium/content/fullscreen.sys.mjs";
 import * as rules from "chrome://nivium/content/rules.sys.mjs";
 
 const { STATE_START, STATE_STOP, STATE_IS_NETWORK, STATE_BLOCKED_TRACKING_CONTENT } = Ci.nsIWebProgressListener;
+const PROGRESS = Ci.nsIWebProgress.NOTIFY_STATE_NETWORK | Ci.nsIWebProgress.NOTIFY_STATE_WINDOW | Ci.nsIWebProgress.NOTIFY_LOCATION;
 const PROTOCOLS = ["SSL 3", "TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"];
 const system = Services.scriptSecurityManager.getSystemPrincipal();
+let count = 0;
 /** On macOS: what stands in for a window of the browser's compositor. */
 let mac = null;
 let numbers = 0;
@@ -15,8 +18,27 @@ const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, "0")).joi
 
 export class View {
   id;
+  /** Its number for extensions. */
+  tab = ++count;
+  /** The browser's window it is in, by number. */
+  group = 0;
+  /** It is a window of its own for the extension that made it; for the browser it is a tab. */
+  apart = false;
+  opener = null;
+  /** Its container's number: cookies and storage of its own, for extensions that offer that. */
+  userContextId = 0;
+  /** When it was last on screen. */
+  seen = 0;
   window = null;
   browser = null;
+  /** What an extension shows over it (popup.sys.mjs). */
+  popup = null;
+  /** The address its icon came from. */
+  iconUrl = "";
+  audible = false;
+  #listeners = new Map();
+  /** For a window a page has opened: what ties the two together. */
+  #from = null;
   #wanted = null;
   #visible = true;
   #zoom = 1;
@@ -47,10 +69,56 @@ export class View {
     if (this.browser) {
       this.#load();
     } else if (!this.window) {
-      const args = { view: this };
-      args.wrappedJSObject = args;
-      const features = "chrome,dialog=no,titlebar=no,resizable,remote,fission,width=1280,height=800";
-      this.window = Services.ww.openWindow(null, "chrome://nivium/content/view.xhtml", "_blank", features, args);
+      this.open();
+    }
+  }
+
+  /** Makes its window. `info`: of the page that wants it, and keeps hold of it; `name`: what that one calls it. */
+  open(info, name) {
+    this.#from = info ? { info, name } : null;
+    const args = { view: this };
+    args.wrappedJSObject = args;
+    const features = "chrome,dialog=no,titlebar=no,resizable,remote,fission,width=1280,height=800";
+    this.window = Services.ww.openWindow(null, "chrome://nivium/content/view.xhtml", "_blank", features, args);
+  }
+
+  /** As the engine's extensions know a tab's page. */
+  get linkedBrowser() {
+    return this.browser;
+  }
+
+  get visible() {
+    return this.#visible;
+  }
+
+  get zoomed() {
+    return this.#zoom;
+  }
+
+  get muted() {
+    return this.#muted;
+  }
+
+  /** Tells `listener` of the page's progress as long as it is there, with the <browser> first. */
+  listen(listener) {
+    const each = {
+      QueryInterface: ChromeUtils.generateQI(["nsIWebProgressListener", "nsISupportsWeakReference"]),
+      onStateChange: (...args) => listener.onStateChange?.(this.browser, ...args),
+      onLocationChange: (...args) => listener.onLocationChange?.(this.browser, ...args),
+      onProgressChange() {},
+      onStatusChange() {},
+      onSecurityChange() {},
+      onContentBlockingEvent() {},
+    };
+    this.#listeners.set(listener, each);
+    this.browser?.addProgressListener(each, PROGRESS);
+  }
+
+  unlisten(listener) {
+    const each = this.#listeners.get(listener);
+    this.#listeners.delete(listener);
+    if (each && this.browser?.webProgress) {
+      this.browser.removeProgressListener(each);
     }
   }
 
@@ -138,6 +206,12 @@ export class View {
 
   show(on) {
     this.#visible = on;
+    if (on) {
+      this.seen = Date.now();
+    }
+    if (!on) {
+      this.popup?.close();
+    }
     if (this.browser?.browsingContext) {
       this.browser.docShellIsActive = on;
       if (on) {
@@ -178,6 +252,7 @@ export class View {
 
   close() {
     this.#closed = true;
+    this.popup?.close();
     if (this.#lent) {
       mac.release(this.#lent);
       this.#lent = null;
@@ -198,6 +273,9 @@ export class View {
       window.close();
       return;
     }
+    window.niviumView = this;
+    // The engine tells Firefox's sidebar of extensions' shortcuts for it. We have none.
+    window.SidebarController = { updateShortcut() {} };
     window.browserDOMWindow = new NewWindows(this);
     window.docShell.treeOwner.QueryInterface(Ci.nsIInterfaceRequestor).getInterface(Ci.nsIAppWindow).XULBrowserWindow = {
       QueryInterface: ChromeUtils.generateQI(["nsIXULBrowserWindow"]),
@@ -209,7 +287,10 @@ export class View {
       window.addEventListener(type, () => this.#fullscreen(type.endsWith("Entered")), true);
     }
     this.#renew();
-    this.#load();
+    tabs.emit("created", this);
+    if (this.#wanted !== null) {
+      this.#load();
+    }
     if (mac) {
       // Once it is there: then the engine has made what it draws on.
       window.requestAnimationFrame(() => window.setTimeout(() => this.window && this.#lend(), 0));
@@ -232,10 +313,29 @@ export class View {
     for (const [name, value] of Object.entries(attributes)) {
       browser.setAttribute(name, value);
     }
+    if (this.userContextId) {
+      browser.setAttribute("usercontextid", this.userContextId);
+    }
     browser.view = this;
+    if (this.#from) {
+      browser.openWindowInfo = this.#from.info;
+      if (this.#from.name) {
+        browser.setAttribute("name", this.#from.name);
+      }
+      this.#from = null;
+    }
     this.browser = browser;
     document.documentElement.append(browser);
-    browser.addEventListener("pagetitlechanged", () => this.#tellTitle());
+    browser.addEventListener("pagetitlechanged", () => {
+      this.#tellTitle();
+      tabs.emit("changed", this, "title");
+    });
+    for (const [type, on] of [["DOMAudioPlaybackStarted", true], ["DOMAudioPlaybackStopped", false]]) {
+      browser.addEventListener(type, () => {
+        this.audible = on;
+        tabs.emit("changed", this, "audible");
+      });
+    }
     browser.addEventListener("DOMWindowClose", event => {
       event.preventDefault();
       tell("Closed", this.id);
@@ -247,10 +347,17 @@ export class View {
     // The page may go to another process: what is set on the old one must be set again.
     browser.addEventListener("XULFrameLoaderCreated", () => this.#settle());
     browser.addProgressListener(this, Ci.nsIWebProgress.NOTIFY_ALL);
+    for (const each of this.#listeners.values()) {
+      browser.addProgressListener(each, PROGRESS);
+    }
     this.#settle();
   }
 
   #settle() {
+    // Late, of one that is closed already.
+    if (!this.browser) {
+      return;
+    }
     this.browser.docShellIsActive = this.#visible;
     this.browser.fullZoom = this.#zoom;
     this.dark(this.#dark);
@@ -309,7 +416,8 @@ export class View {
     }
     if (!(flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT)) {
       this.#blocked = 0;
-      this.#icon = "";
+      this.#icon = this.iconUrl = "";
+      this.popup?.close();
       tell("Blocked", [this.id, 0]);
       this.#forget();
     }
@@ -369,6 +477,8 @@ export class View {
         return;
       }
       if (png) {
+        this.iconUrl = url;
+        tabs.emit("changed", this, "favIconUrl");
         tell("Icon", [this.id, hex(png)]);
         return;
       }
@@ -405,7 +515,7 @@ export class View {
     }
   }
 
-  /** `entries`: { label, enabled, chosen, run }, { heading } or null for a line. */
+  /** `entries`: { label, enabled, chosen, run }, { heading } or null for a line. With `below` instead of `run`: opens those. */
   menu(at, entries, dismissed = () => {}) {
     if (this.#lent) {
       // Counted from the screen's corner; on Linux a page's window is always there.
@@ -420,8 +530,23 @@ export class View {
     });
     return this.ask("Menu", { at: at.map(Math.round), items }, item => {
       const entry = item === null || item === undefined ? null : entries[item];
-      entry?.run ? entry.run() : dismissed();
+      if (entry?.below) {
+        this.menu(at, entry.below, dismissed);
+        return;
+      }
+      entry?.run?.();
+      dismissed(!entry?.run);
     });
+  }
+
+  /** To the front. */
+  activate() {
+    tell("Activate", this.id);
+  }
+
+  /** Closes its tab. */
+  leave() {
+    tell("Closed", this.id);
   }
 
   newTab(url, behind) {
@@ -429,7 +554,8 @@ export class View {
   }
 }
 
-/** Pages that want a window: the browser makes a tab of the address. */
+/** Pages that want a window get a tab. Those that keep hold of it (to sign in with another site, say) get its page at
+ *  once, tied to theirs; of the rest the browser needs only the address. */
 class NewWindows {
   #view;
   constructor(view) {
@@ -438,24 +564,34 @@ class NewWindows {
 
   QueryInterface = ChromeUtils.generateQI(["nsIBrowserDOMWindow"]);
 
-  #open(uri, where) {
-    if (uri && where !== Ci.nsIBrowserDOMWindow.OPEN_PRINT_BROWSER && uri.spec !== "about:blank") {
-      this.#view.newTab(uri.spec, where === Ci.nsIBrowserDOMWindow.OPEN_NEWTAB_BACKGROUND);
+  #open(uri, info, where, name) {
+    const behind = where === Ci.nsIBrowserDOMWindow.OPEN_NEWTAB_BACKGROUND;
+    if (where === Ci.nsIBrowserDOMWindow.OPEN_PRINT_BROWSER) {
+      return null;
     }
-    return null;
+    if (!info) {
+      if (uri && uri.spec !== "about:blank") {
+        this.#view.newTab(uri.spec, behind);
+      }
+      return null;
+    }
+    const view = tabs.open({ by: this.#view, url: uri?.spec, behind, info, name });
+    // The engine wants the page now: its window needs a moment.
+    Services.tm.spinEventLoopUntil("nivium: a page's window", () => view.browser || !view.window || view.window.closed);
+    return view.browser;
   }
 
   createContentWindow(uri, info, where) {
-    return this.#open(uri, where);
+    return this.#open(uri, info, where)?.browsingContext ?? null;
   }
-  createContentWindowInFrame(uri, params, where) {
-    return this.#open(uri, where);
+  createContentWindowInFrame(uri, params, where, flags, name) {
+    return this.#open(uri, params.openWindowInfo, where, name);
   }
   openURI(uri, info, where) {
-    return this.#open(uri, where);
+    return this.#open(uri, null, where);
   }
   openURIInFrame(uri, params, where) {
-    return this.#open(uri, where);
+    return this.#open(uri, null, where);
   }
   canClose() {
     return true;
@@ -466,7 +602,7 @@ class NewWindows {
 }
 
 /** The icon at this address as PNG, 64 pixels at most. */
-async function picture(window, url, principal) {
+export async function picture(window, url, principal) {
   const channel = Services.io.newChannelFromURI(Services.io.newURI(url), null, principal, principal,
     Ci.nsILoadInfo.SEC_ALLOW_CROSS_ORIGIN_INHERITS_SEC_CONTEXT, Ci.nsIContentPolicy.TYPE_INTERNAL_IMAGE_FAVICON);
   const { NetUtil } = ChromeUtils.importESModule("resource://gre/modules/NetUtil.sys.mjs");

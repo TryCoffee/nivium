@@ -1,5 +1,6 @@
 // The helper's side of page.sys.mjs, and of what the engine asks an interface for: dropdowns and dialogs.
 
+import { ExtensionParent } from "resource://gre/modules/ExtensionParent.sys.mjs";
 import { save } from "./services.sys.mjs";
 
 const viewOf = actor => actor.browsingContext?.top.embedderElement?.view;
@@ -12,6 +13,10 @@ export class NiviumPageParent extends JSWindowActorParent {
     }
     switch (name) {
       case "Icons":
+        // Not those of an extension's popup over the page.
+        if (this.browsingContext.top !== view.browser?.browsingContext) {
+          break;
+        }
         view.icon(data, this.manager.documentPrincipal);
         break;
       case "Open":
@@ -23,7 +28,7 @@ export class NiviumPageParent extends JSWindowActorParent {
     }
   }
 
-  #menu(view, { at, link, image, editable, selected }) {
+  #menu(view, { at, link, image, editable, selected, about }) {
     const command = (label, name, enabled = true) => ({ label, enabled, run: () => this.sendAsyncMessage("Command", name) });
     const copy = (label, text) => ({ label, run: () => Cc["@mozilla.org/widget/clipboardhelper;1"].getService(Ci.nsIClipboardHelper).copyString(text) });
     const open = (label, url) => ({ label, run: () => view.newTab(url, true) });
@@ -52,7 +57,14 @@ export class NiviumPageParent extends JSWindowActorParent {
         { label: "Reload", run: () => view.reload() },
       ], [command("Select all", "cmd_selectAll")]);
     }
-    view.menu([...at, 0, 0], groups.flatMap((g, i) => (i ? [null, ...g] : g)));
+    // Those of extensions, once one has any.
+    const { global } = ExtensionParent.apiManager;
+    const popup = this.browsingContext.top !== view.browser?.browsingContext;
+    const theirs = global?.menusFor?.(view, { ...about, type: popup ? "popup" : "tab", pageUrl: popup ? about.frameUrl : view.url }) ?? [];
+    if (theirs.length) {
+      groups.push(theirs);
+    }
+    view.menu([...at, 0, 0], groups.flatMap((g, i) => (i ? [null, ...g] : g)), global?.menusGone);
   }
 }
 

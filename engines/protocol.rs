@@ -27,6 +27,13 @@ pub enum ToHelper {
     /// Searches in the page; answered by [`FromHelper::Found`].
     Find { view: u64, query: String, forward: bool },
     StopFind(u64),
+    /// Which of the browser's windows shows the view, by a number of its own.
+    Window(u64, u64),
+    /// The button of the extension with this id was pressed.
+    Extension(u64, String),
+    /// Closes an extension's popup.
+    Dismiss(u64),
+    Manage { id: String, what: Manage },
     /// For a [`FromHelper::Page`]: CSS (a rule per line), whether to report (more) class names and ids, the
     /// rules that are no CSS, and the script to run before any of the page's.
     Page { ask: u64, css: String, watch: bool, special: Vec<String>, script: String },
@@ -60,6 +67,18 @@ pub enum ToHelper {
     Place { view: u64, width: u32, height: u32, scale: f64, at: [f64; 2] },
     /// macOS.
     Input { view: u64, input: Input },
+}
+
+/// What the user does with an extension.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Manage {
+    /// Only asks which there are.
+    List,
+    On,
+    Off,
+    Remove,
+    /// Opens its settings.
+    Options,
 }
 
 /// Places are in points from the page area's top left corner. `keys`: Shift 1, Ctrl 2, Alt 4, Cmd 8.
@@ -111,6 +130,18 @@ pub enum FromHelper {
     Layer(u64, u32),
     /// macOS: the pointer the page wants, by its name in CSS.
     Cursor(u64, String),
+    /// The helper has made the page `new` itself, for one that keeps hold of the window it opens, or for an extension: it
+    /// wants a tab, after that of `view` if there is one. `behind`: the tab on screen stays. `alone`: nothing holds on to
+    /// it, so that it may as well be opened in another engine.
+    Opened { view: u64, new: u64, url: String, behind: bool, alone: bool },
+    /// An extension wants this tab in front.
+    Activate(u64),
+    /// Which extensions there are.
+    Extensions(Vec<Extension>),
+    /// How an extension's button looks while this view is on screen. `icon`: a PNG, hexadecimal.
+    Button { view: u64, extension: String, title: String, icon: Option<String>, badge: Option<Badge>, on: bool },
+    /// An extension's popup over the page opened, or closed.
+    Popup(u64, bool),
     /// A menu, dialog or picker has become pointless.
     Gone { view: u64, id: u64 },
     /// The page crashed, or closed itself.
@@ -124,6 +155,34 @@ pub enum DialogKind {
     Confirm,
     /// With the text to start from.
     Prompt(String),
+    /// Not the page's: about an extension. Without `no` it only tells.
+    Question { title: String, yes: String, no: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Extension {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    /// What it is for, in its own words.
+    pub about: String,
+    /// A PNG, hexadecimal.
+    pub icon: Option<String>,
+    pub on: bool,
+    /// It has a button.
+    pub button: bool,
+    /// It has settings.
+    pub options: bool,
+    /// Why the engine does not let it run.
+    pub broken: Option<String>,
+}
+
+/// A word or number on an extension's button. Colours: red, green, blue, alpha.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Badge {
+    pub text: String,
+    pub back: [u8; 4],
+    pub front: [u8; 4],
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

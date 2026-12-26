@@ -2,7 +2,7 @@
 
 use crate::content::{Hole, Page as PageProgram};
 use crate::downloads::State;
-use crate::engine::{Answer, Ask, DialogKind, EngineKind, Extension, MenuItem, Permission};
+use crate::engine::{Answer, Ask, DialogKind, EngineKind, ExtensionIcon, Manage, MenuItem, Permission};
 use crate::glass::{self, Glass, Opening};
 use crate::icons::Icon;
 use crate::settings::{self, Drm, SearchEngine, StartPicture, ThemeChoice, WebsiteTheme};
@@ -22,6 +22,7 @@ use std::time::Duration;
 
 const EXTENSIONS: &str = "chrome://extensions/";
 const STORE: &str = "https://chromewebstore.google.com/";
+const GECKO_STORE: &str = "https://addons.mozilla.org/firefox/";
 
 /// The side tabs' edge, which changes their width.
 const EDGE: f32 = 5.0;
@@ -295,24 +296,48 @@ impl Browser {
             .boxed()
     }
 
+    /// Which engine's extensions belong to the tab, and whether they are at work on its page.
+    fn extensions_here(&self) -> (EngineKind, bool) {
+        let tab = self.tab();
+        let engine = if tab.engine == EngineKind::Gecko { EngineKind::Gecko } else { EngineKind::Chromium };
+        // Gecko's private tabs have a process of their own, without any.
+        (engine, tab.page == Page::Web && tab.engine == engine && !(engine == EngineKind::Gecko && tab.private))
+    }
+
     fn extension_buttons<'a>(&'a self, app: &'a Shared, look: Look) -> Element<'a, Message> {
-        let here = self.tab().page == Page::Web && self.tab().engine == EngineKind::Chromium;
-        if app.extensions.is_empty() {
+        let (engine, here) = self.extensions_here();
+        let tab = self.tab();
+        // Extensions do nothing on such a page: say so instead of showing them.
+        if tab.page == Page::Web && !here {
+            if app.extensions.is_empty() && app.gecko_extensions.is_empty() {
+                return space().boxed();
+            }
+            let words = row![icon(Icon::Puzzle, look.muted, 18.0), text(if tab.engine == engine { "off in private tabs" } else { "not supported" }).size(12).color(look.muted)]
+                .spacing(6)
+                .align_y(Alignment::Center);
+            return motion::slide_in(look, container(words).center_y(30.0).padding([0, 6]).boxed(), tab.engine as u64).boxed();
+        }
+        let extensions = app.extensions_of(engine);
+        if extensions.is_empty() {
             return space().boxed();
         }
-        // Extensions do nothing on another engine's page: say so instead of showing them.
-        let engine = self.tab().engine;
-        if self.tab().page == Page::Web && engine != EngineKind::Chromium {
-            let words = row![icon(Icon::Puzzle, look.muted, 18.0), text("not supported").size(12).color(look.muted)].spacing(6).align_y(Alignment::Center);
-            return motion::slide_in(look, container(words).center_y(30.0).padding([0, 6]).boxed(), engine as u64).boxed();
-        }
         let mut buttons = row![].spacing(2).align_y(Alignment::Center);
-        for e in app.extensions.iter().filter(|e| e.on && e.button && !app.settings.unpinned.contains(&e.id)) {
+        for e in extensions.iter().filter(|e| e.on && e.button && !app.settings.unpinned.contains(&e.id)) {
+            let state = tab.buttons.get(&e.id);
+            let lit = here && state.is_none_or(|s| s.on);
+            let face = container(extension_icon(look, state.and_then(|s| s.icon.as_ref()).or(e.icon.as_ref()), 18.0, lit)).center(30.0);
+            let badge = state.and_then(|s| s.badge.as_ref()).filter(|_| here).map(|b| {
+                let color = |[r, g, b, a]: [u8; 4]| iced::Color::from_rgba8(r, g, b, a as f32 / 255.0);
+                container(container(text(&b.text).size(9).color(color(b.front)).wrapping(text::Wrapping::None)).padding([0, 3]).style(look.bar(color(b.back))))
+                    .align_right(30)
+                    .align_bottom(30)
+                    .padding(1)
+            });
             buttons = buttons.push(
-                button(container(extension_icon(look, e, 18.0, here)).center(30.0))
+                button(stack![face, badge])
                     .padding(0)
                     .style(look.plain())
-                    .on_press_maybe(here.then(|| Message::PressExtension(e.id.clone())))
+                    .on_press_maybe(lit.then(|| Message::PressExtension(e.id.clone())))
                     .boxed(),
             );
         }
@@ -327,16 +352,19 @@ impl Browser {
     }
 
     fn extensions_popup<'a>(&'a self, app: &'a Shared, look: Look) -> Element<'a, Message> {
-        let here = self.tab().page == Page::Web && self.tab().engine == EngineKind::Chromium;
+        let (engine, here) = self.extensions_here();
+        let tab = self.tab();
         let mut list = column![].spacing(2);
-        for e in app.extensions.iter().filter(|e| e.on) {
+        for e in app.extensions_of(engine).iter().filter(|e| e.on) {
             let pinned = !app.settings.unpinned.contains(&e.id);
+            let state = tab.buttons.get(&e.id);
+            let lit = here && state.is_none_or(|s| s.on);
             let name = text(&e.name).size(13).wrapping(text::Wrapping::None).ellipsis(text::Ellipsis::End);
-            let press = button(row![extension_icon(look, e, 16.0, here), container(name).width(Fill)].spacing(10).align_y(Alignment::Center))
+            let press = button(row![extension_icon(look, e.icon.as_ref(), 16.0, here), container(name).width(Fill)].spacing(10).align_y(Alignment::Center))
                 .padding(Padding { top: 7.0, right: 8.0, bottom: 7.0, left: 8.0 })
                 .width(Fill)
                 .style(look.row(false))
-                .on_press_maybe((here && e.button).then(|| Message::PressExtension(e.id.clone())));
+                .on_press_maybe((lit && e.button).then(|| Message::PressExtension(e.id.clone())));
             let pin: Element<'_, Message> = if e.button {
                 button(icon(Icon::Pin, if pinned { look.accent } else { look.muted }, 15.0))
                     .padding(6)
@@ -351,13 +379,52 @@ impl Browser {
         let note: Element<'_, Message> = if here {
             space().boxed()
         } else {
-            text("Extensions work on pages shown with Chromium.").size(11).color(look.muted).boxed()
+            text(format!("These work on pages shown with {engine}.")).size(11).color(look.muted).boxed()
         };
-        let link = |label: &'static str, url: &'static str| {
-            button(text(label).size(13)).padding(Padding { top: 7.0, right: 8.0, bottom: 7.0, left: 8.0 }).width(Fill).style(look.row(false)).on_press(Message::OpenNew(url))
+        let link = |label: &'static str, press: Message| {
+            button(text(label).size(13)).padding(Padding { top: 7.0, right: 8.0, bottom: 7.0, left: 8.0 }).width(Fill).style(look.row(false)).on_press(press)
+        };
+        let (manage, more) = match engine {
+            EngineKind::Gecko => (Message::OpenSettings(Category::Extensions), link("Get more from Firefox Add-ons", Message::OpenIn(engine, GECKO_STORE))),
+            _ => (Message::OpenNew(EXTENSIONS), link("Get more from the Chrome Web Store", Message::OpenNew(STORE))),
         };
         let list = container(scrollable(list).spacing(4)).height(iced::Shrink.max(420));
-        popup_box(look, column![list, note, rule::horizontal(1), link("Manage extensions", EXTENSIONS), link("Get more from the Chrome Web Store", STORE)].spacing(6), 300.0)
+        popup_box(look, column![list, note, rule::horizontal(1), link("Manage extensions", manage), more].spacing(6), 300.0)
+    }
+
+    /// The extensions of the engines that have any. Chromium has a page of its own for its.
+    fn extension_groups<'a>(&'a self, app: &'a Shared, look: Look) -> Vec<(Option<&'static str>, Vec<Part<'a>>)> {
+        let small = |label: &'static str| button(text(label).size(13)).padding(Padding::from([6, 12])).style(look.row(false));
+        let mut groups = vec![(Some("In Chromium tabs"), vec![setting(look, "Chrome's extensions", "From the Chrome Web Store. Chromium has its own page for them.",
+            row![small("Get more").on_press(Message::OpenNew(STORE)), small("Manage").on_press(Message::OpenNew(EXTENSIONS))].spacing(4).boxed())])];
+        if !EngineKind::Gecko.available() {
+            return groups;
+        }
+        let mut lines = vec![setting(look, "Firefox's extensions", "From Mozilla's store. They do not run in private tabs.",
+            small("Get more").on_press(Message::OpenIn(EngineKind::Gecko, GECKO_STORE)).boxed())];
+        for e in &app.gecko_extensions {
+            let Some(more) = &e.more else { continue };
+            let id = &e.id;
+            let act = |what| Message::ManageExtension(id.clone(), what);
+            let about = more.broken.as_deref().unwrap_or_else(|| more.about.lines().next().unwrap_or_default());
+            let words = column![
+                row![text(&e.name).size(14), text(&more.version).size(11).color(look.muted)].spacing(8).align_y(Alignment::Center),
+                (!about.is_empty()).then(|| text(about).size(12).color(look.muted).wrapping(text::Wrapping::None).ellipsis(text::Ellipsis::End)),
+            ];
+            let controls = if self.removing.as_ref() == Some(id) {
+                row![text("Remove it, with its data?").size(12).color(look.muted), small("Keep").on_press(Message::RemoveExtension(None)), small("Remove").style(look.primary()).on_press(act(Manage::Remove))]
+            } else {
+                row![
+                    (e.on && more.options).then(|| small("Options").on_press(act(Manage::Options))),
+                    small("Remove").on_press(Message::RemoveExtension(Some(id.clone()))),
+                    more.broken.is_none().then(|| motion::switch(look, e.on).on_toggle(move |on| Message::ManageExtension(id.clone(), if on { Manage::On } else { Manage::Off }))),
+                ]
+            };
+            let line = row![extension_icon(look, e.icon.as_ref(), 24.0, e.on), words.spacing(3).width(Fill), controls.spacing(6).align_y(Alignment::Center)].spacing(12).align_y(Alignment::Center);
+            lines.push(Part::Line(format!("{} {}", e.name, more.about), line.boxed()));
+        }
+        groups.push((Some("In Gecko tabs"), lines));
+        groups
     }
 
     fn address_field<'a>(&'a self, app: &'a Shared, look: Look) -> Element<'a, Message> {
@@ -734,6 +801,16 @@ impl Browser {
                 text(title).size(16),
                 text(format!("What you changed on {site} may not be saved.")).size(13).color(look.muted),
                 row![space().width(Fill), choice("Stay", false).style(look.row(false)), choice(go, true).style(look.primary())].spacing(8),
+            ];
+            return popup_box(look, body.spacing(12), 420.0);
+        }
+        if let DialogKind::Question { title, yes, no } = &dialog.kind {
+            let choice = |label: &'a str, ok: bool| button(text(label).size(13)).padding(Padding::from([6, 16])).on_press(Message::DialogDone(dialog.id, ok));
+            let refuse = (!no.is_empty()).then(|| choice(no, false).style(look.row(false)));
+            let body = column![
+                text(title).size(16),
+                container(scrollable(text(&dialog.message).size(13))).height(iced::Shrink.max(300)),
+                row![space().width(Fill), refuse, choice(yes, true).style(look.primary())].spacing(8),
             ];
             return popup_box(look, body.spacing(12), 420.0);
         }
@@ -1181,7 +1258,7 @@ impl Browser {
                 item("Bookmarks", "Ctrl+Shift+O", Message::OpenSettings(Category::Bookmarks)),
                 item("Passwords", "", Message::OpenSettings(Category::Passwords)),
                 sync::view().others.iter().any(|(_, c)| !c.windows.is_empty()).then(|| item("Tabs of other computers", "", Message::OpenSettings(Category::Sync))),
-                item("Extensions", "", Message::OpenNew(EXTENSIONS)),
+                item("Extensions", "", if self.extensions_here().0 == EngineKind::Gecko { Message::OpenSettings(Category::Extensions) } else { Message::OpenNew(EXTENSIONS) }),
                 rule::horizontal(1),
                 item("Settings", "Ctrl+,", Message::OpenSettings(Category::General)),
                 item("Quit", "Ctrl+Q", Message::Quit),
@@ -1351,6 +1428,7 @@ impl Browser {
                     Part::Other(rules.boxed()),
                 ])]
             }
+            Category::Extensions => self.extension_groups(app, look),
             Category::Privacy => {
                 let mut lines = vec![
                     setting(look, "Block trackers", "And most ads, which track too. Lists: EasyList, EasyPrivacy, uBlock Origin's and those for your language.",
@@ -1550,11 +1628,12 @@ pub fn icon<'a>(icon: Icon, color: iced::Color, size: f32) -> Element<'a, Messag
     svg(icon.handle()).width(size).height(size).style(Look::icon(color)).boxed()
 }
 
-fn extension_icon<'a>(look: Look, e: &Extension, size: f32, lit: bool) -> Element<'a, Message> {
+fn extension_icon<'a>(look: Look, which: Option<&ExtensionIcon>, size: f32, lit: bool) -> Element<'a, Message> {
     let opacity = if lit { 1.0 } else { 0.4_f32 };
-    match &e.icon {
-        Some(path) if path.extension().is_some_and(|e| e == "svg") => svg(svg::Handle::from_path(path)).width(size).height(size).opacity(opacity).boxed(),
-        Some(path) => image(path.clone()).width(size).height(size).opacity(opacity).boxed(),
+    match which {
+        Some(ExtensionIcon::Png(png)) => image(png.clone()).width(size).height(size).opacity(opacity).boxed(),
+        Some(ExtensionIcon::File(path)) if path.extension().is_some_and(|e| e == "svg") => svg(svg::Handle::from_path(path)).width(size).height(size).opacity(opacity).boxed(),
+        Some(ExtensionIcon::File(path)) => image(path.clone()).width(size).height(size).opacity(opacity).boxed(),
         None => icon(Icon::Puzzle, look.muted, size),
     }
 }

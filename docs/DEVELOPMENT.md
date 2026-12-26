@@ -94,7 +94,7 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   at every change cost 11 % in Speedometer. CEF traps: a native function without a name is never called, and `eval` without a place
   for the exception does nothing; neither says so. EasyList exempts `localhost` from hiding.
 - `engines/gecko`: Gecko as a helper process, without building it: Mozilla's own Firefox ESR, started as
-  `firefox-bin -app nivium/application.ini`, which runs our layer (`app/`, 1000 lines of the engine's own
+  `firefox-bin -app nivium/application.ini`, which runs our layer (`app/`, the engine's own
   JavaScript) instead of Firefox's interface. `layout.sh` fetches it (pinned by SHA-256), leaves out `browser/`,
   the updater and the crash reporter, and puts our layer in; a newer ESR is a new version and sum there. `ui/src/remote.rs`
   starts `browser-gecko` locked in (`confined.rs`); Gecko's own sandbox works inside that.
@@ -125,8 +125,26 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   - Texts of the engine's own pages need a `brand.ftl`, under an address that pages' processes know, too (`resource://nivium`,
     not `resource://app`); without it they are empty.
   - Killed with the browser, GTK aborts: its lost display. Tests must quit; memory dumps are off.
-  - Mozilla is never asked for anything (`nivium.js`, and `shouldSkipRemoteActivity` in `services.sys.mjs`).
-  - Missing: extensions, saved passwords, camera and other permissions, server logins (Basic), links to other programs
+  - Mozilla is never asked for anything (`nivium.js`, and `shouldSkipRemoteActivity` in `services.sys.mjs`), unless
+    there are extensions: then once a day for new versions of them and for its list of harmful ones (`askMozilla`).
+  - **Windows pages open** (`window.open`, for signing in with another site): `NewWindows` in `view.sys.mjs` makes the page
+    at once, as its opener holds on to it, and the browser gets a tab for it (`Opened`). One that nothing holds on to
+    follows the user's rules for its site, so it may go to another engine (`alone`).
+  - **Extensions** are the engine's own, but their tabs, windows, buttons, menus and shortcuts belong to Firefox's interface.
+    Ours are in `app/content/ext/` (registered in `chrome.manifest` and `nivium.json`), written after Mozilla's for Android
+    and desktop; `parts.sh` takes three scripts and the descriptions of those interfaces out of Firefox as they are, and
+    the starting list of harmful extensions. `extensions.sys.mjs`: buttons, questions before installing, what the settings
+    page does. `popup.sys.mjs`: popups lie in the page's own window, over the page. Only signed ones from
+    addons.mozilla.org are installed. Private tabs have none: theirs is another process with a profile that is thrown away.
+    - The engine holds extensions back until it is told of a first window (`tabs.started`). From the second start on
+      an ad blocker is ready before the first page asks for anything.
+    - The layer must give the engine's version as its own (`number` in `parts.sh`): the store offers updates by it. The
+      build number follows from the layer's content, or the engine keeps running an older copy of it.
+    - The engine expects some of Firefox's objects in each window and says so only in its error console, which
+      `Services.console.registerListener` makes visible: without `SidebarController`, extensions with a shortcut for
+      the sidebar start halfway.
+    - Missing: the sidebar, bookmarks, history, sessions, the address bar's keywords, developer tools, themes.
+  - Missing: saved passwords, camera and other permissions, server logins (Basic), links to other programs
     (`mailto:`), printing, DRM, link cleaning.
 - `engines/servo`: Servo 0.9 as a helper process, its own workspace (about 880 crates). Each view is a window
   in our compositor, like Chromium's; everything else goes over `engines/protocol.rs` (JSON lines on
@@ -521,6 +539,7 @@ In a real page, after that fix, runs interleaved:
   bookmarks (imported ones lose theirs); cursors that are a page's own picture (the arrow stands in).
 - Display scaling other than 1.
 - Gecko: link tracking codes stay in addresses, `mailto:` and other programs' links do nothing, logins that the server
-  itself asks for (HTTP), camera, microphone, location and notifications are refused; no extensions, saved passwords, printing.
+  itself asks for (HTTP), camera, microphone, location and notifications are refused; no saved passwords, printing; no
+  extensions in private tabs.
 - macOS: input methods and dead keys in the helper engines. Windows: every engine but Chromium, our own CEF.
 - Linux: Wayland only. Data: `$XDG_DATA_HOME/browser/chromium` (macOS: `~/Library/Application Support/browser`).

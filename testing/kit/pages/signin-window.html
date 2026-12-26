@@ -1,0 +1,9 @@
+<!doctype html><meta charset=utf-8><title>login</title>
+<style>body{margin:0;font:20px sans-serif}button{position:absolute;left:20px;top:20px;width:300px;height:50px}</style>
+<button id=done>Allow</button>
+<script>
+const say = t => navigator.sendBeacon('/log', t);
+const how = location.search.slice(1);
+say(how + ' opened, opener ' + !!opener);
+document.getElementById('done').onclick = () => { opener?.postMessage('token', '*'); setTimeout(() => close(), 100); };
+</script>

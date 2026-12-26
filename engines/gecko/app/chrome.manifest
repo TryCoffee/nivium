@@ -3,3 +3,6 @@ content branding branding/
 locale branding en-US branding/
 resource nivium ./
 category l10n-registry 5-nivium resource://nivium/localization/{locale}/
+category webextension-modules nivium chrome://nivium/content/ext/nivium.json
+category webextension-scripts c-nivium chrome://nivium/content/ext/base.js
+category webextension-scripts-addon nivium chrome://nivium/content/ext/child.js

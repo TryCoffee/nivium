@@ -129,6 +129,7 @@ pub enum Page {
 pub enum Category {
     General,
     Engines,
+    Extensions,
     Privacy,
     /// Which filter lists to block by.
     Filters,
@@ -140,12 +141,13 @@ pub enum Category {
 }
 
 impl Category {
-    pub const ALL: [Category; 9] = [Category::General, Category::Engines, Category::Privacy, Category::Filters, Category::Passwords, Category::Bookmarks, Category::History, Category::Sync, Category::Appearance];
+    pub const ALL: [Category; 10] = [Category::General, Category::Engines, Category::Extensions, Category::Privacy, Category::Filters, Category::Passwords, Category::Bookmarks, Category::History, Category::Sync, Category::Appearance];
 
     pub fn name(self) -> &'static str {
         match self {
             Category::General => "General",
             Category::Engines => "Engines",
+            Category::Extensions => "Extensions",
             Category::Privacy => "Privacy",
             Category::Filters => "Filter lists",
             Category::Passwords => "Passwords",
@@ -161,6 +163,7 @@ impl Category {
         match self {
             Category::General => Icon::Sliders,
             Category::Engines => Icon::Layers,
+            Category::Extensions => Icon::Puzzle,
             Category::Privacy => Icon::Shield,
             Category::Filters => Icon::Funnel,
             Category::Passwords => Icon::Key,
@@ -175,6 +178,7 @@ impl Category {
         match self {
             Category::General => "browser://settings/general",
             Category::Engines => "browser://settings/engines",
+            Category::Extensions => "browser://settings/extensions",
             Category::Privacy => "browser://settings/privacy",
             Category::Filters => "browser://settings/filters",
             Category::Passwords => "browser://settings/passwords",
@@ -314,6 +318,8 @@ pub struct Tab {
     pub painted: Option<(u32, u32)>,
     /// The page's open dropdowns and menus.
     pub popups: Vec<u64>,
+    /// How extensions' buttons look on it, where the page's engine says so (Gecko).
+    pub buttons: std::collections::HashMap<String, engine::ExtensionButton>,
     pub cursor: iced::mouse::Interaction,
     pub blocked: u32,
     pub zoom: f32,
@@ -411,7 +417,9 @@ struct QuitAll {
 pub struct Shared {
     /// Newest first; gone when the browser closes.
     pub downloads: Vec<downloads::Download>,
+    /// Chromium's, and Gecko's.
     pub extensions: Vec<engine::Extension>,
+    pub gecko_extensions: Vec<engine::Extension>,
     /// The start page's picture, kept ready: new tabs open with it at once.
     pub scene: Option<iced::widget::image::Allocation>,
     /// The one before, while they melt into each other, and since when.
@@ -504,6 +512,8 @@ pub struct Browser {
     /// The passwords page: its search, and the login whose password shows.
     pub passwords_query: String,
     pub password_shown: Option<(String, String)>,
+    /// The extension of Gecko's that is about to be removed.
+    pub removing: Option<String>,
     /// The bookmarks bar's lists and menus, and the bookmark being edited.
     pub bookmarks: bookmarks::State,
     /// The lock shows all about the certificate.
@@ -619,6 +629,10 @@ pub enum Message {
     FindClose,
 
     PressExtension(String),
+    /// Does something with an extension of Gecko's.
+    ManageExtension(String, engine::Manage),
+    /// Asks whether this one of Gecko's should really go; `None`: it stays.
+    RemoveExtension(Option<String>),
     /// A right click on a tab.
     TabMenu(TabId),
     /// A press on a tab: it is selected, and may be dragged.
@@ -674,6 +688,8 @@ pub enum Message {
     PinExtension(String, bool),
     /// A page of Chromium's own, or any other in a new tab.
     OpenNew(&'static str),
+    /// The same in this engine.
+    OpenIn(EngineKind, &'static str),
     /// A newer version is out.
     UpdateFound(updates::Release),
     /// Its page (what is new, its files), in a new tab.
@@ -995,7 +1011,22 @@ impl App {
                 let size = self.used_size();
                 return self.open_window(size, move |w, shared| w.fill(shared, vec![], url));
             }
-            Message::Engine(_, EngineEvent::Extensions(list)) => self.shared.extensions = list,
+            Message::Engine(_, EngineEvent::Extensions(EngineKind::Gecko, list)) => self.shared.gecko_extensions = list,
+            Message::Engine(_, EngineEvent::Extensions(_, list)) => self.shared.extensions = list,
+            Message::Engine(by, EngineEvent::Opened { view, url, behind, alone, private }) => {
+                self.shared.engines.adopt(view, private);
+                if alone && address::site(&url).is_some() && self.shared.engine_for(&url, Some(EngineKind::Gecko)) != EngineKind::Gecko {
+                    // Its site has a rule.
+                    self.shared.engines.send(view, Command::Close);
+                    return self.update(Message::Engine(by, EngineEvent::NewTab { url, behind }));
+                }
+                // Next to the page it is from, else in the window used last.
+                let id = self.windows.iter().find(|(_, w)| w.owns(by)).map(|(id, _)| *id).or_else(|| self.used());
+                match id.and_then(|id| self.windows.get_mut(&id)) {
+                    Some(w) => w.adopt(&mut self.shared, by, view, url, behind, private),
+                    None => self.shared.engines.send(view, Command::Close),
+                }
+            }
             #[cfg(target_os = "macos")]
             Message::Engine(_, EngineEvent::Quit) => {
                 return match self.used() {
@@ -1047,7 +1078,7 @@ impl App {
             }
             // To the window of the page.
             Message::Engine(view, event) => {
-                let asks = matches!(event, EngineEvent::Dialog { .. });
+                let asks = matches!(event, EngineEvent::Dialog { .. } | EngineEvent::Activate);
                 if let Some((&id, w)) = self.windows.iter_mut().find(|(_, w)| w.owns(view)) {
                     let task = w.handle(&mut self.shared, Message::Engine(view, event)).map(of(id));
                     // Over a page in another window than the one in use: to the front with it, or at least the
@@ -1330,10 +1361,16 @@ fn quit_order(from: window::Id, all: impl Iterator<Item = window::Id>) -> Vec<wi
 }
 
 impl Shared {
+    /// Those of an engine that has any; other engines' pages show Chromium's.
+    pub fn extensions_of(&self, engine: EngineKind) -> &[engine::Extension] {
+        if engine == EngineKind::Gecko { &self.gecko_extensions } else { &self.extensions }
+    }
+
     fn new(settings: Settings, engines: Engines) -> Self {
         Self {
             downloads: vec![],
             extensions: vec![],
+            gecko_extensions: vec![],
             scene: None,
             scene_before: None,
             scene_since: Instant::now(),
@@ -1416,9 +1453,15 @@ impl Shared {
 
     /// A rule for the site, else what was picked for the tab, else the default. Settings may come from a computer that has
     /// more engines: then it is Chromium here.
-    fn engine_for(&self, site: Option<String>, picked: Option<EngineKind>) -> EngineKind {
+    fn engine_for(&self, url: &str, picked: Option<EngineKind>) -> EngineKind {
         let here = |e: &EngineKind| e.available();
-        let rule = site.and_then(|s| self.settings.site_engines.get(&s).copied()).filter(here);
+        // Some pages are an engine's own, or its extensions'.
+        match url.split_once(':').map(|(scheme, _)| scheme) {
+            Some("chrome" | "chrome-extension") => return EngineKind::Chromium,
+            Some("moz-extension") if here(&EngineKind::Gecko) => return EngineKind::Gecko,
+            _ => {}
+        }
+        let rule = address::site(url).and_then(|s| self.settings.site_engines.get(&s).copied()).filter(here);
         rule.or(picked).or(Some(self.settings.default_engine).filter(here)).unwrap_or(EngineKind::Chromium)
     }
 
@@ -1531,6 +1574,7 @@ impl Browser {
             default_note: None,
             passwords_query: String::new(),
             password_shown: None,
+            removing: None,
             certificate_details: false,
             bookmarks: Default::default(),
             tabs: vec![],
@@ -1680,7 +1724,7 @@ impl Browser {
             page: Page::NewTab,
             private,
             view: None,
-            engine: app.engine_for(None, None),
+            engine: app.engine_for("", None),
             url: String::new(),
             shown: String::new(),
             title: String::new(),
@@ -1689,6 +1733,7 @@ impl Browser {
             forward: false,
             painted: None,
             popups: vec![],
+            buttons: Default::default(),
             cursor: iced::mouse::Interaction::Idle,
             blocked: 0,
             zoom: 1.0,
@@ -1946,8 +1991,7 @@ impl Browser {
         if let Some(category) = Category::at(&url) {
             return self.handle(app, Message::OpenSettings(category));
         }
-        let site = address::site(&url);
-        let wanted = app.engine_for(site, self.tab().picked);
+        let wanted = app.engine_for(&url, self.tab().picked);
         self.load(app, self.active, url, wanted);
         self.editing = None;
         self.popup = None;
@@ -1982,6 +2026,7 @@ impl Browser {
             (tab.menu, tab.dialog, tab.crashed, tab.painted) = (None, None, None, None);
             (tab.recording, tab.back, tab.forward) = (false, false, false);
             tab.popups.clear();
+            tab.buttons.clear();
             tab.asks.clear();
             tab.permissions.clear();
             tab.cursor = iced::mouse::Interaction::Idle;
@@ -2029,13 +2074,37 @@ impl Browser {
         let at = (from + 1 + self.opened_behind).min(self.tabs.len());
         self.opened_behind += 1;
         let picked = self.tabs[from].picked;
-        let engine = app.engine_for(address::site(&url), picked);
+        let engine = app.engine_for(&url, picked);
         self.tabs.insert(at, tab);
         self.tabs[at].picked = picked;
         if at <= self.active {
             self.active += 1;
         }
         self.load(app, at, url, engine);
+    }
+
+    /// Gives a page that the engine has made itself a tab, after that of the page it is from.
+    fn adopt(&mut self, app: &mut Shared, by: ViewId, view: ViewId, url: String, behind: bool, private: bool) {
+        let from = self.tabs.iter().position(|t| t.view == Some(by));
+        let mut tab = self.empty_tab(app, private);
+        (tab.view, tab.engine, tab.page) = (Some(view), EngineKind::Gecko, Page::Web);
+        (tab.shown, tab.url) = (address::display(&url), url);
+        tab.picked = from.and_then(|i| self.tabs[i].picked).or(Some(EngineKind::Gecko));
+        let at = (from.unwrap_or(self.active) + 1 + if behind { self.opened_behind } else { 0 }).min(self.tabs.len());
+        self.opened_behind += behind as usize;
+        self.tabs.insert(at, tab);
+        if at <= self.active {
+            self.active += 1;
+        }
+        let [width, height] = [self.page_size.0, self.page_size.1].map(|v| (v * self.scale).round() as u32);
+        if width > 0 && height > 0 {
+            app.engines.send(view, Command::Resize { width, height });
+        }
+        if behind {
+            app.engines.send(view, Command::Visible(None));
+        } else {
+            self.select(app, at);
+        }
     }
 
     fn unfocus_page(&mut self, app: &mut Shared) {
@@ -2287,7 +2356,7 @@ impl Browser {
                     EngineEvent::AskOver(id) => tab.asks.retain(|a| a.id != id),
                     EngineEvent::Recording(on) => tab.recording = on,
                     EngineEvent::Permissions(list) => tab.permissions = list,
-                    EngineEvent::Download(_) | EngineEvent::OpenedAgain(_) | EngineEvent::Extensions(_) | EngineEvent::Rules | EngineEvent::WouldAsk(_) | EngineEvent::NewWindow(_) => {}
+                    EngineEvent::Download(_) | EngineEvent::OpenedAgain(_) | EngineEvent::Extensions(..) | EngineEvent::Opened { .. } | EngineEvent::Rules | EngineEvent::WouldAsk(_) | EngineEvent::NewWindow(_) => {}
                     #[cfg(target_os = "macos")]
                     EngineEvent::Quit | EngineEvent::Layer(_) => {}
                     #[cfg(windows)]
@@ -2331,6 +2400,13 @@ impl Browser {
                                 c.keys_to_ui(self.id);
                             }
                             return self.handle(app, Message::Shortcut(shortcut));
+                        }
+                    }
+                    EngineEvent::ExtensionButton(button) => drop(tab.buttons.insert(button.id.clone(), button)),
+                    EngineEvent::Activate => {
+                        let id = tab.id;
+                        if let Some(at) = self.tabs.iter().position(|t| t.id == id).filter(|at| *at != self.active) {
+                            self.select(app, at);
                         }
                     }
                     EngineEvent::PopupOpened(id) => tab.popups.push(id),
@@ -2896,6 +2972,11 @@ impl Browser {
                 self.popup = None;
                 self.send_active(app, Command::Extension(id));
             }
+            Message::ManageExtension(id, what) => {
+                (self.popup, self.removing) = (None, None);
+                app.engines.manage(id, what);
+            }
+            Message::RemoveExtension(id) => self.removing = id,
             Message::PinExtension(id, pin) => {
                 toggle_site(&mut app.settings.unpinned, id, !pin);
                 app.save();
@@ -2920,11 +3001,13 @@ impl Browser {
                 return iced::clipboard::write(command.to_owned()).discard();
             }
             Message::StopUpdate => app.stop_update(),
-            Message::OpenNew(url) => {
-                if let Some(i) = self.tabs.iter().position(|t| t.page == Page::Web && t.url == url) {
+            Message::OpenNew(url) => return self.handle(app, Message::OpenIn(EngineKind::Chromium, url)),
+            Message::OpenIn(engine, url) => {
+                self.popup = None;
+                if let Some(i) = self.tabs.iter().position(|t| t.page == Page::Web && t.url == url && t.engine == engine) {
                     self.select(app, i);
                 } else {
-                    return self.open_like(app, url.into(), false, Some(EngineKind::Chromium));
+                    return self.open_like(app, url.into(), false, Some(engine));
                 }
             }
 
@@ -2932,6 +3015,11 @@ impl Browser {
                 self.popup = None;
                 // Each category starts without a search, and with no password shown.
                 (self.places_query, self.passwords_query, self.password_shown) = (String::new(), String::new(), None);
+                self.removing = None;
+                // Only the engine knows which it has.
+                if category == Category::Extensions && EngineKind::Gecko.available() {
+                    app.engines.manage(String::new(), engine::Manage::List);
+                }
                 self.sync_opened();
                 let searched = !std::mem::take(&mut self.settings_query).is_empty();
                 let top = self.settings_top();

@@ -1,6 +1,6 @@
 // The helper's side of hide.sys.mjs: takes its questions to the browser.
 
-import { ask } from "chrome://nivium/content/helper.sys.mjs";
+import { ask } from "chrome://nivium/content/pipe.sys.mjs";
 
 export class NiviumHideParent extends JSWindowActorParent {
   receiveMessage({ data }) {

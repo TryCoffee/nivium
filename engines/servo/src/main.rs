@@ -238,6 +238,7 @@ impl Helper {
             ToHelper::CancelDownload(_) => {}
             // Not asked of this helper.
             ToHelper::Page { .. } | ToHelper::ReloadFresh(_) | ToHelper::Stop(_) | ToHelper::Mute(..) | ToHelper::ExitFullscreen(_) | ToHelper::Find { .. } | ToHelper::StopFind(_) => {}
+            ToHelper::Window(..) | ToHelper::Extension(..) | ToHelper::Dismiss(_) | ToHelper::Manage { .. } => {}
         }
     }
 

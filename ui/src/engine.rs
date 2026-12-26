@@ -157,19 +157,51 @@ pub enum DialogKind {
     Prompt(String),
     /// The page has unsaved changes and is about to be left, or loaded again.
     Leave { reload: bool },
+    /// Not the page's: about an extension. Without `no` it only tells.
+    Question { title: String, yes: String, no: String },
 }
 
-/// An extension of Chromium's.
+/// An extension of Chromium's or Gecko's.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Extension {
     pub id: String,
     pub name: String,
-    pub icon: Option<std::path::PathBuf>,
+    pub icon: Option<ExtensionIcon>,
     /// It has something to do when its button is pressed.
     pub button: bool,
     /// Switched on.
     pub on: bool,
+    /// More of Gecko's, which the browser lists itself.
+    pub more: Option<ExtensionMore>,
 }
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExtensionMore {
+    pub version: String,
+    /// What it is for, in its own words.
+    pub about: String,
+    /// It has settings.
+    pub options: bool,
+    /// Why the engine does not let it run.
+    pub broken: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ExtensionIcon {
+    File(std::path::PathBuf),
+    Png(iced::widget::image::Handle),
+}
+
+/// How an extension's button looks while a certain page is on screen.
+#[derive(Debug, Clone)]
+pub struct ExtensionButton {
+    pub id: String,
+    pub icon: Option<ExtensionIcon>,
+    pub badge: Option<Badge>,
+    /// It has something to do on this page.
+    pub on: bool,
+}
+pub use crate::remote::protocol::{Badge, Manage};
 
 /// What the UI asks of a view.
 #[derive(Debug, Clone)]
@@ -312,8 +344,15 @@ pub enum Event {
     Icon(Vec<u8>),
     /// The page went fullscreen (a video), or left it.
     Fullscreen(bool),
-    /// Which extensions there are (not from a view).
-    Extensions(Vec<Extension>),
+    /// Which extensions there are in Chromium, or in Gecko (not from a view).
+    Extensions(EngineKind, Vec<Extension>),
+    /// How an extension's button looks on this page.
+    ExtensionButton(ExtensionButton),
+    /// The engine has made a page itself (`view`), for this one or for an extension: it wants a tab. `behind`: the tab
+    /// on screen stays. `alone`: nothing holds on to it, so that another engine may have it.
+    Opened { view: ViewId, url: String, behind: bool, alone: bool, private: bool },
+    /// An extension wants the page's tab in front.
+    Activate,
     /// The answer to [`Engines::who_asks`] (not from a view).
     WouldAsk(Vec<ViewId>),
     /// The blocker has read its rules anew (not from a view).
@@ -378,6 +417,17 @@ impl Engines {
             _ => self.remotes.open(id, engine, private),
         }
         id
+    }
+
+    /// Takes a page that Gecko has made itself ([`Event::Opened`]).
+    pub fn adopt(&mut self, view: ViewId, private: bool) {
+        self.views.insert(view, EngineKind::Gecko);
+        self.remotes.adopt(view, (EngineKind::Gecko, private));
+    }
+
+    /// Does something with an extension of Gecko's.
+    pub fn manage(&mut self, id: String, what: Manage) {
+        self.remotes.manage(id, what);
     }
 
     pub fn send(&mut self, view: ViewId, command: Command) {

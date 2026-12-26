@@ -5,15 +5,17 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd -P); mkdir -p "$1"; out=$(cd "$1" && pwd -P)
 VERSION=153.9.0esr
 SHA256=123e1a3c0da93281fb1e79d68102055861591c7ba05c1ee7322711aa16ef9b6e
+. "$here/parts.sh"
 cache=${GECKO_CACHE:-$here/../../target-pkg/gecko}; mkdir -p "$cache"; dmg=$cache/firefox-$VERSION.dmg
 [ -f "$dmg" ] || curl -sSfL -o "$dmg" "https://ftp.mozilla.org/pub/firefox/releases/$VERSION/mac/en-US/Firefox%20$VERSION.dmg"
 echo "$SHA256  $dmg" | shasum -a 256 -c - > /dev/null
 app=$out/Gecko.app
-if [ "$(cat "$out/VERSION" 2>/dev/null)" != "$VERSION" ]; then
+if [ "$(cat "$out/VERSION" 2>/dev/null)" != "$VERSION" ] || [ ! -d "$out/parts" ]; then
   rm -rf "${app:?}"; mount=$(mktemp -d)
   hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mount" "$dmg"
   ditto --arch arm64 "$mount/Firefox.app" "$app"
   hdiutil detach -quiet "$mount"; rmdir "$mount"
+  parts "$app/Contents/Resources" "$out"
   cd "$app/Contents"
   # browser/: Firefox's interface. The rest: reports to Mozilla, updates, the local AI runtime, Mozilla's signature.
   rm -rf Resources/{browser,distribution,application.ini,updater.ini,removed-files,precomplete,firefox.icns,document.icns,Assets.car} Resources/*.sig \
@@ -25,11 +27,13 @@ if [ "$(cat "$out/VERSION" 2>/dev/null)" != "$VERSION" ]; then
   plutil -replace LSUIElement -bool true Info.plist
   plutil -replace CFBundleIdentifier -string org.nivium.Nivium.gecko Info.plist
   plutil -replace CFBundleName -string "Nivium (Gecko)" Info.plist
-  python3 -I "$here/licences.py" Resources/omni.ja "$out/LICENSES.html"
   echo "$VERSION" > "$out/VERSION"
 fi
 layer=$app/Contents/Resources/nivium
 rm -rf "$layer"; cp -R "$here/app" "$layer"
+cp -R "$out/parts" "$layer/content/firefox"
+mkdir "$layer/defaults/settings"; mv "$layer/content/firefox/blocked" "$layer/defaults/settings/blocklists"
 cp "$here/../../ui/src/chromium/hide.js" "$layer/content/"
 cp "$here/system/mac.js" "$layer/defaults/preferences/system.js"
+number "$layer" $VERSION
 cp "$here/browser-gecko-mac" "$out/browser-gecko"

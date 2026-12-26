@@ -9,7 +9,7 @@
 pub mod protocol;
 
 use crate::downloads::{Download, State};
-use crate::engine::{Command, DialogKind, EngineKind, Event, MenuItem, ViewId};
+use crate::engine::{Command, DialogKind, EngineKind, Event, Extension, ExtensionButton, ExtensionIcon, ExtensionMore, Manage, MenuItem, ViewId};
 use crate::pick::{self, Kind, Wanted};
 use iced::futures::channel::mpsc;
 use protocol::{FromHelper, ToHelper};
@@ -289,6 +289,13 @@ const REMOTE: u64 = 1 << 63;
 const PRIVATE: u64 = 1 << 62;
 const GECKO: u64 = 1 << 61;
 
+/// Among a page's popups the one an extension shows over it; the compositor counts the others from one.
+const EXTENSION_POPUP: u64 = u64::MAX;
+
+fn png(hexadecimal: &str) -> ExtensionIcon {
+    ExtensionIcon::Png(iced::widget::image::Handle::from_bytes(hex(hexadecimal)))
+}
+
 fn hex(text: &str) -> Vec<u8> {
     (0..text.len() / 2).filter_map(|i| u8::from_str_radix(text.get(2 * i..2 * i + 2)?, 16).ok()).collect()
 }
@@ -336,6 +343,7 @@ fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe
                 protocol::DialogKind::Alert => DialogKind::Alert,
                 protocol::DialogKind::Confirm => DialogKind::Confirm,
                 protocol::DialogKind::Prompt(text) => DialogKind::Prompt(text),
+                protocol::DialogKind::Question { title, yes, no } => DialogKind::Question { title, yes, no },
             };
             (view, Event::Dialog { id, kind, message })
         }
@@ -364,6 +372,24 @@ fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe
         FromHelper::Fullscreen(v, on) => (v, Event::Fullscreen(on)),
         FromHelper::Found { view, matches, active } => (view, Event::Find { matches, active }),
         FromHelper::Gone { view, id } => (view, Event::Gone(id)),
+        FromHelper::Opened { view, new, url, behind, alone } => (view, Event::Opened { view: ViewId(new), url, behind, alone, private }),
+        FromHelper::Activate(v) => (v, Event::Activate),
+        // Private tabs have no extensions: their process starts without any.
+        FromHelper::Extensions(_) if private => return,
+        FromHelper::Extensions(list) => {
+            let known = |e: protocol::Extension| Extension {
+                id: e.id,
+                name: e.name,
+                icon: e.icon.map(|i| png(&i)),
+                button: e.button,
+                on: e.on,
+                more: Some(ExtensionMore { version: e.version, about: e.about, options: e.options, broken: e.broken }),
+            };
+            (0, Event::Extensions(engine, list.into_iter().map(known).collect()))
+        }
+        FromHelper::Button { view, extension, title: _, icon, badge, on } => (view, Event::ExtensionButton(ExtensionButton { id: extension, icon: icon.map(|i| png(&i)), badge, on })),
+        FromHelper::Popup(v, true) => (v, Event::PopupOpened(EXTENSION_POPUP)),
+        FromHelper::Popup(v, false) => (v, Event::PopupClosed(EXTENSION_POPUP)),
         #[cfg(target_os = "macos")]
         FromHelper::Layer(v, context) => (v, Event::Layer(context)),
         #[cfg(target_os = "macos")]
@@ -400,29 +426,46 @@ impl Remotes {
         self.rules = rules;
     }
 
-    pub fn open(&mut self, view: ViewId, engine: EngineKind, private: bool) {
-        let key = (engine, private);
-        self.views.insert(view, key);
+    /// The helper, started if it is not there.
+    fn helper(&mut self, key: (EngineKind, bool)) -> Result<&Helper, String> {
         // One that has died is replaced.
         if self.helpers.get_mut(&key).is_some_and(|h| !matches!(h.child.try_wait(), Ok(None))) {
             self.helpers.remove(&key);
         }
         if !self.helpers.contains_key(&key) {
-            match Helper::start(engine, private, &self.rules, self.events.clone()) {
-                Ok(helper) => {
-                    self.helpers.insert(key, helper);
-                }
-                Err(e) => {
-                    let _ = self.events.unbounded_send((view, Event::Crashed(e)));
-                    return;
-                }
+            let helper = Helper::start(key.0, key.1, &self.rules, self.events.clone())?;
+            self.helpers.insert(key, helper);
+        }
+        Ok(&self.helpers[&key])
+    }
+
+    pub fn open(&mut self, view: ViewId, engine: EngineKind, private: bool) {
+        self.views.insert(view, (engine, private));
+        match self.helper((engine, private)) {
+            Ok(helper) => helper.send(&ToHelper::Open(view.0)),
+            Err(e) => {
+                let _ = self.events.unbounded_send((view, Event::Crashed(e)));
+                return;
             }
         }
-        let helper = &self.helpers[&key];
-        helper.views.lock().unwrap().insert(view);
-        helper.send(&ToHelper::Open(view.0));
-        #[cfg(target_os = "macos")]
-        PIPES.lock().unwrap().insert(view, helper.to.clone());
+        self.adopt(view, (engine, private));
+    }
+
+    /// A view is in this helper.
+    pub fn adopt(&mut self, view: ViewId, key: (EngineKind, bool)) {
+        self.views.insert(view, key);
+        if let Some(helper) = self.helpers.get(&key) {
+            helper.views.lock().unwrap().insert(view);
+            #[cfg(target_os = "macos")]
+            PIPES.lock().unwrap().insert(view, helper.to.clone());
+        }
+    }
+
+    pub fn manage(&mut self, id: String, what: Manage) {
+        match self.helper((EngineKind::Gecko, false)) {
+            Ok(helper) => helper.send(&ToHelper::Manage { id, what }),
+            Err(e) => eprintln!("Gecko's extensions: {e}"),
+        }
     }
 
     pub fn send(&mut self, view: ViewId, command: Command) {
@@ -434,6 +477,9 @@ impl Remotes {
         }
         let v = view.0;
         let gecko = key.is_some_and(|(engine, _)| engine == EngineKind::Gecko);
+        if gecko && let Command::Visible(Some(window)) = command {
+            helper.send(&ToHelper::Window(v, window.to_string().parse().unwrap_or(0)));
+        }
         helper.send(&match command {
             Command::ReloadFresh if gecko => ToHelper::ReloadFresh(v),
             Command::ReloadFresh => ToHelper::Reload(v),
@@ -442,6 +488,8 @@ impl Remotes {
             Command::ExitFullscreen if gecko => ToHelper::ExitFullscreen(v),
             Command::Find { query, forward } if gecko => ToHelper::Find { view: v, query, forward },
             Command::StopFind if gecko => ToHelper::StopFind(v),
+            Command::Extension(id) if gecko => ToHelper::Extension(v, id),
+            Command::DismissPopups if gecko => ToHelper::Dismiss(v),
             Command::Navigate(url) => ToHelper::Navigate(v, url),
             Command::Back => ToHelper::Back(v),
             Command::Forward => ToHelper::Forward(v),

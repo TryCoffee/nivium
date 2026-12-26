@@ -2,6 +2,7 @@
 pref("toolkit.defaultChromeURI", "chrome://nivium/content/start.xhtml");
 pref("toolkit.defaultChromeFeatures", "chrome,dialog=no,titlebar=no,width=100,height=100");
 pref("browser.dom.window.dump.enabled", true);
+pref("devtools.console.stdout.chrome", true);
 // No question of its own after crashes ("Troubleshoot mode?"): nobody would see it.
 pref("toolkit.startup.max_resumed_crashes", -1);
 
@@ -33,10 +34,8 @@ pref("browser.safebrowsing.provider.google5.updateURL", "");
 pref("browser.safebrowsing.provider.mozilla.updateURL", "");
 pref("network.captive-portal-service.enabled", false);
 pref("network.connectivity-service.enabled", false);
-pref("extensions.blocklist.enabled", false);
 pref("extensions.getAddons.cache.enabled", false);
 pref("extensions.systemAddon.update.enabled", false);
-pref("extensions.update.enabled", false);
 pref("media.gmp-manager.url", "");
 pref("media.gmp-manager.updateEnabled", false);
 pref("media.gmp-provider.enabled", false);
@@ -70,9 +69,28 @@ pref("devtools.debugger.remote-enabled", false);
 pref("devtools.chrome.enabled", false);
 pref("remote.active-protocols", 0);
 pref("general.aboutConfig.enable", false);
-pref("xpinstall.enabled", false);
 pref("xpinstall.signatures.required", true);
 pref("extensions.enabledScopes", 0);
+pref("extensions.startupScanScopes", 0);
+pref("extensions.experiments.enabled", false);
+pref("extensions.langpacks.signatures.required", true);
+// Extensions: from Mozilla's store only, signed, each in the engine's locked-in process for them.
+pref("xpinstall.enabled", true);
+pref("xpinstall.whitelist.add", "https://addons.mozilla.org");
+pref("extensions.postDownloadThirdPartyPrompt", false);
+pref("extensions.webextensions.remote", true);
+pref("extensions.webextOptionalPermissionPrompts", true);
+pref("extensions.dataCollectionPermissions.enabled", true);
+pref("extensions.logging.enabled", false);
+pref("extensions.strictCompatibility", false);
+// Those that Mozilla found to be harmful are switched off (services.sys.mjs, askMozilla).
+pref("extensions.blocklist.enabled", true);
+// New versions, once a day, if there are extensions at all. The store learns which ones and nothing else; it knows only
+// Firefox by its number.
+pref("extensions.update.enabled", true);
+pref("extensions.update.autoUpdateDefault", true);
+pref("extensions.update.url", "https://versioncheck.addons.mozilla.org/update/VersionCheck.php?reqVersion=%REQ_VERSION%&id=%ITEM_ID%&version=%ITEM_VERSION%&appID={ec8030f7-c20a-464f-9b0e-13a3a9e97384}&appVersion=%APP_VERSION%&currentAppVersion=%CURRENT_APP_VERSION%");
+pref("extensions.update.background.url", "https://versioncheck-bg.addons.mozilla.org/update/VersionCheck.php?reqVersion=%REQ_VERSION%&id=%ITEM_ID%&version=%ITEM_VERSION%&appID={ec8030f7-c20a-464f-9b0e-13a3a9e97384}&appVersion=%APP_VERSION%&currentAppVersion=%CURRENT_APP_VERSION%");
 pref("extensions.autoDisableScopes", 15);
 
 // What Firefox sets in its interface's settings, not in the engine's.
@@ -96,6 +114,10 @@ pref("extensions.formautofill.addresses.enabled", false);
 pref("extensions.formautofill.creditCards.enabled", false);
 pref("media.autoplay.default", 1);
 pref("media.peerconnection.ice.default_address_only", true);
+
+// Every window a page opens is a tab (view.sys.mjs).
+pref("browser.link.open_newwindow", 3);
+pref("browser.link.open_newwindow.restriction", 0);
 
 // The rest of what Firefox's interface sets for the engine (its firefox.js).
 pref("browser.tabs.remote.desktopbehavior", true); // dropdowns go to the interface: to the browser
