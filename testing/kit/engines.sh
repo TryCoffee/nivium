@@ -2,7 +2,7 @@
 # Gecko and Ladybird, the engines that run as helpers (Servo: regress.sh): what each can do, in normal and private tabs.
 # usage: [WORK=dir] [B=browser] [JOBS=n] engines.sh. Exit code: how many failed.
 . "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"
-engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find held held_lady plain plain_lady back back_lady gk_size gk_size_glass size size_servo size_lady gk_storm gk_finger gk_use use use_servo use_lady lady_kept lady_private"
+engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find held held_lady plain plain_lady back back_lady gk_size gk_size_glass size size_servo size_lady gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_servo use_lady lady_kept lady_private"
 # Every run ends by quitting: killed with the browser, Gecko aborts, which counts as a crash.
 bye="ctrl 16; gone 8"
 gk_trackers() { go a gecko "until 20 11x =(blocked|LOADED)$; wait 300; $bye" $U/trackers.html; check "Gecko: trackers blocked, also in workers and frames" "$(count '=blocked')" 9; check "Gecko: other scripts load" "$(has 'jquery)=LOADED') $(has 'own script=LOADED')" "yes yes"; }
@@ -51,6 +51,16 @@ plain_in() {   # ENGINE DATA
 }
 plain() { plain_in Chromium a; plain_in Gecko a; plain_in Servo a; }
 plain_lady() { local WORK="${XDG_RUNTIME_DIR:-/tmp}/np-$BASHPID"; mkdir -p "$WORK"; configs; serve; plain_in Ladybird q; unserve; rm -rf "${WORK:?}"; }   # a short path, as in `cookies_stay`
+# Pages have the desktop's keyboard: its layout (Polish here), Num Lock and Caps Lock, also when those were on before or are pressed
+# in the page. (The probe says what a desktop would: the key, then that the lock is on.)
+keys_in() {   # ENGINE NAME DATA
+  local pad= c; for c in 71 72 73 75 76 77 79 80 81 82 83 98 55 74 78; do pad+="key $c; wait 30; "; done
+  LAYOUT=pl go "$3" "$1" "locks 16; until 20 keys loaded; wait 700; move 400 160; click; wait 200; $pad key 96; until 5 1x ^typed; key 69; locks 0; wait 100; key 71; wait 30; key 80; wait 30; key 28; until 5 2x ^typed; key 69; locks 16; wait 100; key 71; wait 30; key 80; wait 30; key 28; until 5 3x ^typed; altgr 30; wait 30; altgr 38; wait 30; locks 18; wait 50; type ab; wait 50; locks 16; wait 50; type ab; wait 50; key 28; until 5 4x ^typed; $bye" $U/keys.html
+  check "$2: numpad, its lock, and the desktop's layout" "$(grep -a '^typed' "$WORK/log" | sed 's/ heard.*//; s/^typed //' | paste -sd'|')" "7894561230,/*-+||72|ąłABab"
+  check "$2: the numpad moves without its lock" "$(grep -a '^typed' "$WORK/log" | sed -n '2s/.*heard //p')" "NumLock Home ArrowDown Enter"
+}
+keys_all() { keys_in http Chromium a; keys_in gecko Gecko a; keys_in servo Servo a; }
+keys_lady() { local WORK="${XDG_RUNTIME_DIR:-/tmp}/nn-$BASHPID"; mkdir -p "$WORK"; configs; serve; keys_in lady Ladybird q; unserve; rm -rf "${WORK:?}"; }   # a short path, as in `cookies_stay`
 # Back to a page from memory or anew: the tab has that page's title again, forward again the other's.
 back_in() {   # ENGINE DATA
   echo "swaymsg -t get_tree | grep -oE '\"name\": \"[^\"]* - Nivium\"' | cut -d'\"' -f4 >> '$WORK/log'" > "$WORK/title"
@@ -112,7 +122,7 @@ finger() {
 }
 gk_finger() { finger gecko Gecko; }; lady_finger() { local WORK="${XDG_RUNTIME_DIR:-/tmp}/nf-$BASHPID"; mkdir -p "$WORK"; configs; serve; finger lady Ladybird q; unserve; rm -rf "${WORK:?}"; }   # a short path, as in `cookies_stay`
 engines_sheet() { sheet 1100 gk_download/g1 gk_dialogs/g2 gk_dialogs/g3 gk_find/g4; mv "$WORK/sheet.png" "$WORK/engines.png"; echo "Look at $WORK/engines.png: finished download, question, open dropdown, found words marked."; }
-new="$new use_lady size_lady held_lady plain_lady back_lady gk_kept gk_private lady_kept lady_private lady_finger"
+new="$new keys_lady use_lady size_lady held_lady plain_lady back_lady gk_kept gk_private lady_kept lady_private lady_finger"
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 rm -rf "$WORK"/data-*
 together ${ONLY:-$engines_jobs}; no_crashes() { check "no crashes" "$(coredumpctl list --since "@$KIT_START" --no-pager 2>/dev/null | grep -cE 'gecko|firefox|ladybird')" 0; }; no_crashes; [ -n "$ONLY" ] || engines_sheet; echo "$fails failed, after $SECONDS s."; exit "$fails"

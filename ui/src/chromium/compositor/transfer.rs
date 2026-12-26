@@ -178,6 +178,11 @@ impl Desk {
         })
     }
 
+    /// A key, or the keyboard itself, came to one of our windows.
+    pub fn heard(&mut self, serial: u32) {
+        self.serial = Some(serial);
+    }
+
     /// A page's selection goes on the desktop.
     fn offer(&mut self, target: SelectionTarget, types: Vec<String>) {
         let Some(serial) = self.serial else { return };
@@ -501,18 +506,6 @@ impl Dispatch<wl_seat::WlSeat, ()> for State {
         }
         if c.contains(wl_seat::Capability::Pointer) && desk.pointer.is_none() {
             desk.pointer = Some(seat.get_pointer(qh, ()));
-        }
-    }
-}
-
-impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
-    fn event(s: &mut Self, _: &wl_keyboard::WlKeyboard, e: wl_keyboard::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
-        let serial = match e {
-            wl_keyboard::Event::Enter { serial, .. } | wl_keyboard::Event::Key { serial, .. } => serial,
-            _ => return,
-        };
-        if let Some(desk) = &mut s.desk {
-            desk.serial = Some(serial);
         }
     }
 }

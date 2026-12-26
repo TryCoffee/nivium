@@ -1,0 +1,5 @@
+<!doctype html><meta charset=utf-8><title>keys</title><body style="font:30px sans-serif;margin:40px"><textarea id=t rows=4 cols=40 autofocus style="font:30px sans-serif"></textarea><script>
+// What keys do in a page: Enter reports what was typed since the last one, and which keys it heard.
+const rep=s=>fetch('/log',{method:'POST',body:s,keepalive:true});let heard=[];
+t.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();rep('typed '+t.value+' heard '+heard.concat(e.code).join(' '));t.value='';heard=[]}else heard.push(e.key.length>1?e.key:e.code)});
+addEventListener('load',()=>{t.focus();rep('keys loaded')})</script>

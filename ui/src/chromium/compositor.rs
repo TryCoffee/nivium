@@ -48,6 +48,7 @@ use std::os::fd::AsRawFd;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod keyboard;
 mod transfer;
 
 /// What the rest of the engine asks of the compositor.
@@ -263,6 +264,8 @@ pub struct State {
     primary: PrimarySelectionState,
     /// Our side of the clipboard and of dragging on the desktop, while a window of the UI's is there.
     desk: Option<transfer::Desk>,
+    /// The desktop's keyboard layout and lock keys.
+    desktops: keyboard::Desktops,
     _cursor_shape: CursorShapeManagerState,
     /// Explicit sync (linux-drm-syncobj): the GPU tells us when the client's drawing is done.
     /// Without it a frame can be copied before it is drawn (seen on NVIDIA: a black page).
@@ -416,6 +419,7 @@ impl State {
                 use smithay::backend::input::KeyState;
                 let state = if pressed { KeyState::Pressed } else { KeyState::Released };
                 keyboard.input::<(), _>(self, Keycode::new(code + 8), state, serial, time, |_, _, _| FilterResult::Forward);
+                self.keep_locks();
             }
             ToCompositor::Expect(view) => self.expected.push_back(view),
             ToCompositor::Shown(window, view) => {
@@ -1404,6 +1408,7 @@ pub fn start(
                     data_device: DataDeviceState::new::<State>(&dh),
                     primary: PrimarySelectionState::new::<State>(&dh),
                     desk: None,
+                    desktops: Default::default(),
                     _cursor_shape: CursorShapeManagerState::new::<State>(&dh),
                     events,
                     start: Instant::now(),

@@ -22,6 +22,8 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   without it pages came out black about half the time on NVIDIA.
   Dropdowns and menus are Wayland popups: placed inside the page area, shown above it as their own
   desktop layers.
+- `ui/src/chromium/compositor/keyboard.rs`: gives our compositor's keyboard the desktop's layout and lock keys. Pages of
+  every engine work out from it what a key means; without it all had a US keyboard with Num Lock off (up to 0.3.1).
 - `ui/src/chromium/compositor/transfer.rs`: the clipboard, the primary selection (middle-click paste) and
   dragging between pages and other programs, in all their types (pictures, HTML, files). Our compositor stands
   in for the pages on the desktop and for the desktop towards the pages, with a seat, keyboard and pointer of
@@ -492,8 +494,8 @@ KDE's real dialogs work inside Pier's nested KWin: start `xdg-desktop-portal-kde
 `xdg-desktop-portal`, by hand there with `XDG_CURRENT_DESKTOP=KDE`, and kill both before `quit`.
 
 Script commands: `move X Y`, `click`, `type TEXT`, `key CODE`, `ctrl CODE`, `ctrlshift CODE`,
-`alt CODE`, `wait MS`, `shot FILE` (raw RGB 2560x1440), `time NAME CODE|click X Y W H` (ms from
-input to changed pixels). Codes are evdev (28 Enter, 1 Esc, 20 T, 33 F, 38 L, 51 comma).
+`alt CODE`, `altgr CODE`, `locks N` (lock keys that are on: 2 Caps Lock, 16 Num Lock), `wait MS`, `shot FILE` (raw RGB 2560x1440), `time NAME CODE|click X Y W H` (ms from
+input to changed pixels). `LAYOUT=pl` gives the test desktop that keyboard layout. Codes are evdev (28 Enter, 1 Esc, 20 T, 33 F, 38 L, 51 comma).
 
 ## Measured (2026-12-14, headless 2560x1440 at 180 Hz)
 
