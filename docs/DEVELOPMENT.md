@@ -374,14 +374,19 @@ the other when it is built on another system; start-up takes as long as with the
 that come with macOS, not the user's (`IsFromSystem` in `platform/fingerprint.cc`). The graphics card stays what it
 is: Macs have few, and nothing else fits them.
 
-Test on the Mac: `testing/mac/buttons.sh APP` (close, minimise and zoom clicks, closing, quitting).
+Test on the Mac: `testing/mac/buttons.sh APP` (close, minimise and zoom clicks, closing, quitting) and
+`testing/mac/drive.sh APP "steps" ADDRESS` (clicks, keys, wheel and pictures of the window, in any engine; it says what
+it can do). Behind the lock screen a single new frame can show up to two seconds late; the browser has drawn it.
+
+The Mac has keys of its own (`shortcut_for` in `main.rs`): ⌘[ and ⌘] go back and forward, ⌘⌥← and ⌘⌥→ or ⇧⌘[ and ⇧⌘]
+switch tabs, ⌘Y is the history. ⌘H stays the system's, and Option belongs to text.
 
 ### macOS: the other engines, the disk image
 
 On the Mac, in this order; `bundle.sh` puts in what it finds and signs it for this computer only:
 
 ```
-engines/gecko/layout.sh target/gecko                      # Mozilla's own build, our layer
+engines/gecko/layout-mac.sh target-pkg/gecko/mac          # Mozilla's own build, our layer
 packaging/ladybird/mac.sh SOURCE                          # from a finished build of the fork (`Meta/ladybird.py build`)
 CARGO_TARGET_DIR=engines/servo/target-dev cargo build --release --manifest-path engines/servo/Cargo.toml
 cargo build --release && packaging/macos/bundle.sh OUT    # OUT/Nivium.app
