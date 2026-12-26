@@ -1,0 +1,2 @@
+<!doctype html><meta charset=utf-8><title>size</title><style>html,body{height:100%;margin:0;background:#0a0}</style><script>
+const tell=w=>navigator.sendBeacon('/log',`${w} ${location.search.slice(1)} ${innerWidth}x${innerHeight}`);tell('start');setTimeout(()=>tell('size'),1500);onresize=()=>tell('resized')</script>

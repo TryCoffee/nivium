@@ -1,0 +1,6 @@
+<!doctype html><meta charset=utf-8><title>use</title><style>body{font:20px sans-serif;margin:0;height:9000px;background:linear-gradient(#cfe,#36c)}div{position:sticky;top:0;padding:30px}input,select,button{font:inherit}</style>
+<div><input id=i autofocus size=30> <button id=b>button</button> <select id=s><option>one<option>two<option>three</select> <b id=n></b></div><script>
+const me=location.search.slice(1)||'0',tell=t=>navigator.sendBeacon('/log',`use ${me} ${t}`);let y=0;document.title='use '+me;n.textContent=me
+i.oninput=()=>tell('typed '+i.value);b.onclick=()=>tell('clicked');s.onchange=()=>tell('chosen '+s.value)
+onscroll=()=>{clearTimeout(y);y=setTimeout(()=>tell('scrolled '+(scrollY>100)),150)};document.onvisibilitychange=()=>tell(document.visibilityState);oncontextmenu=()=>tell('menu')
+onresize=()=>tell(`resized ${innerWidth}x${innerHeight}`);onload=()=>tell(`there ${innerWidth}x${innerHeight}`)</script>

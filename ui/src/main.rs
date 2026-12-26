@@ -531,6 +531,8 @@ pub struct Browser {
     scale: f32,
     /// The page has the keyboard (clicked into); keys no field took go to it.
     page_focused: bool,
+    /// The page got the keyboard without a click on it: no field of ours may keep it (`settle`).
+    entered: bool,
     /// The address bar was just asked to take the keyboard (Ctrl+L): keys typed before it has it
     /// are its. `Some(false)` until the first one, which replaces the selected address.
     address_pending: Option<bool>,
@@ -919,9 +921,8 @@ impl App {
             Message::In(id, message) => self.in_window(id, *message),
             message => self.handle(message),
         };
-        for w in self.windows.values_mut() {
-            w.settle(&mut self.shared);
-        }
+        let settled: Vec<_> = self.windows.values_mut().filter_map(|w| w.settle(&mut self.shared)).collect();
+        let task = if settled.is_empty() { task } else { Task::batch(std::iter::once(task).chain(settled)) };
         if key {
             direct::arrived();
         }
@@ -1546,6 +1547,7 @@ impl Browser {
             grip_held: None,
             scale: 1.0,
             page_focused: false,
+            entered: false,
             #[cfg(not(target_os = "linux"))]
             editing_was: false,
             address_pending: None,
@@ -1785,6 +1787,14 @@ impl Browser {
         self.editing = None;
         self.popup = None;
         self.find = None;
+        // Typing goes on in the tab shown now, without a click on its page.
+        if self.tab().page == Page::Web {
+            self.enter_page();
+            // Ctrl, if it is still held from Ctrl+Tab, counts for the next key.
+            for code in direct::held_modifiers() {
+                self.page_input(app, engine::Input::Key { code, pressed: true });
+            }
+        }
     }
 
     /// The user closes a tab: its page may object.
@@ -1941,6 +1951,9 @@ impl Browser {
         self.load(app, self.active, url, wanted);
         self.editing = None;
         self.popup = None;
+        if self.tab().page == Page::Web {
+            self.enter_page();
+        }
         Task::none()
     }
 
@@ -2092,13 +2105,20 @@ impl Browser {
         Task::batch([self.focus(ADDRESS), self.select_all(ADDRESS)])
     }
 
-    /// After every message: what this window's page may get directly, and what lies over it.
-    fn settle(&mut self, app: &mut Shared) {
+    /// The page on screen has the keyboard from now on, as after a click on it.
+    fn enter_page(&mut self) {
+        (self.page_focused, self.entered) = (true, true);
+    }
+
+    /// After every message: what this window's page may get directly, and what lies over it. What is left to do
+    /// where a page has just got the keyboard.
+    fn settle(&mut self, app: &mut Shared) -> Option<Task<Message>> {
         // Open as long as something is done with them, wherever the pointer goes meanwhile.
         let busy = self.dragging.is_some() || self.tab_menu.is_some() || direct::RESIZING.load(std::sync::atomic::Ordering::Relaxed);
         self.side_open = app.settings.side_tabs && app.settings.side_slim && !self.fullscreen && (self.side_hovered || self.side_open && busy);
         self.side_over = self.side_open || self.side_over && motion::on() && app.settings.side_slim && app.settings.side_tabs && !self.fullscreen;
-        let Some(tab) = self.tabs.get(self.active) else { return };
+        let entered = std::mem::take(&mut self.entered) && self.page_focused;
+        let tab = self.tabs.get(self.active)?;
         let page = tab.view.filter(|_| tab.page == Page::Web && tab.crashed.is_none() && tab.engine.available());
         let ready = page.filter(|_| self.waiting.is_none());
         let drawn = tab.menu.is_some() || tab.dialog.is_some() || tab.plain.is_some();
@@ -2126,12 +2146,16 @@ impl Browser {
         if self.asking.map(|a| a.0) != front {
             self.asking = front.map(|id| (id, std::time::Instant::now()));
         }
+        // A question's own field keeps it.
+        let entered = entered && tab.dialog.is_none();
         if covered != self.covered {
             self.covered = covered;
             if let Some(c) = chromium::get() {
                 c.beneath(self.id, covered);
             }
         }
+        // Focusing no field takes the keyboard from ours.
+        entered.then(|| Task::batch([self.focus("no-field"), self.read_clipboard()]))
     }
 
     fn handle(&mut self, app: &mut Shared, message: Message) -> Task<Message> {
@@ -2589,13 +2613,7 @@ impl Browser {
                 };
                 let url = address::resolve(&text, app.settings.search);
                 if !url.is_empty() {
-                    let task = self.navigate(app, url);
-                    if self.tab().page == Page::Web {
-                        // The page has the keyboard now: focusing no field takes it from ours.
-                        self.page_focused = true;
-                        return Task::batch([task, self.focus("no-field"), self.read_clipboard()]);
-                    }
-                    return task;
+                    return self.navigate(app, url);
                 }
             }
             Message::Navigate(url) => return self.navigate(app, url),

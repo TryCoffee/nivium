@@ -52,7 +52,23 @@ static void counted(Class c, SEL which) {
   IMP now = imp_implementationWithBlock(^(id me, NSEvent *e) { arrived++; was(me, which, e); });
   if (!class_addMethod(c, which, now, method_getTypeEncoding(m))) method_setImplementation(m, now);
 }
+// Shift, Ctrl, Option or Command going down or up, as a keyboard says it: without its release a page takes it for held.
+static void modifiers(NSUInteger f, BOOL down) {
+  const struct { NSUInteger flag; unsigned short code; } all[] = { { NSEventModifierFlagShift, 56 }, { NSEventModifierFlagControl, 59 }, { NSEventModifierFlagOption, 58 }, { NSEventModifierFlagCommand, 55 } };
+  NSUInteger now = down ? 0 : f;
+  for (int i = 0; i < 4; i++) {
+    if (!(f & all[i].flag)) continue;
+    now ^= all[i].flag; unsigned short code = all[i].code; NSUInteger held = now;
+    onMain(^{
+      NSEvent *e = [NSEvent keyEventWithType:NSEventTypeFlagsChanged location:NSZeroPoint modifierFlags:held timestamp:NSProcessInfo.processInfo.systemUptime
+                                windowNumber:ours().windowNumber context:nil characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:code];
+      if (NSApp.keyWindow) [NSApp sendEvent:e]; else [ours().contentView flagsChanged:e];
+    });
+    usleep(15000);
+  }
+}
 static void key(unsigned short code, NSUInteger f, NSString *text, NSString *plain) {
+  modifiers(f, YES);
   for (int up = 0; up < 2; up++) {
     onMain(^{
       NSEvent *e = [NSEvent keyEventWithType:up ? NSEventTypeKeyUp : NSEventTypeKeyDown location:NSZeroPoint modifierFlags:f timestamp:NSProcessInfo.processInfo.systemUptime
@@ -65,6 +81,7 @@ static void key(unsigned short code, NSUInteger f, NSString *text, NSString *pla
     });
     usleep(15000);
   }
+  modifiers(f, NO);
 }
 static unsigned short codeOf(unichar c) {
   static const char *rows = "asdfhgzxcv\0bqweryt123465=97-80]ou[ip\0lj'k;\\,/nm.\0 `";

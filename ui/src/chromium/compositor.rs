@@ -328,6 +328,10 @@ impl State {
     fn map(&mut self, view: ViewId, toplevel: ToplevelSurface) {
         self.output.enter(toplevel.wl_surface());
         self.configure(&toplevel, view);
+        // It was answered before we knew whose it is, without a size: the page would keep one of its own.
+        if toplevel.is_initial_configure_sent() {
+            toplevel.send_pending_configure();
+        }
         self.windows.insert(view, Window { toplevel, page: None, painted: None, answered: None, layer: Layer::new(), popups: vec![] });
         if self.active.is_none() || self.active == Some(view) {
             self.active = Some(view);
@@ -1121,6 +1125,17 @@ impl XdgShellHandler for State {
         }
         // Which it is shows at its first commit, by its name.
         self.unmapped.push(surface);
+    }
+
+    /// Gecko names a page's window right after its first commit. Not only at the next one: by then it has drawn the
+    /// page in the wrong size.
+    fn app_id_changed(&mut self, surface: ToplevelSurface) {
+        if let Some(view) = view_of(surface.wl_surface())
+            && let Some(i) = self.unmapped.iter().position(|t| *t == surface)
+        {
+            let toplevel = self.unmapped.remove(i);
+            self.map(view, toplevel);
+        }
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {

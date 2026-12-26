@@ -16,7 +16,7 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   `compositor.rs`, our own small Wayland compositor (Smithay). `desktop.rs` hands its finished
   frames to the desktop as they are, as a layer (subsurface) on top of our window: no copy, no UI
   redraw. Each window of ours shows one page; a page whose tab moves to another window simply goes on
-  there. Keys go to the page of the window the desktop gave the keyboard. While a menu of ours or the find bar is open, the page goes beneath the window and the UI
+  there. Keys go to the page of the window the desktop gave the keyboard, also right after a tab switch (`enter_page`). While a menu of ours or the find bar is open, the page goes beneath the window and the UI
   leaves a transparent hole for it. The desktop's display times go back to Chromium. Windows are matched to tabs in the
   order they are asked for. Frames wait for Chromium's GPU work (explicit sync, linux-drm-syncobj):
   without it pages came out black about half the time on NVIDIA.
@@ -98,6 +98,8 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   starts `browser-gecko` locked in (`confined.rs`); Gecko's own sandbox works inside that.
   - Each view is a bare chrome window with a `<browser>` in it, app id `browser-view-N`. `hidechrome` is needed:
     GTK's invisible title bar otherwise moves every click down by 47 pixels.
+  - It gets that id only after its first commit, which our compositor answers without a size. The size goes out as soon as
+    the id is there (`app_id_changed`); else the page keeps Gecko's own until something else changes it.
   - Messages come through a worker that calls `read` itself: the engine's own streams wait until 32 KB are there.
     They go out through a pipe of their own (3), as pages can print.
   - **Trackers:** Gecko has a blocker of its own (Brave's `adblock` crate, as ours) that takes our `combined.txt` under
@@ -457,7 +459,8 @@ published (yet).
   kit stops everything at the first driver error. It waits while a game runs (`FORCE=1` does not), at nice 10.
   Each script also runs alone. `film.sh`: eight shots of a movement.
 - `upgrade.sh OLD NEW`: a profile made by one version works in a newer one.
-- `engines.sh`: what the helper engines Gecko and Ladybird can do, in normal and private tabs.
+- `engines.sh`: what the helper engines Gecko and Ladybird can do, in normal and private tabs; in every engine the size of
+  pages, and everyday use of several tabs.
 - `fingerprint.sh`: what sites can tell this computer by (`ENGINE=Servo` or `Gecko` for those). `foreign.sh ENGINE`:
   cookies and storage of sites embedded in a page. `quit.sh`: how long quitting takes. `speedometer.sh ROUNDS NAME=BROWSER...`: scores, taking turns.
 

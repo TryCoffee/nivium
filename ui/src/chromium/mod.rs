@@ -53,10 +53,12 @@ type Events = Arc<Mutex<Option<mpsc::UnboundedSender<(ViewId, Event)>>>>;
 
 static CHROMIUM: OnceLock<Chromium> = OnceLock::new();
 
-/// Browsers (CEF's) that exist: ours and Chromium's own. CEF must not shut down before all are gone.
 /// Chromium is shutting down: no new requests of ours (starting one then crashes it).
 static ENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The size the last page was told, width << 32 | height.
+static LAST_SIZE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Browsers (CEF's) that exist: ours and Chromium's own. CEF must not shut down before all are gone.
 static ALIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static FAILURE: OnceLock<String> = OnceLock::new();
 
@@ -1501,10 +1503,12 @@ wrap_window_delegate! {
             RuntimeStyle::CHROME
         }
 
-        // The bindings' defaults for what a delegate leaves out are zeros.
-        #[cfg(not(target_os = "linux"))]
+        // On Linux as large as the last page was: ours tells the true size a moment later, but by then the page may
+        // have begun to lay itself out.
         fn initial_bounds(&self, _window: Option<&mut cef::Window>) -> Rect {
-            Rect { x: 0, y: 0, width: 800, height: 600 }
+            let last = if cfg!(target_os = "linux") { LAST_SIZE.load(std::sync::atomic::Ordering::Relaxed) } else { 0 };
+            let (width, height) = if last == 0 { (800, 600) } else { ((last >> 32) as i32, last as u32 as i32) };
+            Rect { x: 0, y: 0, width, height }
         }
 
         // A click on a page while our window has the keyboard is a click on the page, not only the
@@ -1664,7 +1668,10 @@ impl Chromium {
     pub fn compose(&self, view: ViewId, command: &Command) -> bool {
         let comp = |m| self.compositor.send(m);
         match command {
-            Command::Resize { width, height } => comp(ToCompositor::Size(view, *width, *height)),
+            Command::Resize { width, height } => {
+                LAST_SIZE.store((*width as u64) << 32 | *height as u64, std::sync::atomic::Ordering::Relaxed);
+                comp(ToCompositor::Size(view, *width, *height))
+            }
             Command::Visible(Some(window)) => comp(ToCompositor::Shown(*window, view)),
             Command::Visible(None) | Command::DismissPopups => comp(ToCompositor::Dismiss(view)),
             Command::Input(input) => {

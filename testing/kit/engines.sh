@@ -2,7 +2,7 @@
 # Gecko and Ladybird, the engines that run as helpers (Servo: regress.sh): what each can do, in normal and private tabs.
 # usage: [WORK=dir] [B=browser] [JOBS=n] engines.sh. Exit code: how many failed.
 . "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"
-engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find held held_lady plain plain_lady back back_lady lady_kept lady_private"
+engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find held held_lady plain plain_lady back back_lady gk_size gk_size_glass size size_servo size_lady gk_storm gk_use use use_servo use_lady lady_kept lady_private"
 # Every run ends by quitting: killed with the browser, Gecko aborts, which counts as a crash.
 bye="ctrl 16; gone 8"
 gk_trackers() { go a gecko "until 20 11x =(blocked|LOADED)$; wait 300; $bye" $U/trackers.html; check "Gecko: trackers blocked, also in workers and frames" "$(count '=blocked')" 9; check "Gecko: other scripts load" "$(has 'jquery)=LOADED') $(has 'own script=LOADED')" "yes yes"; }
@@ -60,8 +60,43 @@ back_in() {   # ENGINE DATA
 }
 back() { back_in Chromium a; back_in Gecko a; back_in Servo a; }
 back_lady() { local WORK="${XDG_RUNTIME_DIR:-/tmp}/nb-$BASHPID"; mkdir -p "$WORK"; configs; serve; back_in Ladybird q; unserve; rm -rf "${WORK:?}"; }   # a short path, as in `cookies_stay`
+# A page fills its area at once: in the first tab, in new ones (the window is as large as it gets, so nothing tells the
+# size a second time) and in a tab that changes its engine, with True glass, too.
+size_in() {   # ENGINE DATA [SETTINGS]
+  local other=Chromium; [ "$1" = Chromium ] && other=Gecko
+  config size "https_only = false\ndefault_engine = \"$1\"\n${3:-}[site_engines]\n\"127.0.0.1\" = \"$other\"\n"
+  local own=$U/size.html away=http://127.0.0.1:$PORT/size.html
+  go "$2" size "until 20 ^size 1; ctrl 20; wait 400; type $own?2; key 28; until 20 ^size 2; wait 300; shot @/size-$1.raw; ctrl 38; wait 200; type $away?3; key 28; until 20 ^size 3; ctrl 38; wait 200; type $own?4; key 28; until 20 ^size 4; $bye" "$own?1"
+  check "$1: pages fill their area${3:+, True glass}: first tab, new tab, other engine, back" "$(grep -aoE '^size [0-9] .*' "$WORK/log" | cut -d' ' -f3 | sort | uniq -c | awk '{print $1}')" 4
+  check "$1: and new tabs start in it${3:+, True glass}" "$(grep -aoE '^(start [234]|size 1) .*' "$WORK/log" | cut -d' ' -f3 | sort | uniq -c | awk '{print $1}')" 4
+}
+size() { size_in Chromium a; }; size_servo() { size_in Servo a; }
+gk_size() { size_in Gecko a; }; gk_size_glass() { size_in Gecko a "glass = true\n"; }
+size_lady() { local WORK="${XDG_RUNTIME_DIR:-/tmp}/ns-$BASHPID"; mkdir -p "$WORK"; configs; serve; size_in Ladybird q; unserve; rm -rf "${WORK:?}"; }   # a short path, as in `cookies_stay`
+# Everyday use of several tabs: what is typed, clicked and scrolled reaches the tab on screen, after switching, closing,
+# reopening and loading anew.
+use_in() {   # ENGINE DATA
+  config use "https_only = false\ndefault_engine = \"$1\"\n"; local u=$U/use.html in=
+  [ "$1" = Servo ] && in="move 120 137; click; wait 300; "   # it does not know `autofocus`
+  go "$2" use "until 20 ^use 1 there; wait 500; ${in}type one; until 5 ^use 1 typed one; ctrl 20; wait 400; type $u?2; key 28; until 15 ^use 2 there; wait 500; ${in}type two; until 5 ^use 2 typed two; ctrl 20; wait 400; type $u?3; key 28; until 15 ^use 3 there; wait 500; ${in}type three; until 5 ^use 3 typed three; ctrl 15; wait 500; type x; until 5 ^use 1 typed onex; ctrlshift 15; wait 500; type y; until 5 ^use 3 typed threey; move 1200 900; scroll 20; until 5 ^use 3 scrolled true; shot @/use-$1.raw; ctrl 17; wait 700; type z; until 5 ^use [12] typed (onex|two)z; ctrlshift 20; until 15 2x ^use 3 there; wait 700; ${in}type again; until 5 ^use 3 typed again; ctrl 19; until 15 3x ^use 3 there; wait 700; move 120 137; click; type last; until 5 ^use 3 typed .*last; $bye" "$u?1"
+  check "$1: typing, scrolling, switching, closing, reopening and reloading with several tabs" "$(grep -aE '^use (1 typed one|2 typed two|3 typed three|1 typed onex|3 typed threey|3 scrolled true|[12] typed (onex|two)z|3 typed again|3 typed .*last)$' "$WORK/log" | sort -u | wc -l)" 9
+}
+gk_use() { use_in Gecko a; }; use() { use_in Chromium a; }; use_servo() { use_in Servo a; }
+use_lady() { local WORK="${XDG_RUNTIME_DIR:-/tmp}/nu-$BASHPID"; mkdir -p "$WORK"; configs; serve; use_in Ladybird q; unserve; rm -rf "${WORK:?}"; }   # a short path, as in `cookies_stay`
+# Many tabs opened, switched and closed in haste while the window changes its size: the page on screen still fills its area,
+# takes typing, and nothing has crashed or been left behind.
+storm_in() {   # ENGINE DATA
+  config storm "https_only = false\ndefault_engine = \"$1\"\n"; local u=$U/use.html s="until 20 ^use 1 there" i
+  window 1500 900; echo "swaymsg \"[pid=\$(cat '$WORK/pid')] floating disable\" > /dev/null" > "$WORK/large"
+  for i in 2 3 4 5 6 7 8; do s="$s; ctrl 20; wait 150; type $u?$i; key 28; wait 200"; done
+  s="$s; until 20 ^use 8 there"; for i in 1 2 3 4 5 6; do s="$s; ctrl 15; wait 60; ctrl 15; do @/window-1500-900; wait 60; ctrlshift 15; do @/large; ctrl 15; wait 40"; done
+  s="$s; ctrl 17; wait 40; ctrl 17; wait 40; ctrl 17; wait 40; ctrl 2; wait 1500; type still; until 8 ^use 1 typed still; wait 500; shot @/storm-$1.raw"
+  go "$2" storm "$s; $bye" "$u?1"
+  check "$1: many tabs in haste: typing arrives, the page fills the window" "$(has 'use 1 typed still') $(python3 "$K/screen.py" colour "$WORK/storm-$1.raw" 2400 1300 | grep -cv ffffff) $(wc -l < "$WORK/left") left" "yes 1 0 left"
+}
+gk_storm() { storm_in Gecko a; }
 engines_sheet() { sheet 1100 gk_download/g1 gk_dialogs/g2 gk_dialogs/g3 gk_find/g4; mv "$WORK/sheet.png" "$WORK/engines.png"; echo "Look at $WORK/engines.png: finished download, question, open dropdown, found words marked."; }
-new="$new held_lady plain_lady back_lady gk_kept gk_private lady_kept lady_private"
+new="$new use_lady size_lady held_lady plain_lady back_lady gk_kept gk_private lady_kept lady_private"
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 rm -rf "$WORK"/data-*
 together ${ONLY:-$engines_jobs}; no_crashes() { check "no crashes" "$(coredumpctl list --since "@$KIT_START" --no-pager 2>/dev/null | grep -cE 'gecko|firefox|ladybird')" 0; }; no_crashes; [ -n "$ONLY" ] || engines_sheet; echo "$fails failed, after $SECONDS s."; exit "$fails"
