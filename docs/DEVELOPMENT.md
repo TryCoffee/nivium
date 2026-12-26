@@ -254,6 +254,8 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   time dies within seconds without the fix (iced-rs/iced#3562 has one). wgpu 31 is said to have it fixed: delete the
   folder and `[patch]` in `Cargo.toml` once iced uses that, after trying the same again. A new iced revision needs the
   folder made anew.
+- `vendor/wgpu-hal/`: for Windows only: our picture is handed to DirectComposition on a surface of its own that lies above
+  the pages, with see-through parts where a page is. DX12 only there.
 - `ui/src/style.rs`, `ui/src/icons.rs` (icons drawn for this project), `ui/src/settings.rs`
   (`$XDG_CONFIG_HOME/browser/settings.toml`), `ui/src/address.rs` (what typed text becomes).
 
@@ -337,7 +339,7 @@ match the patch), `start.sh compile`, wait until `progress.log` says `compile ex
 ours that Chromium calls through a pointer need `NO_SANITIZE("cfi-icall")` at the call, else it stops with
 SIGILL.
 
-160.0.8195.83 (CEF itself still names an older release; three of its patch hunks are redone for it) with H.264/AAC, our protection from fingerprinting (below) and Chrome's own speed profiles
+160.0.8195.86 (CEF itself still names an older release; three of its patch hunks are redone for it) with H.264/AAC, our protection from fingerprinting (below) and Chrome's own speed profiles
 (PGO), which Arch leaves out. Together with the newer version that is worth 29 % in Speedometer 3.1: 12.7
 against 9.8 with Arch's 158 (2026-12-15, three runs each in turns).
 
@@ -350,8 +352,15 @@ engines/cef/pack.sh            # dist-fp/..., the DIR for setup-cef.sh
 A full build takes 2 h 42 min on 16 threads and 130 GB of disk. `libcef.so` keeps its function names, for
 `gdb`.
 
-For macOS (Apple's chips), also on Linux: the macOS SDK from Xcode first (where: `build.sh`; Apple does not
-allow passing it on), then
+One file changed, but everything would be compiled anew (the tools were unpacked again, so all looks older)? Take its
+command from `ninja -t commands`, compile it alone, and link `libcef.so` with it by the last link command: minutes, not hours.
+
+The patch also takes out CEF's `SetBackgroundVisible(false)`: pages that name no background were see-through, so black text
+stood on our dark window. Now they are white, or dark if they ask for that (`color-scheme`), as in Chrome. Where the official
+CEF is used (Windows), `background.js` stands in.
+
+For macOS (Apple's chips), also on Linux: the macOS SDK from Xcode first (into `mac-sdk/` in the build folder: `build.sh`
+copies it to its place, as every update of the source clears that; Apple does not allow passing it on), then
 
 ```
 engines/cef/start.sh fetch-mac     # what Chromium needs besides, after `fetch`
@@ -366,6 +375,40 @@ that come with macOS, not the user's (`IsFromSystem` in `platform/fingerprint.cc
 is: Macs have few, and nothing else fits them.
 
 Test on the Mac: `testing/mac/buttons.sh APP` (close, minimise and zoom clicks, closing, quitting).
+
+### macOS: the other engines, the disk image
+
+On the Mac, in this order; `bundle.sh` puts in what it finds and signs it for this computer only:
+
+```
+engines/gecko/layout.sh target/gecko                      # Mozilla's own build, our layer
+packaging/ladybird/mac.sh SOURCE                          # from a finished build of the fork (`Meta/ladybird.py build`)
+CARGO_TARGET_DIR=engines/servo/target-dev cargo build --release --manifest-path engines/servo/Cargo.toml
+cargo build --release && packaging/macos/bundle.sh OUT    # OUT/Nivium.app
+packaging/macos/dmg.sh OUT/Nivium.app Nivium.dmg
+```
+
+The helpers draw into IOSurfaces, which the browser shows in a layer beneath its own picture. Not signed by a developer
+account: whoever downloads it has to allow it once in System Settings (docs/INSTALL.md).
+
+### Windows (being tested)
+
+Built on Linux with `cargo-xwin`, against the official CEF: Chromium only, without our engine patches (no H.264, no
+protection from fingerprinting, no script for YouTube's ads).
+
+```
+RUSTFLAGS="-C target-feature=+crt-static" cargo xwin build --release --target x86_64-pc-windows-msvc \
+    -p browser --features library --example nivium
+packaging/windows/package.sh nivium.dll CEF_DIR OUT       # the program's folder and a zip
+ISCC.exe /DVersion=X nivium.iss                           # in OUT, on Windows: the installer (Inno Setup)
+```
+
+- The program is a library: Chromium's sandbox needs the browser and page processes to be the same starter, so CEF's
+  `bootstrap.exe` is our `Nivium.exe` (`brand.mjs` gives it our icon and name) and loads `Nivium.dll` (`RunWinMain`).
+- Pages are child windows of ours (`chromium/win.rs`); our picture lies above them by DirectComposition. Extension popups are
+  Chromium's own windows, caught as they are made and kept under our button.
+- Windows locks files for reading, too: what a second start reads lies in `lock.note`, beside the lock.
+- Data: `%LOCALAPPDATA%\Nivium`. The key of saved passwords is sealed by Windows for the user (DPAPI).
 
 ### Protection from fingerprinting
 
@@ -453,4 +496,7 @@ In a real page, after that fix, runs interleaved:
 - Location, clicks on a page's notifications (they show as "Chromium"), resuming downloads after a restart. Servo's pages are not asked about unsaved changes, nor do they drag to or from other programs. Clearing data without closing; folders for
   bookmarks (imported ones lose theirs); cursors that are a page's own picture (the arrow stands in).
 - Display scaling other than 1.
-- Linux/Wayland only. Data: `$XDG_DATA_HOME/browser/chromium`.
+- Gecko: link tracking codes stay in addresses, `mailto:` and other programs' links do nothing, logins that the server
+  itself asks for (HTTP), camera, microphone, location and notifications are refused; no extensions, saved passwords, printing.
+- macOS: input methods and dead keys in the helper engines. Windows: every engine but Chromium, our own CEF.
+- Linux: Wayland only. Data: `$XDG_DATA_HOME/browser/chromium` (macOS: `~/Library/Application Support/browser`).
