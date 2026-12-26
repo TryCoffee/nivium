@@ -6,3 +6,13 @@ category l10n-registry 5-nivium resource://nivium/localization/{locale}/
 category webextension-modules nivium chrome://nivium/content/ext/nivium.json
 category webextension-scripts c-nivium chrome://nivium/content/ext/base.js
 category webextension-scripts-addon nivium chrome://nivium/content/ext/child.js
+content devtools tools/content/
+content devtools-startup tools/startup/
+content devtools-jsonview-styles tools/modules/devtools/client/jsonview/css/ contentaccessible=yes
+skin devtools classic/1.0 tools/skin/
+locale devtools en-US tools/locale/client/
+locale devtools-shared en-US tools/locale/shared/
+resource devtools tools/modules/devtools/
+resource devtools-highlighter-styles resource://devtools/server/actors/highlighters/css/ contentaccessible=yes
+resource devtools-shared-images resource://devtools/shared/images/ contentaccessible=true
+category l10n-registry 6-tools resource://nivium/tools/l10n/{locale}/

@@ -2,6 +2,7 @@
 
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
+  ContentDOMReference: "resource://gre/modules/ContentDOMReference.sys.mjs",
   BrowserUtils: "resource://gre/modules/BrowserUtils.sys.mjs",
   SelectionUtils: "resource://gre/modules/SelectionUtils.sys.mjs",
 });
@@ -110,7 +111,7 @@ export class NiviumPageChild extends JSWindowActorChild {
       at: [event.screenX * window.devicePixelRatio, event.screenY * window.devicePixelRatio],
       link: link && this.#may(link) ? link : null,
       image: image && this.#may(image) ? image : null,
-      editable, selected: !!text,
+      editable, selected: !!text, element: lazy.ContentDOMReference.get(target),
       // What extensions with entries of their own go by (ext/menus.js).
       about: {
         editable, password, media, link: link || null, linkText: node?.textContent?.trim().slice(0, 1000) ?? "", source: media ? target.currentSrc || target.src : null,

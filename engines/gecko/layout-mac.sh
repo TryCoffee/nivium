@@ -10,7 +10,7 @@ cache=${GECKO_CACHE:-$here/../../target-pkg/gecko}; mkdir -p "$cache"; dmg=$cach
 [ -f "$dmg" ] || curl -sSfL -o "$dmg" "https://ftp.mozilla.org/pub/firefox/releases/$VERSION/mac/en-US/Firefox%20$VERSION.dmg"
 echo "$SHA256  $dmg" | shasum -a 256 -c - > /dev/null
 app=$out/Gecko.app
-if [ "$(cat "$out/VERSION" 2>/dev/null)" != "$VERSION" ] || [ ! -d "$out/parts" ]; then
+if [ "$(cat "$out/VERSION" 2>/dev/null)" != "$VERSION" ] || [ ! -d "$out/parts/tools" ]; then
   rm -rf "${app:?}"; mount=$(mktemp -d)
   hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mount" "$dmg"
   ditto --arch arm64 "$mount/Firefox.app" "$app"
@@ -32,6 +32,7 @@ fi
 layer=$app/Contents/Resources/nivium
 rm -rf "$layer"; cp -R "$here/app" "$layer"
 cp -R "$out/parts" "$layer/content/firefox"
+mv "$layer/content/firefox/tools" "$layer/tools"; mv "$layer/tools/tools.js" "$layer/defaults/preferences/"
 mkdir "$layer/defaults/settings"; mv "$layer/content/firefox/blocked" "$layer/defaults/settings/blocklists"
 cp "$here/../../ui/src/chromium/"{hide,logins}.js "$layer/content/"
 cp "$here/system/mac.js" "$layer/defaults/preferences/system.js"

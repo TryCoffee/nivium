@@ -9,6 +9,19 @@ parts() {
     "$theirs/schemas/commands.json=$2/parts/schemas/" "$theirs/schemas/menus.json=$2/parts/schemas/" "$theirs/schemas/menus_child.json=$2/parts/schemas/" \
     "$theirs/schemas/tabs.json=$2/parts/schemas/" "$theirs/schemas/windows.json=$2/parts/schemas/" \
     "defaults/settings/blocklists/addons-bloomfilters*=$2/parts/blocked/"
+  tools "$1" "$2/parts/tools"
+}
+
+# Firefox's developer tools, as they are, with their settings.
+tools() {
+  local at=chrome/en-US/locale/en-US/devtools; mkdir -p "$2"
+  python3 -I "$here/jar.py" "$1/browser/omni.ja" "chrome/devtools/**=$2/" "chrome/devtools-startup/content/DevToolsShim.sys.mjs=$2/startup/" "$at/client/**=$2/locale/client/" "$at/shared/**=$2/locale/shared/" \
+    "localization/en-US/devtools/**=$2/l10n/en-US/devtools/" "modules/AboutDevToolsToolboxRegistration.sys.mjs=$2/about.sys.mjs" "defaults/preferences/*=$2/settings/"
+  python3 -I -c 'import re, sys
+for file in sys.argv[1:]:
+    for setting in re.findall(r"^ *(pref\(.*?\);)", open(file).read(), re.M | re.S):
+        if setting.startswith("pref(\"devtools."): print(setting)' "$2/settings/"*.js > "$2/tools.js"
+  rm -r "$2/settings"
 }
 
 # number LAYER VERSION: gives our layer the engine's version, which extensions and their store go by, and a build number that

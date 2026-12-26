@@ -672,6 +672,7 @@ impl Remotes {
             Command::Zoom(zoom) => ToHelper::Zoom(v, zoom),
             Command::Print => ToHelper::Print(v),
             Command::Save => ToHelper::Save(v),
+            Command::DevTools if gecko => ToHelper::Tools(v),
             Command::AskClose => ToHelper::AskClose(v),
             Command::Visible(on) => ToHelper::Visible(v, on.is_some()),
             Command::Pick(id, item) => ToHelper::Picked { view: v, id, item },

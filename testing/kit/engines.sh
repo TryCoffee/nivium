@@ -2,7 +2,7 @@
 # Gecko and Ladybird, the engines that run as helpers: what each can do, in normal and private tabs.
 # usage: [WORK=dir] [B=browser] [JOBS=n] engines.sh. Exit code: how many failed.
 . "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"
-engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_address gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find gk_signin gk_password gk_media gk_media_frame gk_notify gk_login gk_print gk_save visits gk_again still_chromium still_gecko outside gk_outside gk_certificate gk_extension held held_lady plain plain_lady back back_lady gk_size gk_size_glass size size_lady gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_lady lady_kept lady_private"
+engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_address gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find gk_signin gk_password gk_media gk_media_frame gk_notify gk_login gk_print gk_save gk_tools visits gk_again still_chromium still_gecko outside gk_outside gk_certificate gk_extension held held_lady plain plain_lady back back_lady gk_size gk_size_glass size size_lady gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_lady lady_kept lady_private"
 # Every run ends by quitting: killed with the browser, Gecko aborts, which counts as a crash.
 bye="ctrl 16; gone 8"
 gk_trackers() { go a gecko "until 20 11x =(blocked|LOADED)$; wait 300; $bye" $U/trackers.html; check "Gecko: trackers blocked, also in workers and frames" "$(count '=blocked')" 9; check "Gecko: other scripts load" "$(has 'jquery)=LOADED') $(has 'own script=LOADED')" "yes yes"; }
@@ -113,6 +113,23 @@ gk_save() {   # with what belongs to it; not if the page wants the key, or the u
   go a gecko "until 20 ^save loaded; wait 900; move 300 500; click; wait 300; ctrl 31; until 5 its own; wait 1500; $bye" "$U/save.html?own"; portal refused refuse
   go a gecko "until 20 ^save loaded; wait 900; move 300 500; click; wait 300; ctrl 31; wait 2500; $bye" $U/save.html
   check "Gecko: not saved if the page wants the key, or the user does not want to" "$(ls "$WORK/desk" | grep -c html) $(ls "$WORK/refused" | grep -c html) $(ls "$WORK/downloads" | wc -l)" "1 0 0"
+}
+# Firefox's developer tools: F12, the console, their menu (closed, and docked by), "Inspect", another page and a reload meanwhile, a
+# second tab closed with its tools open; at the end the browser quits with tools open.
+gk_tools() {
+  local F12="key 88" ESC="key 1" ENTER="key 28" menu="move 2520 654; wait 300; click; wait 1200"
+  go a gecko "until 20 ^tools loaded; wait 900; $F12; until 15 ^tools is part; wait 2500; move 170 654; click; wait 1500; type rep(document.title+6*7); $ENTER; until 5 tools42
+    ; $menu; shot @/menu.raw; $ESC; wait 600; shot @/closed.raw; $F12; until 8 ^tools is whole; wait 500
+    ; move 200 200; rclick; wait 700; move 251 347; click; until 12 2x ^tools is part; wait 2500; $ESC; wait 1500; type rep(\$0.id); $ENTER; until 8 ^tools me
+    ; ctrl 38; wait 300; type ${U#http://}/tools.html?2; $ENTER; until 12 loaded part; wait 1500; ctrl 19; until 12 2x loaded part; wait 1500
+    ; ctrl 20; wait 900; type ${U#http://}/tools.html?3; $ENTER; until 12 2x loaded whole; wait 900; $F12; until 12 3x ^tools is part; wait 2000; ctrl 17; wait 1500
+    ; $F12; until 8 2x ^tools is whole; wait 500; $F12; until 12 4x ^tools is part; wait 1500; $menu; move 2400 723; click; wait 2000; shot @/right.raw; $bye" "$U/tools.html"
+  check "Gecko: the developer tools open and close, and its console runs what is typed" "$(sed -n 1,4p "$WORK/log" | paste -sd'|')" "tools loaded whole|tools is part|tools tools42|tools is whole"
+  check "Gecko: \"Inspect\" shows that element" "$(sed -n 5,6p "$WORK/log" | paste -sd'|')" "tools is part|tools me"
+  check "Gecko: they stay for the next page and a reload, and go with their tab" "$(sed -n '7,$p' "$WORK/log" | paste -sd'|')" "tools loaded part|tools loaded part|tools loaded whole|tools is part|tools is whole|tools is part|tools is whole"
+  check "Gecko: their menu shows, and closes" "$(python3 "$K/screen.py" text "$WORK/menu.raw" 2340 680 200 90 | grep -o 'Dock to Right') $(python3 "$K/screen.py" text "$WORK/closed.raw" 2340 680 200 90 | grep -c Dock)" "Dock to Right 0"
+  check "Gecko: docked beside the page" "$(python3 "$K/screen.py" text "$WORK/right.raw" 1060 90 800 40 | grep -o Inspector)" "Inspector"
+  check "Gecko: nothing went wrong in them" "$(grep -c 'gecko: ' "$WORK"/*.app.log)" 0
 }
 # Whose files hold a visited address after quitting: our history, which the user can clear, and the cache; no history of the engines' own.
 visits_in() {   # CONFIG DATA NAME

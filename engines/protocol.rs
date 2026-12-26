@@ -31,6 +31,8 @@ pub enum ToHelper {
     AskClose(u64),
     /// Which pages may object to that? For a [`FromHelper::WouldAsk`].
     WhoAsks,
+    /// Open the developer tools, or close them.
+    Tools(u64),
     /// Save the page: a [`FromHelper::Save`] follows.
     Save(u64),
     /// Where the page goes at first: the browser takes it from there. None: the user does not want to.

@@ -3,7 +3,7 @@
 //! app id is "browser-view-N"). Committed DMA-BUFs go on to the desktop (`desktop.rs`), each window of the
 //! UI's showing one page; input from the UI goes back through our own seat.
 
-use super::desktop::{Desktop, Info, Showing};
+use super::desktop::{Desktop, Info, Picture, Showing};
 use crate::engine::{Event, ViewId};
 use iced::futures::channel::mpsc;
 use iced::mouse::Interaction;
@@ -146,11 +146,13 @@ struct Layer {
     next_frame: u64,
     /// What changed since the last frame that was shown.
     damage: Vec<Rectangle<i32, Logical>>,
+    /// The latest picture, if it was drawn in plain memory: Gecko draws its menus so.
+    picture: Option<Picture>,
 }
 
 impl Layer {
     fn new() -> Self {
-        Self { inflight: vec![], next_frame: 1, damage: vec![] }
+        Self { inflight: vec![], next_frame: 1, damage: vec![], picture: None }
     }
 
     /// Gives back every frame but the latest that the desktop does not hold.
@@ -666,6 +668,60 @@ impl State {
         place.map(|p| p.place.loc).unwrap_or_default() + window_geometry(surface)
     }
 
+    /// Where a popup's top left corner lies: its parent's, plus where it was placed, minus its own shadow.
+    fn popup_corner(&self, view: ViewId, popup: u64, surface: &WlSurface, size: (i32, i32)) -> Point<i32, Logical> {
+        let popups = &self.windows[&view].popups;
+        let area = self.sizes.get(&view).copied().unwrap_or((1280, 800));
+        let Some(p) = popups.iter().find(|p| p.id == popup) else { return Point::default() };
+        match &p.surface {
+            Shell::Popup(shell) => {
+                let placed = shell.with_committed_state(|s| s.map(|s| s.geometry.loc)).unwrap_or_default();
+                let parent = shell.get_parent_surface().map(|s| self.window_corner(view, &s)).unwrap_or_default();
+                parent + placed - window_geometry(surface)
+            }
+            Shell::Dialog(_) => match p.put {
+                Some(put) => put - window_geometry(surface),
+                None => Point::from(((area.0 - size.0).max(0) / 2, (area.1 - size.1).max(0) / 3)),
+            },
+            Shell::Bubble { corner: true, .. } => Point::from(((area.0 - size.0).max(0), 0)),
+            Shell::Bubble { .. } => {
+                let parent = get_parent(surface).and_then(|s| popups.iter().find(|p| *p.surface.wl_surface() == s));
+                let at = with_states(surface, |s| s.cached_state.get::<SubsurfaceCachedState>().current().location) + parent.map(|p| p.place.loc).unwrap_or_default();
+                Point::from((at.x.min(area.0 - size.0).max(0), at.y.min(area.1 - size.1).max(0)))
+            }
+        }
+    }
+
+    /// A popup drawn in plain memory has a new picture.
+    fn popup_picture(&mut self, view: ViewId, popup: u64, surface: &WlSurface, picture: Picture) {
+        let place = Rectangle::new(self.popup_corner(view, popup, surface, picture.size), picture.size.into());
+        let now = self.start.elapsed().as_millis() as u32;
+        let Some(p) = self.windows.get_mut(&view).and_then(|w| w.popups.iter_mut().find(|p| p.id == popup)) else { return };
+        let (moved, first) = (p.place.loc != place.loc, p.layer.next_frame == 1);
+        p.place = place;
+        p.layer.picture = Some(picture);
+        p.layer.next_frame += 1;
+        p.layer.retire(now);
+        if first {
+            self.send(view, Event::PopupOpened(popup));
+        }
+        self.show(view, popup, false);
+        // What lies on it was drawn first, before its place was known.
+        if moved {
+            let popups = &self.windows[&view].popups;
+            let on_it = popups.iter().filter(|p| matches!(p.surface, Shell::Bubble { .. }) && get_parent(p.surface.wl_surface()).as_ref() == Some(surface));
+            let places = on_it.map(|p| (p.id, self.popup_corner(view, p.id, p.surface.wl_surface(), (p.place.size.w, p.place.size.h)))).collect::<Vec<_>>();
+            for (id, at) in places {
+                if let Some(p) = self.windows.get_mut(&view).and_then(|w| w.popups.iter_mut().find(|p| p.id == id)) {
+                    p.place.loc = at;
+                }
+                if let Some(desktop) = &self.desktop {
+                    desktop.move_popup(id, at.x, at.y);
+                }
+            }
+        }
+    }
+
     /// Places a popup by its client's rules, moved or flipped to stay inside the page.
     fn place_popup(&self, view: ViewId, parent: &WlSurface, positioner: PositionerState) -> Rectangle<i32, Logical> {
         let corner = self.window_corner(view, parent);
@@ -678,6 +734,10 @@ impl State {
         if id == 0 {
             return;
         }
+        // What lies on it goes too, even if its client keeps that surface (Gecko does, for its menus).
+        let on_it = self.windows[&view].popups.iter().filter(|p| matches!(p.surface, Shell::Bubble { .. }));
+        let on_it = on_it.map(|p| p.surface.wl_surface().clone()).filter(|s| get_parent(s).as_ref() == Some(surface)).collect::<Vec<_>>();
+        on_it.iter().for_each(|s| self.close_popup(s));
         if let Some(win) = self.windows.get_mut(&view) {
             if win.popups.iter().any(|p| p.id == id && matches!(p.surface, Shell::Bubble { corner: true, .. })) {
                 EXTENSION_POPUPS.lock().unwrap().retain(|v| *v != view);
@@ -736,6 +796,9 @@ impl State {
                 None => return,
             },
         };
+        if let (Some(picture), Some(at)) = (&layer.picture, at) {
+            return desktop.show_picture(window, popup, at, picture);
+        }
         let Some(f) = layer.inflight.last_mut() else { return };
         let id = FrameId { view, popup, frame: f.id };
         let damage = (!all).then_some(&layer.damage[..]);
@@ -1054,44 +1117,23 @@ impl CompositorHandler for State {
         let under = popup == 0 && self.windows[&view].page.as_ref().is_some_and(|p| p != surface);
         let known = get_dmabuf(&buffer).ok().filter(|_| !under).and_then(|d| Some((d.clone(), identity(d.handles().next()?)?)));
         let Some((dmabuf, key)) = known else {
-            // Not shown (a buffer in plain memory), but answered: the client waits for that before it
-            // draws on. Ladybird's window is one such, under the surface its page is on.
+            // In plain memory. A popup is copied; a page isn't shown (Ladybird's window is one such, under
+            // the surface its page is on), but answered: the client waits for that before it draws on.
+            if popup != 0 && let Some(picture) = Picture::of(&buffer) {
+                self.popup_picture(view, popup, surface, picture);
+            }
             give_back(&buffer, &release);
             self.pace(view, callbacks);
             feedback.into_iter().for_each(|f| f.discarded());
             return;
         };
         let size = dmabuf.size();
-        // A popup's corner: its parent's, plus where it was placed, minus its own shadow.
-        let corner = (popup != 0).then(|| {
-            let p = self.windows[&view].popups.iter().find(|p| p.id == popup).unwrap();
-            let shell = match &p.surface {
-                Shell::Popup(p) => p,
-                Shell::Dialog(_) => {
-                    if let Some(put) = p.put {
-                        return put - window_geometry(surface);
-                    }
-                    let area = self.sizes.get(&view).copied().unwrap_or((1280, 800));
-                    return Point::from(((area.0 - size.w).max(0) / 2, (area.1 - size.h).max(0) / 3));
-                }
-                Shell::Bubble { corner, .. } => {
-                    let area = self.sizes.get(&view).copied().unwrap_or((1280, 800));
-                    if *corner {
-                        return Point::from(((area.0 - size.w).max(0), 0));
-                    }
-                    let parent = get_parent(surface).and_then(|s| self.windows[&view].popups.iter().find(|p| *p.surface.wl_surface() == s)).map(|p| p.place.loc).unwrap_or_default();
-                    let at = with_states(surface, |s| s.cached_state.get::<SubsurfaceCachedState>().current().location) + parent;
-                    return Point::from((at.x.min(area.0 - size.w).max(0), at.y.min(area.1 - size.h).max(0)));
-                }
-            };
-            let placed = shell.with_committed_state(|s| s.map(|s| s.geometry.loc)).unwrap_or_default();
-            let parent = shell.get_parent_surface().map(|s| self.window_corner(view, &s)).unwrap_or_default();
-            parent + placed - window_geometry(surface)
-        });
+        let corner = (popup != 0).then(|| self.popup_corner(view, popup, surface, (size.w, size.h)));
         let win = self.windows.get_mut(&view).unwrap();
         let layer = match win.popups.iter_mut().find(|p| p.id == popup) {
             Some(p) => {
                 p.place = Rectangle::new(corner.unwrap(), (size.w, size.h).into());
+                p.layer.picture = None;
                 &mut p.layer
             }
             None => &mut win.layer,

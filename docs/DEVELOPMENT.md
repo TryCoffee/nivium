@@ -178,7 +178,12 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   - **Saving a page** (`save.sys.mjs`): the browser asks where, the engine puts the page as it is now into the helper's
     folder, with a folder for what belongs to it, and the browser takes both to the place chosen. The helper itself may write
     to the downloads only. What is not HTML is downloaded. Ctrl+S goes to the page first, like Ctrl+P.
-  - Missing: location, sharing the screen, developer tools, DRM.
+  - **Developer tools** (F12, "Inspect"; Linux): Firefox's own, unchanged, about 3 MB of the download. `parts.sh` takes them and
+    their settings out of Firefox, `chrome.manifest` puts them where they expect to be, and `tools.sys.mjs` gives them what they
+    look for in Firefox's window: a tab, and the boxes around the page they dock to (`view.xhtml`). Left out: a window of
+    their own, performance profiles (shown on a website of Mozilla's), the view for small screens. Their menus are
+    drawn in plain memory, not by the GPU: the compositor copies such popups to the desktop (`popup_picture`).
+  - Missing: location, sharing the screen, DRM.
 - `ui/src/outside.rs`: links for other programs (`mailto:`). An engine only says that a page wants one
   (`Event::Outside`); the browser asks each time, without a click once per page, and starts the program itself.
   Chromium: `on_before_browse`; without it the link's error page took the page's place (up to 0.4.0). Gecko: `Chooser` in
@@ -564,7 +569,7 @@ In a real page, after that fix, runs interleaved:
 - Location, clicks on a page's notifications (they show as "Chromium"), resuming downloads after a restart. Ladybird's pages are not asked about unsaved changes. Clearing data without closing; folders for
   bookmarks (imported ones lose theirs); cursors that are a page's own picture (the arrow stands in).
 - Display scaling other than 1.
-- Gecko: location and sharing the screen are refused; no developer tools; no
+- Gecko: location and sharing the screen are refused; developer tools on Linux only; no
   extensions in private tabs. Which camera or microphone is used, the engine decides.
 - Ladybird: links for other programs do nothing, except `mailto:`, which is opened without asking.
 - macOS: input methods and dead keys in the helper engines. Windows: every engine but Chromium, our own CEF.

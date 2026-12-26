@@ -11,6 +11,7 @@ import * as logins from "chrome://nivium/content/logins.sys.mjs";
 import { print } from "chrome://nivium/content/print.sys.mjs";
 import { cancel as cancelSave, save } from "chrome://nivium/content/save.sys.mjs";
 import { register } from "chrome://nivium/content/services.sys.mjs";
+import * as tools from "chrome://nivium/content/tools.sys.mjs";
 import * as rules from "chrome://nivium/content/rules.sys.mjs";
 
 /** The browser numbers downloads and saved pages in one list (`SAVED` in ui/src/remote.rs). */
@@ -39,6 +40,8 @@ function receive(message) {
   switch (kind) {
     case "Dark":
       tabs.dark = value;
+      // The developer tools go by it.
+      Services.prefs.getDefaultBranch("").setIntPref("browser.theme.toolbar-theme", value ? 0 : 1);
       for (const view of views.values()) {
         view.dark(value);
       }
@@ -142,6 +145,9 @@ function receive(message) {
       break;
     case "AskClose":
       view.askClose();
+      break;
+    case "Tools":
+      tools.toggle(view);
       break;
     case "Save":
       save(view).catch(e => console.error("gecko: save:", e));

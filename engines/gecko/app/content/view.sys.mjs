@@ -6,6 +6,7 @@ import * as fullscreen from "chrome://nivium/content/fullscreen.sys.mjs";
 import * as media from "chrome://nivium/content/media.sys.mjs";
 import { copyOf } from "chrome://nivium/content/print.sys.mjs";
 import * as rules from "chrome://nivium/content/rules.sys.mjs";
+import * as tools from "chrome://nivium/content/tools.sys.mjs";
 
 const { STATE_START, STATE_STOP, STATE_IS_NETWORK, STATE_BLOCKED_TRACKING_CONTENT, LOCATION_CHANGE_ERROR_PAGE } = Ci.nsIWebProgressListener;
 const MIXED = Ci.nsIWebProgressListener.STATE_LOADED_MIXED_ACTIVE_CONTENT | Ci.nsIWebProgressListener.STATE_LOADED_MIXED_DISPLAY_CONTENT;
@@ -296,6 +297,7 @@ export class View {
       answer(null);
     }
     this.#waiting.clear();
+    tools.gone(this);
     this.window?.close();
     this.window = this.browser = null;
   }
@@ -357,6 +359,7 @@ export class View {
 
   #renew() {
     const { document } = this.window;
+    tools.gone(this);
     this.browser?.remove();
     const browser = document.createXULElement("browser");
     const attributes = {
@@ -378,7 +381,7 @@ export class View {
       this.#from = null;
     }
     this.browser = browser;
-    document.documentElement.append(browser);
+    document.getElementById("page").append(browser);
     browser.addEventListener("pagetitlechanged", () => {
       this.#tellTitle();
       tabs.emit("changed", this, "title");

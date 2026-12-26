@@ -15,7 +15,9 @@ use smithay::backend::allocator::{Buffer, dmabuf::Dmabuf};
 use smithay::backend::drm::DrmDeviceFd;
 use smithay::reexports::calloop::{Interest, LoopHandle, Mode, PostAction, RegistrationToken, generic::Generic};
 use smithay::reexports::drm::control::{Device, syncobj};
+use smithay::reexports::wayland_server::protocol::{wl_buffer::WlBuffer, wl_shm::Format as ClientFormat};
 use smithay::utils::{Logical, Point, Rectangle, Size};
+use smithay::wayland::shm::with_buffer_contents;
 use std::collections::HashMap;
 use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 use std::time::Duration;
@@ -191,6 +193,35 @@ pub struct Desktop {
 }
 
 /// One of the UI's windows, and the page on it.
+/// A picture in plain memory, copied out of a client's buffer.
+pub struct Picture {
+    pub size: (i32, i32),
+    stride: i32,
+    format: wl_shm::Format,
+    pixels: Vec<u8>,
+}
+
+impl Picture {
+    pub fn of(buffer: &WlBuffer) -> Option<Self> {
+        with_buffer_contents(buffer, |ptr, len, data| {
+            let format = match data.format {
+                ClientFormat::Argb8888 => wl_shm::Format::Argb8888,
+                ClientFormat::Xrgb8888 => wl_shm::Format::Xrgb8888,
+                _ => return None,
+            };
+            let from = usize::try_from(data.offset).ok()?;
+            let bytes = usize::try_from(data.stride).ok()?.checked_mul(usize::try_from(data.height).ok()?)?;
+            if bytes == 0 || from.checked_add(bytes)? > len {
+                return None;
+            }
+            // SAFETY: the pool's memory, mapped for this call, and the picture lies within it.
+            let pixels = unsafe { std::slice::from_raw_parts(ptr.add(from), bytes) }.to_vec();
+            Some(Picture { size: (data.width, data.height), stride: data.stride, format, pixels })
+        })
+        .ok()?
+    }
+}
+
 struct UiWindow {
     surface: wl_surface::WlSurface,
     /// Dropped before `page`: they are its children.
@@ -200,6 +231,16 @@ struct UiWindow {
     page: Layer,
     /// Makes the window known to other programs, for dialogs that belong to it.
     exported: Option<exported::ZxdgExportedV2>,
+}
+
+impl UiWindow {
+    /// Later popups lie above earlier ones, and all of them above the page.
+    fn add_popup(&mut self, popup: u64, layer: Layer) {
+        if let Some(above) = self.popups.keys().filter(|p| **p > popup).min() {
+            layer.subsurface.place_below(&self.popups[above].surface);
+        }
+        self.popups.insert(popup, layer);
+    }
 }
 
 impl Drop for UiWindow {
@@ -281,10 +322,11 @@ impl Desktop {
     }
 
     /// Shows a picture on a surface of its own, `moved` from where it was before (4 bytes a pixel).
-    pub fn picture(&self, surface: &wl_surface::WlSurface, size: (i32, i32), stride: i32, format: wl_shm::Format, pixels: &[u8], moved: (i32, i32)) {
+    pub fn picture(&self, surface: &wl_surface::WlSurface, picture: &Picture, moved: (i32, i32)) {
+        let Picture { size, stride, format, pixels } = picture;
         let (Some(shm), Ok(file)) = (&self.shm, memory(pixels)) else { return };
         let pool = shm.create_pool(file.as_fd(), pixels.len() as i32, &self.qh, ());
-        let buffer = pool.create_buffer(0, size.0, size.1, stride, format, &self.qh, ());
+        let buffer = pool.create_buffer(0, size.0, size.1, *stride, *format, &self.qh, ());
         pool.destroy();
         // Since version 5 a move is said on its own.
         if surface.version() >= 5 {
@@ -295,6 +337,23 @@ impl Desktop {
         }
         surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
         surface.commit();
+        let _ = self.conn.flush();
+    }
+
+    /// Shows a popup that was drawn in plain memory.
+    pub fn show_picture(&mut self, window: WindowId, popup: u64, at: Point<i32, Logical>, picture: &Picture) {
+        let Some(win) = self.windows.get_mut(&window) else { return };
+        // A surface with a GPU timeline takes nothing but the GPU's buffers.
+        if win.popups.get(&popup).is_none_or(|l| l.sync.is_some()) {
+            let made = layer(&self.qh, &self.compositor, &self.subcompositor, self.viewporter.as_ref(), None, &win.page.surface);
+            win.popups.remove(&popup);
+            win.add_popup(popup, made);
+        }
+        let win = &self.windows[&window];
+        win.popups[&popup].subsurface.set_position(at.x, at.y);
+        self.picture(&win.popups[&popup].surface, picture, (0, 0));
+        // A subsurface's place belongs to its parent's state.
+        win.page.surface.commit();
         let _ = self.conn.flush();
     }
 
@@ -384,10 +443,8 @@ impl Desktop {
 
         let popup = frame.id.popup;
         if popup != 0 && !win.popups.contains_key(&popup) {
-            // Later popups lie above earlier ones, and all of them above the page.
-            let made =
-                layer(qh, &self.compositor, &self.subcompositor, self.viewporter.as_ref(), self.sync.as_ref(), &win.page.surface);
-            win.popups.insert(popup, made);
+            let made = layer(qh, &self.compositor, &self.subcompositor, self.viewporter.as_ref(), self.sync.as_ref(), &win.page.surface);
+            win.add_popup(popup, made);
         }
         let layer = if popup == 0 { &win.page } else { &win.popups[&popup] };
         if let Some(at) = frame.at {

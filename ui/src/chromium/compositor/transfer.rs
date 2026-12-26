@@ -10,6 +10,7 @@
 //! Data never passes through here: the reader's end of a pipe goes on to whoever writes, on the other
 //! side. Large pictures cost the UI nothing.
 
+use super::super::desktop::Picture;
 use super::State;
 use crate::engine::ViewId;
 use iced::window::Id as WindowId;
@@ -26,7 +27,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::sync::Mutex;
 use wayland_client::globals::GlobalList;
 use wayland_client::protocol::wl_data_device_manager::{DndAction as Actions, WlDataDeviceManager};
-use wayland_client::protocol::{wl_data_device, wl_data_offer, wl_data_source, wl_keyboard, wl_pointer, wl_seat, wl_shm, wl_surface};
+use wayland_client::protocol::{wl_data_device, wl_data_offer, wl_data_source, wl_keyboard, wl_pointer, wl_seat, wl_surface};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, event_created_child};
 use wayland_protocols::xdg::activation::v1::client::{xdg_activation_token_v1 as activation_token, xdg_activation_v1 as activation};
 use wayland_protocols::wp::primary_selection::zv1::client::{
@@ -397,20 +398,9 @@ impl State {
             return;
         };
         let moved = delta.map_or((0, 0), |d| (d.x, d.y));
-        let _ = smithay::wayland::shm::with_buffer_contents(&buffer, |ptr, len, data| {
-            use smithay::reexports::wayland_server::protocol::wl_shm::Format as F;
-            let format = match data.format {
-                F::Argb8888 => wl_shm::Format::Argb8888,
-                F::Xrgb8888 => wl_shm::Format::Xrgb8888,
-                _ => return,
-            };
-            let end = (data.offset + data.stride * data.height) as usize;
-            if end <= len {
-                // SAFETY: the pool's memory, mapped for this call, and the picture lies within it.
-                let pixels = unsafe { std::slice::from_raw_parts(ptr.add(data.offset as usize), end - data.offset as usize) };
-                desktop.picture(ours, (data.width, data.height), data.stride, format, pixels, moved);
-            }
-        });
+        if let Some(picture) = Picture::of(&buffer) {
+            desktop.picture(ours, &picture, moved);
+        }
         // Copied: the page may draw into it again.
         buffer.release();
     }

@@ -1,6 +1,7 @@
 // The helper's side of page.sys.mjs, and of what the engine asks an interface for: dropdowns and dialogs.
 
 import { ExtensionParent } from "resource://gre/modules/ExtensionParent.sys.mjs";
+import { inspect } from "./tools.sys.mjs";
 import { FOLDER, REPOST } from "./questions.sys.mjs";
 import { save } from "./services.sys.mjs";
 
@@ -32,7 +33,7 @@ export class NiviumPageParent extends JSWindowActorParent {
     }
   }
 
-  #menu(view, { at, link, image, editable, selected, about }) {
+  #menu(view, { at, link, image, editable, selected, element, about }) {
     const command = (label, name, enabled = true) => ({ label, enabled, run: () => this.sendAsyncMessage("Command", name) });
     const copy = (label, text) => ({ label, run: () => Cc["@mozilla.org/widget/clipboardhelper;1"].getService(Ci.nsIClipboardHelper).copyString(text) });
     const open = (label, url) => ({ label, run: () => view.newTab(url, true) });
@@ -67,6 +68,9 @@ export class NiviumPageParent extends JSWindowActorParent {
     const theirs = global?.menusFor?.(view, { ...about, type: popup ? "popup" : "tab", pageUrl: popup ? about.frameUrl : view.url }) ?? [];
     if (theirs.length) {
       groups.push(theirs);
+    }
+    if (!popup && Services.appinfo.OS === "Linux") {
+      groups.push([{ label: "Inspect", run: () => inspect(view, element) }]);
     }
     view.menu([...at, 0, 0], groups.flatMap((g, i) => (i ? [null, ...g] : g)), global?.menusGone);
   }

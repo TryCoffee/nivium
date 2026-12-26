@@ -1,0 +1,6 @@
+<!doctype html><meta charset=utf-8><title>tools</title><body style="font:20px sans-serif;margin:0">
+<h1 id=me style="margin:0;height:200px;background:#9cf">Look at me</h1><p>Some text</p>
+<script>
+const rep=s=>navigator.sendBeacon('/log','tools '+s),part=()=>innerHeight>1200?'whole':innerHeight>300?'part':'little';
+rep('loaded '+part());onresize=()=>{clearTimeout(window.t);window.t=setTimeout(()=>rep('is '+part()),400)};
+</script>
