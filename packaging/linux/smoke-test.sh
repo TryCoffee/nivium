@@ -47,7 +47,7 @@ if [ -n \"\$APPIMAGE_FILE\" ]; then
     cp /pkg/\$APPIMAGE_FILE /home/tester/app.AppImage; chmod 755 /home/tester/app.AppImage
     run='/home/tester/app.AppImage --appimage-extract-and-run about:blank'
 else
-    missing=\$(for f in \$lib/browser \$lib/browser-servo \$lib/*.so* \$lib/ladybird/bin/* \$lib/ladybird/libexec/* \$lib/ladybird/lib/*.so*; do [ -f \$f ] || continue; ldd \$f | grep 'not found' | sed \"s,^,\$f: ,\"; done)
+    missing=\$(for f in \$lib/browser \$lib/browser-servo \$lib/*.so* \$lib/ladybird/bin/* \$lib/ladybird/libexec/* \$lib/ladybird/lib/*.so* \$lib/gecko/engine/firefox-bin \$lib/gecko/engine/*.so; do [ -f \$f ] || continue; ldd \$f | grep 'not found' | sed \"s,^,\$f: ,\"; done)
     [ -z \"\$missing\" ] && ok 'no library missing' || bad \"missing libraries: \$missing\"
     [ \"\$(stat -c '%a %U' \$lib/chrome-sandbox)\" = '4755 root' ] && ok 'chrome-sandbox is setuid root' || bad \"chrome-sandbox: \$(stat -c '%a %U' \$lib/chrome-sandbox)\"
     [ \"\$(readlink -f /usr/bin/nivium)\" = \$lib/browser ] && ok '/usr/bin/nivium' || bad '/usr/bin/nivium'

@@ -943,11 +943,7 @@ impl Browser {
             });
             let check: Element<'_, Message> = if selected { icon(Icon::Check, look.accent, 14.0) } else { space().width(14).boxed() };
             let here = engine.available();
-            let note = match (here, engine) {
-                (true, _) => engine.note(),
-                (_, EngineKind::Ladybird) => "Not connected yet",
-                _ => "Not installed",
-            };
+            let note = if here { engine.note() } else { "Not installed" };
             let label = column![text(engine.name()).size(14), text(note).size(11).color(look.muted)].spacing(1);
             list = list.push(
                 button(row![dot, container(label).width(Fill), check].spacing(10).align_y(Alignment::Center))

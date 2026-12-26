@@ -15,16 +15,18 @@ pub enum EngineKind {
     Chromium,
     Servo,
     Ladybird,
+    Gecko,
 }
 
 impl EngineKind {
-    pub const ALL: [EngineKind; 3] = [EngineKind::Chromium, EngineKind::Ladybird, EngineKind::Servo];
+    pub const ALL: [EngineKind; 4] = [EngineKind::Chromium, EngineKind::Ladybird, EngineKind::Gecko, EngineKind::Servo];
 
     pub fn name(self) -> &'static str {
         match self {
             EngineKind::Chromium => "Chromium",
             EngineKind::Servo => "Servo",
             EngineKind::Ladybird => "Ladybird",
+            EngineKind::Gecko => "Gecko",
         }
     }
 
@@ -36,15 +38,15 @@ impl EngineKind {
     /// Whether tracker blocking really acts on this engine's pages. The UI must never claim
     /// protection that is not there.
     pub fn blocks_trackers(self) -> bool {
-        matches!(self, EngineKind::Chromium | EngineKind::Ladybird | EngineKind::Servo)
+        matches!(self, EngineKind::Chromium | EngineKind::Ladybird | EngineKind::Gecko | EngineKind::Servo)
     }
 
     /// Whether its pages can be protected from fingerprinting. Of the builds of CEF only our own can.
     pub fn resists_fingerprinting(self) -> bool {
         match self {
             EngineKind::Chromium => crate::chromium::privacy::can_resist_fingerprinting(),
-            EngineKind::Servo => true,
-            _ => false,
+            EngineKind::Servo | EngineKind::Gecko => true,
+            EngineKind::Ladybird => false,
         }
     }
 
@@ -55,7 +57,7 @@ impl EngineKind {
 
     /// Whether it can search in the page.
     pub fn finds(self) -> bool {
-        self == EngineKind::Chromium
+        matches!(self, EngineKind::Chromium | EngineKind::Gecko)
     }
 
     /// One line for menus: what the engine is good for today.
@@ -64,6 +66,7 @@ impl EngineKind {
             EngineKind::Chromium => "Best compatibility, protected media",
             EngineKind::Servo => "Experimental, written in Rust",
             EngineKind::Ladybird => "Experimental, independent",
+            EngineKind::Gecko => "Experimental, from Firefox",
         }
     }
 }

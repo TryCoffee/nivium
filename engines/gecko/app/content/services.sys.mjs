@@ -1,0 +1,186 @@
+// What the engine expects of an interface around it, by name: actors, file choosing, where downloads go.
+
+import { events as fullscreenEvents } from "chrome://nivium/content/fullscreen.sys.mjs";
+
+const lazy = {};
+ChromeUtils.defineESModuleGetters(lazy, {
+  DownloadPaths: "resource://gre/modules/DownloadPaths.sys.mjs",
+  Downloads: "resource://gre/modules/Downloads.sys.mjs",
+  FileUtils: "resource://gre/modules/FileUtils.sys.mjs",
+});
+
+const HERE = "chrome://nivium/content/";
+const registrar = Components.manager.QueryInterface(Ci.nsIComponentRegistrar);
+
+function provide(id, contract, Class) {
+  registrar.registerFactory(Components.ID(id), "", contract, { createInstance: iid => new Class().QueryInterface(iid) });
+}
+
+const EXTENSIONS = new Map([
+  [Ci.nsIFilePicker.filterImages, "png jpg jpeg gif webp avif svg bmp ico tif tiff heic jxl"],
+  [Ci.nsIFilePicker.filterAudio, "mp3 m4a aac flac ogg oga opus wav wma mid"],
+  [Ci.nsIFilePicker.filterVideo, "mp4 m4v mkv webm mov avi mpg mpeg ogv wmv"],
+  [Ci.nsIFilePicker.filterHTML, "html htm"],
+  [Ci.nsIFilePicker.filterText, "txt"],
+  [Ci.nsIFilePicker.filterXML, "xml"],
+  [Ci.nsIFilePicker.filterPDF, "pdf"],
+]);
+
+/** The browser asks the user for the files, and hands over copies this process may read. */
+class FilePicker {
+  QueryInterface = ChromeUtils.generateQI(["nsIFilePicker"]);
+  mode = 0;
+  defaultString = "";
+  defaultExtension = "";
+  displayDirectory = null;
+  displaySpecialDirectory = "";
+  filterIndex = 0;
+  addToRecentDocs = false;
+  okButtonLabel = "";
+  capture = 0;
+  #view = null;
+  #extensions = new Set();
+  #files = [];
+
+  init(context, title, mode) {
+    this.mode = mode;
+    this.#view = context?.top.embedderElement?.view;
+  }
+  isModeSupported() {
+    return Promise.resolve(true);
+  }
+  appendFilters(mask) {
+    for (const [filter, extensions] of EXTENSIONS) {
+      if (mask & filter) {
+        extensions.split(" ").forEach(e => this.#extensions.add(e));
+      }
+    }
+  }
+  appendFilter(title, filter) {
+    for (const part of filter.split(";")) {
+      const extension = part.trim().replace(/^\*?\./, "");
+      if (/^[\w-]+$/.test(extension)) {
+        this.#extensions.add(extension);
+      }
+    }
+  }
+  appendRawFilter() {}
+  get file() {
+    return this.#files[0] ?? null;
+  }
+  get fileURL() {
+    return this.file && Services.io.newFileURI(this.file);
+  }
+  get files() {
+    const files = this.#files[Symbol.iterator]();
+    let next = files.next();
+    return {
+      QueryInterface: ChromeUtils.generateQI(["nsISimpleEnumerator"]),
+      hasMoreElements: () => !next.done,
+      getNext() {
+        const { value } = next;
+        next = files.next();
+        return value;
+      },
+    };
+  }
+  open(callback) {
+    const over = paths => {
+      this.#files = (paths ?? []).map(p => new lazy.FileUtils.File(p));
+      callback?.done(this.#files.length ? Ci.nsIFilePicker.returnOK : Ci.nsIFilePicker.returnCancel);
+    };
+    // Saving under a name has no question of the browser's: downloads go straight to their folder.
+    if (!this.#view || this.mode === Ci.nsIFilePicker.modeSave) {
+      Services.tm.dispatchToMainThread(() => over(null));
+      return;
+    }
+    this.#view.ask("Files", {
+      many: this.mode === Ci.nsIFilePicker.modeOpenMultiple, folder: this.mode === Ci.nsIFilePicker.modeGetFolder, extensions: [...this.#extensions],
+    }, over);
+  }
+}
+
+/** Every download goes to the download folder, without a question, under a name that is free. */
+class Save {
+  QueryInterface = ChromeUtils.generateQI(["nsIHelperAppLauncherDialog"]);
+  show(launcher) {
+    launcher.promptForSaveDestination();
+  }
+  promptForSaveToFileAsync(launcher, context, name, extension) {
+    Promise.resolve(Services.env.get("NIVIUM_DOWNLOADS") || lazy.Downloads.getSystemDownloadsDirectory()).then(folder => {
+      const file = new lazy.FileUtils.File(folder);
+      if (!file.exists()) {
+        file.create(Ci.nsIFile.DIRECTORY_TYPE, 0o755);
+      }
+      file.append(lazy.DownloadPaths.sanitize(name || `download${extension ?? ""}`) || "download");
+      launcher.saveDestinationAvailable(lazy.DownloadPaths.createNiceUniqueFile(file));
+    }).catch(e => {
+      console.error("gecko: download:", e);
+      launcher.saveDestinationAvailable(null);
+    });
+  }
+}
+
+export function register(tell) {
+  // Mozilla's settings server is never asked. (The engine has this switch for its tests, and for companies' rules.)
+  const { Utils } = ChromeUtils.importESModule("resource://services-settings/Utils.sys.mjs");
+  Object.defineProperty(Utils, "shouldSkipRemoteActivity", { get: () => true });
+  // The engine's own actors (dropdowns, autoscroll, error pages ...); two of them must talk to us.
+  ChromeUtils.importESModule("resource://gre/modules/ActorManagerParent.sys.mjs");
+  ChromeUtils.unregisterWindowActor("Select");
+  const page = { messageManagerGroups: ["browsers"], allFrames: true };
+  ChromeUtils.registerWindowActor("Select", {
+    ...page,
+    parent: { esModuleURI: `${HERE}selectParent.sys.mjs` },
+    child: { esModuleURI: "resource://gre/actors/SelectChild.sys.mjs", events: { mozshowdropdown: {}, "mozshowdropdown-sourcetouch": {}, mozhidedropdown: { mozSystemGroup: true } } },
+  });
+  ChromeUtils.registerWindowActor("Prompt", { ...page, parent: { esModuleURI: `${HERE}promptParent.sys.mjs` } });
+  const system = { mozSystemGroup: true };
+  ChromeUtils.registerWindowActor("NiviumPage", {
+    ...page,
+    parent: { esModuleURI: `${HERE}pageParent.sys.mjs` },
+    child: {
+      esModuleURI: `${HERE}page.sys.mjs`,
+      events: {
+        DOMContentLoaded: {}, DOMLinkAdded: {}, DOMLinkChanged: {},
+        chromelinkclick: { capture: true, ...system }, contextmenu: system,
+      },
+    },
+  });
+  ChromeUtils.registerWindowActor("NiviumHide", {
+    ...page,
+    parent: { esModuleURI: `${HERE}hideParent.sys.mjs` },
+    child: { esModuleURI: `${HERE}hide.sys.mjs`, events: { DOMDocElementInserted: {} } },
+  });
+  ChromeUtils.registerWindowActor("NiviumFullscreen", {
+    ...page,
+    parent: { esModuleURI: `${HERE}fullscreen.sys.mjs` },
+    child: { esModuleURI: `${HERE}fullscreen.sys.mjs`, events: fullscreenEvents },
+  });
+
+  provide("{5c4f8f0a-6b0e-4d53-9d7c-0e1a3c1f7a01}", "@mozilla.org/filepicker;1", FilePicker);
+  provide("{5c4f8f0a-6b0e-4d53-9d7c-0e1a3c1f7a02}", "@mozilla.org/helperapplauncherdialog;1", Save);
+
+  const folder = Services.env.get("NIVIUM_DOWNLOADS");
+  if (folder) {
+    Services.prefs.getDefaultBranch("").setStringPref("browser.download.dir", folder);
+  }
+  // The browser lists the downloads.
+  const running = new Map();
+  let count = 0;
+  const report = download => {
+    let id = [...running].find(([, d]) => d === download)?.[0];
+    if (!id) {
+      running.set((id = ++count), download);
+    }
+    const state = download.succeeded ? "done" : download.canceled ? "cancelled" : download.error ? "failed" : "running";
+    tell("Download", { id, path: download.target.path, received: download.currentBytes, total: download.hasProgress ? download.totalBytes : null, state });
+  };
+  const began = Date.now();
+  lazy.Downloads.getList(lazy.Downloads.ALL).then(list => list.addView({
+    // Not those of an earlier run, which the engine remembers.
+    onDownloadAdded: d => d.startTime >= began && report(d),
+    onDownloadChanged: d => d.startTime >= began && report(d),
+  }));
+  return { cancelDownload: id => running.get(id)?.cancel() };
+}

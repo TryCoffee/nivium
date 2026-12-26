@@ -125,6 +125,8 @@ impl Look {
             (EngineKind::Servo, false) => color!(0x15877c),
             (EngineKind::Ladybird, true) => color!(0xf07272),
             (EngineKind::Ladybird, false) => color!(0xc23b3b),
+            (EngineKind::Gecko, true) => color!(0xf0a24a),
+            (EngineKind::Gecko, false) => color!(0xb8630a),
         }
     }
 

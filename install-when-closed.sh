@@ -8,6 +8,8 @@ here=$(dirname "$(realpath "$0")"); from=$(realpath "$1"); servo=$(realpath "${2
 cd "$here/target/release"; new=$here/target/new
 open() { pgrep -f "^$here/target/release/browser" > /dev/null; }
 mkdir -p "$new"
+# Gecko, if it is laid out here (engines/gecko/layout.sh target/gecko).
+[ ! -x "$here/target/gecko/browser-gecko" ] || ln -sfn ../gecko/browser-gecko browser-gecko
 engine=(libcef.so libvk_swiftshader.so libvulkan.so.1 vk_swiftshader_icd.json v8_context_snapshot.bin icudtl.dat chrome_100_percent.pak chrome_200_percent.pak resources.pak)
 for f in "${engine[@]}"; do cp -L --reflink=auto "$from/$f" "$new/$f"; done
 cp -rL --reflink=auto "$from/locales" "$new/"

@@ -25,8 +25,8 @@ deb)
     chmod 4755 "$d/usr/lib/nivium/chrome-sandbox"
     # The packages with the libraries the programs need, as Debian's own tools see it.
     mkdir -p "$work/debian"; printf 'Source: nivium\n\nPackage: nivium\nArchitecture: amd64\n' > "$work/debian/control"
-    deps=$(cd "$work" && dpkg-shlibdeps -O --ignore-missing-info -l"$d/usr/lib/nivium" -l"$d/usr/lib/nivium/ladybird/lib" \
-        $(find "$d/usr/lib/nivium" -type f \( -name 'browser*' -o -name '*.so*' -o -name chrome-sandbox -o -path '*/ladybird/libexec/*' \) -printf '-e%p ') 2>"$work/shlibdeps.log" \
+    deps=$(cd "$work" && dpkg-shlibdeps -O --ignore-missing-info -l"$d/usr/lib/nivium" -l"$d/usr/lib/nivium/ladybird/lib" -l"$d/usr/lib/nivium/gecko/engine" \
+        $(find "$d/usr/lib/nivium" -type f \( \( -name 'browser*' ! -name browser-gecko \) -o -name '*.so*' -o -name firefox-bin -o -name chrome-sandbox -o -path '*/ladybird/libexec/*' \) -printf '-e%p ') 2>"$work/shlibdeps.log" \
         | sed -n 's/^shlibs:Depends=//p') || { grep -v ': warning:' "$work/shlibdeps.log" >&2; exit 1; }
     cat > "$d/DEBIAN/control" <<EOF
 Package: nivium
@@ -37,12 +37,12 @@ Installed-Size: $(du -sk --exclude=DEBIAN "$d" | cut -f1)
 Depends: $deps
 Breaks: the-browser (<< 0.1.3)
 Replaces: the-browser (<< 0.1.3)
-Recommends: gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, xdg-utils
+Recommends: gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, libavcodec62 | libavcodec61 | libavcodec60, xdg-utils
 Section: web
 Priority: optional
 Homepage: $url
 Description: $summary
- Chromium for the sites that need it, Servo or Ladybird where you prefer them, chosen per site;
+ Chromium for the sites that need it, Ladybird, Gecko or Servo where you prefer them, chosen per site;
  ads and trackers blocked before they load. For Linux with a Wayland desktop.
 EOF
     dpkg-deb --root-owner-group -Zzstd -z19 --build "$d" "/out/nivium_${v}_amd64.deb"

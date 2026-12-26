@@ -125,14 +125,14 @@ pub fn answer(browser: Option<&mut Browser>, frame: Option<&mut Frame>, message:
     let frame = frame.clone();
     // On the first start the rules may still be on their way.
     blocker::when_ready(move || {
-        let Some(blocker::Hidden { selectors, special, watch }) = blocker::hide(&page, &url, &classes, &ids) else { return };
+        let Some(hidden) = blocker::hide(&page, &url, &classes, &ids) else { return };
+        let css = hidden.css();
+        let blocker::Hidden { special, watch, .. } = hidden;
         let first = classes.is_empty() && ids.is_empty();
-        if selectors.is_empty() && !(first && (watch || !special.is_empty())) {
+        if css.is_empty() && !(first && (watch || !special.is_empty())) {
             return;
         }
         let Some(mut message) = process_message_create(Some(&CSS.into())) else { return };
-        // One rule each: a selector Chromium does not know spoils only its own.
-        let css = selectors.iter().map(|s| format!("{s}{{display:none!important}}")).collect::<Vec<_>>().join("\n");
         if let Some(args) = message.argument_list() {
             args.set_string(0, Some(&css.as_str().into()));
             args.set_bool(1, watch as _);

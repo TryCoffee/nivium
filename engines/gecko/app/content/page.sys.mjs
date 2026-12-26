@@ -1,0 +1,97 @@
+// In the page's process: what only it knows. It tells the helper's process (pageParent.sys.mjs).
+
+const lazy = {};
+ChromeUtils.defineESModuleGetters(lazy, {
+  BrowserUtils: "resource://gre/modules/BrowserUtils.sys.mjs",
+  SelectionUtils: "resource://gre/modules/SelectionUtils.sys.mjs",
+});
+
+export class NiviumPageChild extends JSWindowActorChild {
+  handleEvent(event) {
+    switch (event.type) {
+      case "DOMContentLoaded":
+      case "DOMLinkAdded":
+      case "DOMLinkChanged":
+        if (this.browsingContext === this.browsingContext.top) {
+          this.#icons();
+        }
+        break;
+      case "chromelinkclick":
+        this.#click(event.sourceEvent);
+        break;
+      case "contextmenu":
+        this.#menu(event);
+        break;
+    }
+  }
+
+  receiveMessage({ name, data }) {
+    if (name === "Command") {
+      this.docShell?.doCommand(data);
+    }
+  }
+
+  #due = false;
+  #icons() {
+    if (this.#due) {
+      return;
+    }
+    this.#due = true;
+    // Pages add several at once.
+    this.contentWindow?.setTimeout(() => {
+      this.#due = false;
+      const { document } = this;
+      if (!document?.location?.protocol.startsWith("http")) {
+        return;
+      }
+      const links = [...document.querySelectorAll("link[rel~='icon' i][href]")].filter(l => l.href);
+      const wide = link => link.type === "image/svg+xml" ? 1000 : Math.max(0, ...Array.from(link.sizes, s => parseInt(s) || 0));
+      // As near to 64 pixels as there is, larger ones first.
+      const rank = link => (wide(link) >= 32 ? 0 : 1000) + Math.abs(wide(link) - 64);
+      links.sort((a, b) => rank(a) - rank(b));
+      this.sendAsyncMessage("Icons", [...new Set(links.map(l => l.href)), new URL("/favicon.ico", document.location).href]);
+    }, 50);
+  }
+
+  /** Middle click, Ctrl+click: a tab behind this one. */
+  #click(event) {
+    const { composedTarget } = event;
+    if (event.defaultPrevented || !event.isTrusted || composedTarget.isContentEditable) {
+      return;
+    }
+    const [href, , principal] = lazy.BrowserUtils.hrefAndLinkNodeForClickEvent(event);
+    if (href && (event.button === 1 || (event.button === 0 && (event.ctrlKey || event.metaKey || event.shiftKey))) && this.#may(href, principal)) {
+      event.preventDefault();
+      this.sendAsyncMessage("Open", { url: href, behind: !event.shiftKey });
+    }
+  }
+
+  #may(href, principal) {
+    try {
+      Services.scriptSecurityManager.checkLoadURIStrWithPrincipal(principal ?? this.document.nodePrincipal, href, Services.scriptSecurityManager.DISALLOW_INHERIT_PRINCIPAL);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  #menu(event) {
+    if (event.defaultPrevented) {
+      return;
+    }
+    const target = event.composedTarget;
+    const window = target.ownerGlobal ?? this.contentWindow;
+    const [link] = lazy.BrowserUtils.hrefAndLinkNodeForClickEvent(event);
+    const image = ChromeUtils.getClassName(target) === "HTMLImageElement" ? target.currentSrc || target.src : null;
+    const field = ["HTMLInputElement", "HTMLTextAreaElement"].includes(ChromeUtils.getClassName(target));
+    const editable = field ? !target.readOnly && !target.disabled : target.isContentEditable;
+    const text = field ? target.value.slice(target.selectionStart ?? 0, target.selectionEnd ?? 0) : lazy.SelectionUtils.getSelectionDetails(window).fullText;
+    event.preventDefault();
+    this.sendAsyncMessage("Menu", {
+      at: [event.screenX * window.devicePixelRatio, event.screenY * window.devicePixelRatio],
+      link: link && this.#may(link) ? link : null,
+      image: image && this.#may(image) ? image : null,
+      editable, selected: !!text,
+    });
+  }
+}

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs a built package's browser on this computer, in the test kit's invisible desktop (with the GPU, which the
-# containers of smoke-test.sh do not have: Chromium needs one): a page must load in Chromium and in Servo, and
+# containers of smoke-test.sh do not have: Chromium needs one): a page must load in every engine, and
 # Chromium's page processes must be sandboxed.
 #   packaging/linux/desktop-test.sh PACKAGE|APPIMAGE [WORK]
 # The package is unpacked into WORK, not installed. Never the real profile, keyring or desktop (see testing/kit).
@@ -28,12 +28,13 @@ for p in $(pgrep -f -- '/nivium/browser --type='); do
 done > "$WORK/sandboxed"
 EOF
 sed -i "s|\$WORK|$WORK|g" "$WORK/sandbox"
-config servo 'default_engine = "Servo"\n'
 go a plain "until 20 cookie; wait 1500; do @/sandbox; shot @/chromium.raw" "$U/cookie.html"
 sort "$WORK/sandboxed" | uniq -c
 check "a page loads in Chromium" "$(times 'cookie before')" 1
 check "Chromium's page processes are sandboxed" "$(grep -c 'seccomp=2 pidns=own' "$WORK/sandboxed" | sed 's/^[1-9][0-9]*$/yes/')" yes
-go a servo "until 30 cookie; wait 1000; shot @/servo.raw" "$U/cookie.html?servo"
-check "a page loads in Servo" "$(times 'cookie before')" 1
+for e in servo:Servo lady:Ladybird gecko:Gecko; do
+  go a ${e%:*} "until 30 cookie; wait 1000; shot @/${e%:*}.raw" "$U/cookie.html?${e%:*}"
+  check "a page loads in ${e#*:}" "$(times 'cookie before')" 1
+done
 rm -rf "$files" "$WORK"/*.raw
 echo "$fails failed."; exit "$fails"

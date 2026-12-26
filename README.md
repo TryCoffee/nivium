@@ -18,11 +18,11 @@
   <img src="docs/images/hero.png" alt="Nivium's start page, its tabs opening at the side, the engine menu and the filter lists" width="100%">
 </p>
 
-- **Your engine, per site.** Chromium, Ladybird or Servo, switched from the address bar. Nivium remembers
+- **Your engine, per site.** Chromium, Ladybird, Gecko or Servo, switched from the address bar. Nivium remembers
   your choice.
 - **Private by default.** Ads and trackers are blocked with uBlock Origin's lists, and nothing calls Google behind
   your back. Other sites' cookies are refused and pages load over HTTPS only (not in Ladybird tabs yet).
-- **A different fingerprint for every site,** in Chromium tabs, so sites cannot match you up by your computer.
+- **A different fingerprint for every site,** in Chromium, Gecko and Servo tabs, so sites cannot match you up by your computer.
 - **Made to feel instant.** Pages go straight to your desktop, without a copy in between.
 - **Sync over a server of your own.** Bookmarks, settings and open tabs on all your computers, encrypted, without an
   account. [Run one](docs/SYNC.md) in a few minutes.
@@ -40,7 +40,7 @@ and installs the AppImage anywhere else. To remove it, end the command with `| s
 [docs/INSTALL.md](docs/INSTALL.md).
 
 > [!IMPORTANT]
-> **This is early software.** Ladybird and Servo are experimental, and Windows and macOS versions are still to come.
+> **This is early software.** Ladybird, Gecko (the engine of Firefox) and Servo are experimental, and Windows and macOS versions are still to come.
 
 > [!NOTE]
 > **Made with a lot of help from an AI.** One human decided what it should do and said "no, again" a lot; an AI wrote
@@ -61,4 +61,4 @@ You need Rust, the usual build tools and the Chromium Embedded Framework (Arch's
 
 [GPL-3.0-only](LICENSE). The patches in `engines/` also stay under the licenses of what they change: Chromium and CEF
 (BSD-3-Clause) and Servo (MPL-2.0). Filter lists and uBlock Origin's scripts are not part of this repository; the
-browser downloads them.
+browser downloads them. Gecko comes as Mozilla has built it (MPL-2.0); Nivium is not made or endorsed by Mozilla.

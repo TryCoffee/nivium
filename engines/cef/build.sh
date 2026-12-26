@@ -11,7 +11,7 @@ cd "${CEF_BUILD:-$here/../../../cef-build}"
 BRANCH=8195
 COMMIT=3d1e9843ea4125303fc12b68a5205bcb8059d260
 # The newest release of that Chromium branch: CEF itself still names an older one (160.0.8195.19).
-CHROMIUM=refs/tags/160.0.8195.83
+CHROMIUM=refs/tags/160.0.8195.86
 OUT=chromium/src/out/Release_GN_x64
 # symbol_level=0 still leaves the function names in an unstripped libcef.so: enough for stack traces.
 export GN_DEFINES="is_official_build=true use_sysroot=true symbol_level=0 proprietary_codecs=true ffmpeg_branding=Chrome chrome_pgo_phase=2"
@@ -37,6 +37,8 @@ fetch() {
   if grep -q 'FAILED PATCHES' fetch.log; then
     patch -p1 -d chromium/src < "$here/chromium-ports.patch"
     find chromium/src/chrome chromium/src/ui -name '*.rej' -delete
+    # Those are in place now: `compile` must not try them again.
+    python3 "$here/drop-patches.py" chromium/src/cef/patch/patch.cfg $(sed -n '/!!!! FAILED PATCHES/,$ s/^\([a-z0-9_]*\):$/\1/p' fetch.log)
   fi
   # The fetch puts changed files back, but leaves new ones.
   rm -f chromium/src/third_party/blink/renderer/platform/fingerprint.{cc,h}

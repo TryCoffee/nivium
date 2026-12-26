@@ -3,7 +3,7 @@
 The [one command](../README.md#install) does all of this for you.
 
 Every [release](https://github.com/TryCoffee/nivium/releases/latest) has these packages. All hold the same
-build: the browser, its own Chromium engine, Servo and Ladybird. `SHA256SUMS` is signed with
+build: the browser, its own Chromium engine, Ladybird, Gecko and Servo. `SHA256SUMS` is signed with
 [this key](../website/nivium.asc) (`367E 3BD1 81C4 C10E 70FE 0392 DF73 2EEA F8FE 6122`), as are the packages.
 
 | Distribution | Package | Install |
@@ -20,4 +20,4 @@ the AppImage starts only with the profile that `install.sh` adds.
 The browser tells you when there is a new version. The AppImage then updates itself when you press Update; for a package it
 shows the command to run.
 
-Video and sound in Servo tabs need GStreamer's base and good plugins, which most desktops have already.
+H.264 video (YouTube has others, too) in Gecko tabs needs the system's FFmpeg libraries. Video and sound in Servo tabs need GStreamer's base and good plugins, which most desktops have already.

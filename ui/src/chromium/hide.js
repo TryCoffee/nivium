@@ -1,12 +1,12 @@
 // Runs in every page before its own scripts, but does nothing until the browser answers that ads are
 // blocked here. Then it reports class names and ids as they appear, and gets CSS for those that ads
 // use. A function of its own: pages find no trace of it but the style sheet (a constructed one, so
-// that a page's content policy does not apply).
+// that a page's content policy does not apply). `style` adds CSS in another way, where the engine has one.
 //
 // It must not slow busy pages down: the first change ends the listening, and one look at the whole
 // page, once it is idle, replaces looking at every change. The larger the page, the rarer the looks.
-(send) => {
-  const sheet = new CSSStyleSheet();
+(send, style) => {
+  const sheet = style ? null : new CSSStyleSheet();
   const texts = new Set(), classes = new Set(), ids = new Set();
   const wait = setTimeout, idle = requestIdleCallback, now = performance.now.bind(performance);
   let pause = 0, watching = false, rules = [];
@@ -19,7 +19,7 @@
     const regex = new RegExp(pattern, flags.replace("g", ""));
     return (text) => regex.test(text);
   };
-  const style = (arg, pseudo) => {
+  const styled = (arg, pseudo) => {
     const at = arg.indexOf(":"), name = arg.slice(0, at).trim(), fits = test(arg.slice(at + 1).trim());
     const whole = /^\s*\//.test(arg.slice(at + 1));
     return (e) => {
@@ -40,9 +40,9 @@
     "css-selector": (arg) => (list) => list ? list.flatMap((e) => below(e, arg)) : [...document.querySelectorAll(arg)],
     "has-text": each((arg) => { const fits = test(arg); return (e) => fits(e.textContent); }),
     "min-text-length": each((arg) => (e) => e.textContent.length >= +arg),
-    "matches-css": each((arg) => style(arg, null)),
-    "matches-css-before": each((arg) => style(arg, "::before")),
-    "matches-css-after": each((arg) => style(arg, "::after")),
+    "matches-css": each((arg) => styled(arg, null)),
+    "matches-css-before": each((arg) => styled(arg, "::before")),
+    "matches-css-after": each((arg) => styled(arg, "::after")),
     "matches-attr": each((arg) => {
       const [name, value] = (arg.match(/"(?:[^"\\]|\\.)*"|[^=]+/g) ?? []).map((p) => p.replace(/^"|"$/g, ""));
       const named = name.startsWith("/") ? test(name) : (n) => n === name, fits = value === undefined ? () => true : test(value);
@@ -108,12 +108,14 @@
   // `watch`: the general rules apply here, not only those for the site.
   return (css, watch, special) => {
     if (special) rules = JSON.parse(special).flatMap((rule) => { try { return [understand(rule)]; } catch { return []; } });
-    if (sheet.cssRules.length) {
+    if (style) {
+      if (css) style(css);
+    } else if (sheet.cssRules.length) {
       for (const rule of css.split("\n")) try { sheet.insertRule(rule); } catch {}
     } else {
       sheet.replaceSync(css);
     }
-    if (css && !document.adoptedStyleSheets.includes(sheet)) document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    if (sheet && css && !document.adoptedStyleSheets.includes(sheet)) document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
     if ((watch || rules.length) && !watching) {
       watching = true;
       look();
