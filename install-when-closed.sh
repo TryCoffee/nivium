@@ -13,6 +13,9 @@ gecko=; [ ! -x "$here/target/gecko/browser-gecko" ] || gecko=$here/target/gecko
 if [ -n "$gecko" ]; then
   rm -rf "$gecko.new"; cp -a --reflink=auto "$gecko" "$gecko.new"; "$here/engines/gecko/layout.sh" "$gecko.new"
 fi
+# Ladybird, if DIR's link names a version laid out here (target/ladybird-COMMIT): the link is switched to that one.
+ladybird=$(realpath -q "$from/browser-ladybird" || true)
+case $ladybird in "$here"/target/ladybird-*/bin/browser-ladybird) [ -x "$ladybird" ] || ladybird= ;; *) ladybird= ;; esac
 engine=(libcef.so libvk_swiftshader.so libvulkan.so.1 vk_swiftshader_icd.json v8_context_snapshot.bin icudtl.dat chrome_100_percent.pak chrome_200_percent.pak resources.pak)
 for f in "${engine[@]}"; do cp -L --reflink=auto "$from/$f" "$new/$f"; done
 cp -rL --reflink=auto "$from/locales" "$new/"
@@ -26,4 +29,5 @@ rmdir "$new/locales" "$new"
 if [ -n "$gecko" ]; then
   rm -rf "$gecko"; mv "$gecko.new" "$gecko"; ln -sfn ../gecko/browser-gecko browser-gecko
 fi
+[ -z "$ladybird" ] || ln -sfn "../${ladybird#"$here"/target/}" browser-ladybird
 echo "installed $(date '+%F %T')"
