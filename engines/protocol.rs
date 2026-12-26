@@ -18,6 +18,15 @@ pub enum ToHelper {
     Back(u64),
     Forward(u64),
     Reload(u64),
+    // What the browser asks only of helpers that can do it (Gecko's): from here ...
+    ReloadFresh(u64),
+    Stop(u64),
+    Mute(u64, bool),
+    ExitFullscreen(u64),
+    /// Searches in the page; answered by [`FromHelper::Found`].
+    Find { view: u64, query: String, forward: bool },
+    StopFind(u64),
+    // ... to here.
     Zoom(u64, f32),
     /// Hidden views must not draw: nobody takes their frames.
     Visible(u64, bool),
@@ -70,6 +79,9 @@ pub enum FromHelper {
     /// alert(), confirm() or prompt().
     Dialog { view: u64, id: u64, kind: DialogKind, message: String },
     Files { view: u64, id: u64, many: bool, folder: bool, extensions: Vec<String> },
+    /// The page went fullscreen (a video), or left it.
+    Fullscreen(u64, bool),
+    Found { view: u64, matches: u32, active: u32 },
     /// A menu, dialog or picker has become pointless.
     Gone { view: u64, id: u64 },
     /// The page crashed, or closed itself.

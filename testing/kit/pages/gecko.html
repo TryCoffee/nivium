@@ -1,0 +1,10 @@
+<!doctype html><meta charset="utf-8"><title>dialogs</title><link rel="icon" href="/picture.svg">
+<style>body{margin:0;font:30px sans-serif}body>*{position:absolute;left:20px;font-size:30px}</style>
+<button style="top:20px" onclick="say('confirm '+confirm('Really go on?'))">confirm</button>
+<button style="top:100px" onclick="say('prompt '+prompt('Your name?','Ada'))">prompt</button>
+<input type="file" id="file" multiple accept=".txt,image/*" style="top:180px" onchange="say('files '+[...this.files].map(f=>f.name+' '+f.size))">
+<a style="top:260px" href="/dl/small" download>a file</a>
+<a style="top:340px" href="/links.html" target="_blank">blank</a>
+<button style="top:420px" onclick="open('/welcome.html','','width=300,height=300')">window</button>
+<select id="s" style="top:500px" onchange="say('chosen '+this.value)"><optgroup label="First"><option>One<option selected>Two</optgroup><hr><option disabled>Three<option>Four</select>
+<script>const say=t=>navigator.sendBeacon('/log',t);say('dialogs ready '+navigator.userAgent.replace(/.*rv/,'rv'));addEventListener('copy',()=>say('copied'))</script>

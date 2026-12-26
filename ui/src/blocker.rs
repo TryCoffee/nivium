@@ -57,7 +57,7 @@ impl File {
 const CHOSEN_PREFIX: &str = "list-";
 /// Which of the files here are in use, and the user's own rules: for engine helpers, too.
 const INDEX: &str = "in-use.json";
-/// All the rules in use as one list, for Ladybird, which blocks with its own copy of the same library.
+/// All the rules in use as one list, for Ladybird and Gecko, which block with their own copies of the same library.
 const COMBINED: &str = "combined.txt";
 
 /// The chosen lists, and the user's own rules.

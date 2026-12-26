@@ -25,6 +25,7 @@ pub fn program(engine: EngineKind) -> Option<PathBuf> {
     let name = match engine {
         EngineKind::Servo => "browser-servo",
         EngineKind::Ladybird => "browser-ladybird",
+        EngineKind::Gecko => "browser-gecko",
         EngineKind::Chromium => return None,
     };
     let path = std::env::current_exe().ok()?.with_file_name(name);
@@ -74,11 +75,12 @@ struct Folders {
 }
 
 impl Folders {
-    fn new(engine: EngineKind, private: bool) -> std::io::Result<Self> {
+    fn new() -> std::io::Result<Self> {
         use std::os::unix::fs::DirBuilderExt;
         static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let name = format!("browser-{}-{}-{n}{}", engine.name().to_lowercase(), std::process::id(), if private { "-private" } else { "" });
+        // Short: Ladybird puts sockets below it, whose whole path may have 107 bytes.
+        let name = format!("nivium-{}-{n}", std::process::id());
         let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
         let folders = Self { temp: runtime.join(&name), uploads: crate::chromium::data_dir().with_file_name("uploads").join(&name) };
         let make = |path: &PathBuf| std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path);
@@ -130,11 +132,11 @@ impl Helper {
         let program = program(engine).ok_or_else(|| format!("{} is not installed", engine.name()))?;
         let chromium = crate::chromium::get().ok_or("pages cannot be shown here")?;
         let lists = crate::chromium::data_dir().with_file_name("filters");
-        let folders = Folders::new(engine, private).map_err(|e| e.to_string())?;
+        let folders = Folders::new().map_err(|e| e.to_string())?;
         let mut command = crate::downloads::program(program);
-        // Servo locks itself in; Ladybird is locked in on the way (`confined.rs`).
+        // Servo locks itself in; the others are locked in on the way (`confined.rs`).
         #[cfg(target_os = "linux")]
-        if engine == EngineKind::Ladybird {
+        if engine != EngineKind::Servo {
             let program = command.get_program().to_owned();
             command = crate::downloads::program(std::env::current_exe().map_err(|e| e.to_string())?);
             command.arg(crate::confined::FLAG).arg(program);
@@ -152,6 +154,7 @@ impl Helper {
             .arg(&folders.uploads)
             .env("TMPDIR", &folders.temp)
             .env("XDG_CACHE_HOME", folders.temp.join("cache"))
+            .env("NIVIUM_DOWNLOADS", crate::downloads::folder())
             .env_remove("DBUS_SESSION_BUS_ADDRESS")
             .env("WAYLAND_DISPLAY", chromium.socket())
             .env_remove("WAYLAND_SOCKET")
@@ -170,7 +173,7 @@ impl Helper {
                 move || {
                     for line in from.lines().map_while(Result::ok) {
                         match serde_json::from_str(&line) {
-                            Ok(message) => receive(message, private, &to, &events, &uploads),
+                            Ok(message) => receive(message, (engine, private), &to, &events, &uploads),
                             Err(e) => eprintln!("{}: not understood ({e})", engine.name()),
                         }
                     }
@@ -208,12 +211,13 @@ fn send(to: &Mutex<ChildStdin>, message: &ToHelper) {
 /// A helper's downloads are numbered for themselves; the browser's list also holds Chromium's.
 const REMOTE: u64 = 1 << 63;
 const PRIVATE: u64 = 1 << 62;
+const GECKO: u64 = 1 << 61;
 
 fn hex(text: &str) -> Vec<u8> {
     (0..text.len() / 2).filter_map(|i| u8::from_str_radix(text.get(2 * i..2 * i + 2)?, 16).ok()).collect()
 }
 
-fn receive(message: FromHelper, private: bool, to: &Arc<Mutex<ChildStdin>>, events: &mpsc::UnboundedSender<(ViewId, Event)>, uploads: &Path) {
+fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Arc<Mutex<ChildStdin>>, events: &mpsc::UnboundedSender<(ViewId, Event)>, uploads: &Path) {
     let (view, event) = match message {
         FromHelper::Url(v, url) => (v, Event::Url(url)),
         FromHelper::Title(v, title) => (v, Event::Title(title)),
@@ -228,7 +232,7 @@ fn receive(message: FromHelper, private: bool, to: &Arc<Mutex<ChildStdin>>, even
                 "cancelled" => State::Cancelled,
                 _ => State::Failed("the download did not finish"),
             };
-            let id = REMOTE | if private { PRIVATE } else { 0 } | id;
+            let id = REMOTE | if private { PRIVATE } else { 0 } | if engine == EngineKind::Gecko { GECKO } else { 0 } | id;
             // Of no tab: it also goes on after its tab is closed.
             (0, Event::Download(Download { id, path, received, total, state }))
         }
@@ -270,6 +274,8 @@ fn receive(message: FromHelper, private: bool, to: &Arc<Mutex<ChildStdin>>, even
             let (to, uploads) = (to.clone(), uploads.join(view.to_string()));
             return pick::pick(wanted, move |paths| send(&to, &ToHelper::Files { view, id, paths: hand_over(paths, &uploads, id) }));
         }
+        FromHelper::Fullscreen(v, on) => (v, Event::Fullscreen(on)),
+        FromHelper::Found { view, matches, active } => (view, Event::Find { matches, active }),
         FromHelper::Gone { view, id } => (view, Event::Gone(id)),
         FromHelper::Crashed(v, why) => (v, Event::Crashed(why)),
         FromHelper::Closed(v) => (v, Event::Closed),
@@ -288,9 +294,10 @@ impl Remotes {
             return false;
         }
         let private = id & PRIVATE != 0;
-        let helper = self.helpers.iter().find(|((engine, p), _)| *engine == EngineKind::Ladybird && *p == private);
+        let from = if id & GECKO != 0 { EngineKind::Gecko } else { EngineKind::Ladybird };
+        let helper = self.helpers.iter().find(|((engine, p), _)| *engine == from && *p == private);
         if let Some((_, helper)) = helper {
-            helper.send(&ToHelper::CancelDownload(id & !(REMOTE | PRIVATE)));
+            helper.send(&ToHelper::CancelDownload(id & !(REMOTE | PRIVATE | GECKO)));
         }
         true
     }
@@ -331,7 +338,15 @@ impl Remotes {
             chromium.compose(view, &command);
         }
         let v = view.0;
+        let gecko = key.is_some_and(|(engine, _)| engine == EngineKind::Gecko);
         helper.send(&match command {
+            Command::ReloadFresh if gecko => ToHelper::ReloadFresh(v),
+            Command::ReloadFresh => ToHelper::Reload(v),
+            Command::Stop if gecko => ToHelper::Stop(v),
+            Command::Mute(on) if gecko => ToHelper::Mute(v, on),
+            Command::ExitFullscreen if gecko => ToHelper::ExitFullscreen(v),
+            Command::Find { query, forward } if gecko => ToHelper::Find { view: v, query, forward },
+            Command::StopFind if gecko => ToHelper::StopFind(v),
             Command::Navigate(url) => ToHelper::Navigate(v, url),
             Command::Back => ToHelper::Back(v),
             Command::Forward => ToHelper::Forward(v),

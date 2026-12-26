@@ -199,6 +199,8 @@ impl Helper {
             ToHelper::Files { view, id, paths } => self.with(view, |v| v.files(id, paths)),
             // Its pages start none: the browser has nothing of Servo's to cancel.
             ToHelper::CancelDownload(_) => {}
+            // Not asked of this helper.
+            ToHelper::ReloadFresh(_) | ToHelper::Stop(_) | ToHelper::Mute(..) | ToHelper::ExitFullscreen(_) | ToHelper::Find { .. } | ToHelper::StopFind(_) => {}
         }
     }
 

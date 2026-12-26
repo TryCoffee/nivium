@@ -1,0 +1,423 @@
+// One page of the browser's: a window with a <browser> in it, and what the browser wants to know of it.
+
+import { tell } from "chrome://nivium/content/helper.sys.mjs";
+import * as fullscreen from "chrome://nivium/content/fullscreen.sys.mjs";
+
+const { STATE_START, STATE_STOP, STATE_IS_NETWORK, STATE_BLOCKED_TRACKING_CONTENT } = Ci.nsIWebProgressListener;
+const PROTOCOLS = ["SSL 3", "TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"];
+const system = Services.scriptSecurityManager.getSystemPrincipal();
+let numbers = 0;
+
+const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+
+export class View {
+  id;
+  window = null;
+  browser = null;
+  #wanted = null;
+  #visible = true;
+  #zoom = 1;
+  #muted = false;
+  #progress = null;
+  #blocked = 0;
+  #icon = "";
+  /// What the page waits on: number -> function that takes the browser's answer.
+  #waiting = new Map();
+  #closed = false;
+
+  constructor(id) {
+    this.id = id;
+  }
+
+  // ---------------------------------------------------------------- what the browser wants
+
+  navigate(url) {
+    this.#wanted = url;
+    if (this.browser) {
+      this.#load();
+    } else if (!this.window) {
+      const args = { view: this };
+      args.wrappedJSObject = args;
+      const features = "chrome,dialog=no,titlebar=no,resizable,remote,fission,width=1280,height=800";
+      this.window = Services.ww.openWindow(null, "chrome://nivium/content/view.xhtml", "_blank", features, args);
+    }
+  }
+
+  #load() {
+    const url = this.#wanted;
+    this.#wanted = null;
+    if (url === null) {
+      return;
+    }
+    if (!this.browser.isRemoteBrowser || this.browser.crashed) {
+      this.#renew();
+    }
+    this.browser.fixupAndLoadURIString(url, { triggeringPrincipal: system });
+  }
+
+  /** `fresh`: nothing kept from before is used. */
+  reload(fresh) {
+    if (this.browser?.crashed) {
+      this.#wanted = this.url;
+      this.#load();
+    } else if (fresh) {
+      this.browser?.reloadWithFlags(Ci.nsIWebNavigation.LOAD_FLAGS_BYPASS_CACHE | Ci.nsIWebNavigation.LOAD_FLAGS_BYPASS_PROXY);
+    } else {
+      this.browser?.reload();
+    }
+  }
+
+  mute(on) {
+    this.#muted = on;
+    this.#settle();
+  }
+
+  // The finder's own listener interface.
+  onFindResult() {}
+  onMatchesCountResult({ total, current }) {
+    tell("Found", { view: this.id, matches: Math.max(0, total), active: Math.max(0, current) });
+  }
+
+  #query = null;
+  find(query, forward) {
+    const { finder } = this.browser ?? {};
+    if (!finder) {
+      return;
+    }
+    if (this.#query === null) {
+      finder.addResultListener(this);
+    }
+    if (query !== this.#query) {
+      this.#query = query;
+      finder.caseSensitive = finder.entireWord = false;
+      finder.highlight(!!query, query, false);
+      finder.fastFind(query, false, false);
+    } else {
+      finder.findAgain(query, !forward, false, false);
+    }
+    query ? finder.requestMatchesCount(query, false) : this.onMatchesCountResult({ total: 0, current: 0 });
+  }
+  stopFind() {
+    const { finder } = this.browser ?? {};
+    if (finder && this.#query !== null) {
+      finder.removeResultListener(this);
+      finder.highlight(false, "", false);
+      finder.removeSelection();
+    }
+    this.#query = null;
+  }
+
+  zoom(zoom) {
+    this.#zoom = zoom;
+    if (this.browser?.browsingContext) {
+      this.browser.fullZoom = zoom;
+    }
+  }
+
+  show(on) {
+    this.#visible = on;
+    if (this.browser?.browsingContext) {
+      this.browser.docShellIsActive = on;
+      if (on) {
+        this.browser.focus();
+      }
+    }
+  }
+
+  exitFullscreen() {
+    if (this.window?.document.fullscreenElement) {
+      this.window.document.exitFullscreen().catch(() => {});
+    }
+  }
+
+  close() {
+    this.#closed = true;
+    for (const answer of [...this.#waiting.values()]) {
+      answer(null);
+    }
+    this.#waiting.clear();
+    this.window?.close();
+    this.window = this.browser = null;
+  }
+
+  // ---------------------------------------------------------------- the window
+
+  /** Its window is there (view.js). */
+  loaded(window) {
+    if (this.#closed) {
+      window.close();
+      return;
+    }
+    window.browserDOMWindow = new NewWindows(this);
+    window.docShell.treeOwner.QueryInterface(Ci.nsIInterfaceRequestor).getInterface(Ci.nsIAppWindow).XULBrowserWindow = {
+      QueryInterface: ChromeUtils.generateQI(["nsIXULBrowserWindow"]),
+      setOverLink: link => tell("Link", [this.id, link]),
+      showTooltip() {},
+      hideTooltip() {},
+    };
+    for (const type of ["MozDOMFullscreen:Entered", "MozDOMFullscreen:Exited"]) {
+      window.addEventListener(type, () => this.#fullscreen(type.endsWith("Entered")), true);
+    }
+    this.#renew();
+    this.#load();
+  }
+
+  #renew() {
+    const { document } = this.window;
+    this.browser?.remove();
+    const browser = document.createXULElement("browser");
+    const attributes = {
+      type: "content", primary: "true", remote: "true", maychangeremoteness: "true", messagemanagergroup: "browsers",
+      disablehistory: "false", manualactiveness: "true", style: "flex:1;border:0;margin:0;min-width:0;min-height:0",
+    };
+    for (const [name, value] of Object.entries(attributes)) {
+      browser.setAttribute(name, value);
+    }
+    browser.view = this;
+    this.browser = browser;
+    document.documentElement.append(browser);
+    browser.addEventListener("pagetitlechanged", () => tell("Title", [this.id, browser.contentTitle]));
+    browser.addEventListener("DOMWindowClose", event => {
+      event.preventDefault();
+      tell("Closed", this.id);
+    });
+    browser.addEventListener("oop-browser-crashed", () => {
+      browser.crashed = true;
+      tell("Crashed", [this.id, "The page has crashed"]);
+    });
+    // The page may go to another process: what is set on the old one must be set again.
+    browser.addEventListener("XULFrameLoaderCreated", () => this.#settle());
+    browser.addProgressListener(this, Ci.nsIWebProgress.NOTIFY_ALL);
+    this.#settle();
+  }
+
+  #settle() {
+    this.browser.docShellIsActive = this.#visible;
+    this.browser.fullZoom = this.#zoom;
+    if (this.#muted !== this.browser.audioMuted) {
+      this.#muted ? this.browser.mute() : this.browser.unmute();
+    }
+    if (this.#visible) {
+      this.browser.focus();
+    }
+  }
+
+  #fullscreen(on) {
+    fullscreen.changed(this, on);
+    tell("Fullscreen", [this.id, on]);
+  }
+
+  // ---------------------------------------------------------------- what the browser must know
+
+  get url() {
+    return this.browser.currentURI?.spec ?? "";
+  }
+
+  QueryInterface = ChromeUtils.generateQI(["nsIWebProgressListener", "nsISupportsWeakReference"]);
+
+  onStateChange(progress, request, flags) {
+    if (!progress.isTopLevel || !(flags & STATE_IS_NETWORK)) {
+      return;
+    }
+    if (flags & STATE_START) {
+      this.#tellProgress(0.1);
+    } else if (flags & STATE_STOP) {
+      this.#tellProgress(null);
+      this.#tellHistory();
+    }
+  }
+
+  onProgressChange(progress, request, now, all, nowTotal, allTotal) {
+    if (allTotal > 0 && this.#progress !== null) {
+      this.#tellProgress(Math.min(0.9, 0.1 + 0.8 * (nowTotal / allTotal)));
+    }
+  }
+
+  #tellProgress(progress) {
+    // Not every small step: each one is a frame of the browser's.
+    if (progress === this.#progress || (progress > 0.1 && Math.abs(progress - this.#progress) < 0.1)) {
+      return;
+    }
+    this.#progress = progress;
+    tell("Progress", [this.id, progress]);
+  }
+
+  onLocationChange(progress, request, location, flags) {
+    if (!progress.isTopLevel || (location.spec === "about:blank" && !this.browser.canGoBack)) {
+      return;
+    }
+    if (!(flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT)) {
+      this.#blocked = 0;
+      this.#icon = "";
+      tell("Blocked", [this.id, 0]);
+      this.#forget();
+    }
+    tell("Url", [this.id, location.spec]);
+    this.#tellHistory();
+  }
+
+  #tellHistory() {
+    if (this.browser) {
+      tell("History", { view: this.id, back: this.browser.canGoBack, forward: this.browser.canGoForward });
+    }
+  }
+
+  onSecurityChange() {
+    const info = this.browser.securityUI?.secInfo;
+    if (!info) {
+      return;
+    }
+    const chain = info.succeededCertChain.length ? info.succeededCertChain : info.failedCertChain;
+    tell("Connection", { view: this.id, protocol: PROTOCOLS[info.protocolVersion] ?? "TLS", chain: chain.map(c => hex(c.getRawDER())) });
+  }
+
+  onContentBlockingEvent(progress, request, event) {
+    if (!(event & STATE_BLOCKED_TRACKING_CONTENT)) {
+      return;
+    }
+    const log = JSON.parse(this.browser.browsingContext.currentWindowGlobal?.contentBlockingLog ?? "{}");
+    const hosts = Object.entries(log).filter(([, entries]) => entries.some(([state, blocked]) => blocked && state === STATE_BLOCKED_TRACKING_CONTENT));
+    if (hosts.length !== this.#blocked) {
+      this.#blocked = hosts.length;
+      tell("Blocked", [this.id, hosts.length]);
+    }
+  }
+
+  onStatusChange() {}
+
+  /** `candidates`: the page's icons, best first. */
+  async icon(candidates, principal) {
+    const key = candidates.join(" ");
+    if (key === this.#icon) {
+      return;
+    }
+    this.#icon = key;
+    for (const url of candidates) {
+      const png = await picture(this.window, url, principal).catch(() => null);
+      if (this.#icon !== key || !this.window) {
+        return;
+      }
+      if (png) {
+        tell("Icon", [this.id, hex(png)]);
+        return;
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- what the browser shows for the page
+
+  /** Asks the browser; `answer` gets what the user said, or null. */
+  ask(kind, message, answer) {
+    const id = ++numbers;
+    this.#waiting.set(id, answer);
+    tell(kind, { view: this.id, id, ...message });
+    return id;
+  }
+
+  reply(id, value) {
+    const answer = this.#waiting.get(id);
+    this.#waiting.delete(id);
+    answer?.(value);
+  }
+
+  /** The page needs no answer any more. */
+  withdraw(id) {
+    if (this.#waiting.delete(id)) {
+      tell("Gone", { view: this.id, id });
+    }
+  }
+
+  #forget() {
+    for (const [id, answer] of [...this.#waiting]) {
+      this.withdraw(id);
+      answer(null);
+    }
+  }
+
+  /** `entries`: { label, enabled, chosen, run }, { heading } or null for a line. */
+  menu(at, entries, dismissed = () => {}) {
+    const items = entries.map(e => {
+      if (!e) {
+        return "Line";
+      }
+      return e.heading !== undefined ? { Heading: e.heading } : { Entry: { label: e.label, enabled: e.enabled !== false, chosen: !!e.chosen } };
+    });
+    return this.ask("Menu", { at: at.map(Math.round), items }, item => {
+      const entry = item === null || item === undefined ? null : entries[item];
+      entry?.run ? entry.run() : dismissed();
+    });
+  }
+
+  newTab(url, behind) {
+    tell("NewTab", { view: this.id, url, behind });
+  }
+}
+
+/** Pages that want a window: the browser makes a tab of the address. */
+class NewWindows {
+  #view;
+  constructor(view) {
+    this.#view = view;
+  }
+
+  QueryInterface = ChromeUtils.generateQI(["nsIBrowserDOMWindow"]);
+
+  #open(uri, where) {
+    if (uri && where !== Ci.nsIBrowserDOMWindow.OPEN_PRINT_BROWSER && uri.spec !== "about:blank") {
+      this.#view.newTab(uri.spec, where === Ci.nsIBrowserDOMWindow.OPEN_NEWTAB_BACKGROUND);
+    }
+    return null;
+  }
+
+  createContentWindow(uri, info, where) {
+    return this.#open(uri, where);
+  }
+  createContentWindowInFrame(uri, params, where) {
+    return this.#open(uri, where);
+  }
+  openURI(uri, info, where) {
+    return this.#open(uri, where);
+  }
+  openURIInFrame(uri, params, where) {
+    return this.#open(uri, where);
+  }
+  canClose() {
+    return true;
+  }
+  get tabCount() {
+    return 1;
+  }
+}
+
+/** The icon at this address as PNG, 64 pixels at most. */
+async function picture(window, url, principal) {
+  const channel = Services.io.newChannelFromURI(Services.io.newURI(url), null, principal, principal,
+    Ci.nsILoadInfo.SEC_ALLOW_CROSS_ORIGIN_INHERITS_SEC_CONTEXT, Ci.nsIContentPolicy.TYPE_INTERNAL_IMAGE_FAVICON);
+  const { NetUtil } = ChromeUtils.importESModule("resource://gre/modules/NetUtil.sys.mjs");
+  const [bytes, type] = await new Promise((resolve, reject) => {
+    NetUtil.asyncFetch(channel, (stream, status, request) => {
+      if (!Components.isSuccessCode(status) || (request instanceof Ci.nsIHttpChannel && !request.requestSucceeded)) {
+        reject(status);
+        return;
+      }
+      const binary = Cc["@mozilla.org/binaryinputstream;1"].createInstance(Ci.nsIBinaryInputStream);
+      binary.setInputStream(stream);
+      const size = stream.available();
+      size && size < 4_000_000 ? resolve([new Uint8Array(binary.readByteArray(size)), request.contentType]) : reject(size);
+    });
+  });
+  const image = new window.Image();
+  const address = window.URL.createObjectURL(new window.Blob([bytes], { type }));
+  try {
+    image.src = address;
+    await image.decode();
+    const size = Math.min(64, Math.max(image.naturalWidth, image.naturalHeight) || 64);
+    const canvas = window.document.createElementNS("http://www.w3.org/1999/xhtml", "canvas");
+    canvas.width = canvas.height = type.includes("svg") ? 64 : size;
+    canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+    const png = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+    return new Uint8Array(await png.arrayBuffer());
+  } finally {
+    window.URL.revokeObjectURL(address);
+  }
+}
