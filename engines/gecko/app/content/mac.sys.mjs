@@ -34,6 +34,16 @@ function windowOf(window) {
   return pointer(ctypes.UInt64(nativeHandle));
 }
 
+/** Where the page is on the screen, and how large (`Place` in ../../../protocol.rs). Not by the engine's own means: those end a
+ * page's fullscreen. */
+export function move(window, { width, height, scale, at: [x, y] }) {
+  const [w, h] = [width / scale, height / scale];
+  const top = {};
+  // The system counts from the bottom of the first screen.
+  Cc["@mozilla.org/gfx/screenmanager;1"].getService(Ci.nsIScreenManager).primaryScreen.GetRectDisplayPix({}, {}, {}, top);
+  send(ctypes.void_t, windowOf(window), "setFrame:display:", [Rect, Rect(Point(x, top.value - y - h), Point(w, h))], [ctypes.bool, true]);
+}
+
 /** The view the engine puts its layer in. */
 function host(view) {
   if (nameOf(view).readString() === "PixelHostingView") {

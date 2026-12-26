@@ -144,9 +144,7 @@ export class View {
   place(place) {
     this.#place = place;
     if (this.window && this.browser) {
-      const { width, height, scale, at } = place;
-      this.window.moveTo(...at);
-      this.window.resizeTo(width / scale, height / scale);
+      mac.move(this.window, place);
     }
   }
 
