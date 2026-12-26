@@ -39,7 +39,13 @@ cp "$bin" "$app/Contents/MacOS/Nivium"
 # docs/images/icon.svg on Apple's grid (824 of 1024 pixels), made with iconutil from 128 pixels up: macOS puts
 # smaller pictures of its own on a grey plate, and scales these well.
 cp "$repo/packaging/macos/icon.icns" "$app/Contents/Resources/icon.icns"
-plist "$app" "Nivium" org.nivium.Nivium "<key>CFBundleIconFile</key><string>icon</string>"
+# Without these texts macOS ends a program that reaches for the camera, the microphone or Bluetooth (passkeys on a phone).
+# They count for the engines' processes, too.
+uses=""
+for u in Camera Microphone BluetoothAlways; do
+    uses+="<key>NS${u}UsageDescription</key><string>Websites that you allow it in Nivium can then use it.</string>"
+done
+plist "$app" "Nivium" org.nivium.Nivium "<key>CFBundleIconFile</key><string>icon</string>$uses"
 cp -R "$fw" "$app/Contents/Frameworks/"
 for h in "Helper" "Helper (GPU)" "Helper (Renderer)" "Helper (Plugin)" "Helper (Alerts)"; do
     helper="$app/Contents/Frameworks/Nivium $h.app"
