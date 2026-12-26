@@ -2,7 +2,7 @@
    buffer full. It ends with the browser's last word, so that nothing waits on it at the end. */
 /* global ctypes */
 "use strict";
-const libc = ctypes.open("libc.so.6");
+const libc = ctypes.open(navigator.platform.startsWith("Mac") ? "/usr/lib/libSystem.B.dylib" : "libc.so.6");
 const read = libc.declare("read", ctypes.default_abi, ctypes.ssize_t, ctypes.int, ctypes.voidptr_t, ctypes.size_t);
 const buffer = new Uint8Array(65536);
 const text = new TextDecoder();

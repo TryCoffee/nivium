@@ -13,26 +13,10 @@ if [ "$(cat "$out/VERSION" 2>/dev/null)" != "$VERSION" ]; then
   # browser/: Firefox's interface. The rest: reports to Mozilla, updates, the local AI runtime.
   tar -C "$out/engine" --strip-components=1 -xJf "$tar" --exclude=firefox/browser --exclude='firefox/*.sig' --exclude=firefox/distribution \
     --exclude=firefox/crash{helper,reporter} --exclude=firefox/{pingsender,updater,updater.ini,update-settings.ini,icons,removed-files,precomplete,libonnxruntime.so,application.ini}
-  # The licences of the engine (MPL-2.0) and of all it is made of, from its own page about them.
-  python3 -I - "$out" <<'PY'
-import struct, sys, zlib
-out = sys.argv[1]
-# A zip file, but with its list of files at the beginning: Python's own module refuses it.
-data = open(f"{out}/engine/omni.ja", "rb").read()
-end = data.rindex(b"PK\5\6"); count, size, start = struct.unpack("<HII", data[end + 10:end + 20]); at = start
-for _ in range(count):
-    how, packed, full, name, extra, comment, place = *struct.unpack("<H", data[at + 10:at + 12]), *struct.unpack("<II", data[at + 20:at + 28]), *struct.unpack("<HHH", data[at + 28:at + 34]), *struct.unpack("<I", data[at + 42:at + 46])
-    if data[at + 46:at + 46 + name].decode() == "chrome/toolkit/content/global/license.html":
-        body = place + 30 + sum(struct.unpack("<HH", data[place + 26:place + 30]))
-        page = data[body:body + packed]
-        open(f"{out}/LICENSES.html", "wb").write(zlib.decompress(page, -15) if how == 8 else page)
-        break
-    at += 46 + name + extra + comment
-else:
-    sys.exit("the engine's licences were not found")
-PY
+  python3 -I "$here/licences.py" "$out/engine/omni.ja" "$out/LICENSES.html"
   echo $VERSION > "$out/VERSION"
 fi
 rm -rf "$out/engine/nivium"; cp -r "$here/app" "$out/engine/nivium"
 cp "$here/../../ui/src/chromium/hide.js" "$out/engine/nivium/content/"
+cp "$here/system/linux.js" "$out/engine/nivium/defaults/preferences/system.js"
 cp "$here/browser-gecko" "$out/browser-gecko"

@@ -28,7 +28,11 @@ pub fn program(engine: EngineKind) -> Option<PathBuf> {
         EngineKind::Gecko => "browser-gecko",
         EngineKind::Chromium => return None,
     };
-    let path = std::env::current_exe().ok()?.with_file_name(name);
+    let own = std::env::current_exe().ok()?;
+    let path = own.with_file_name(name);
+    // In a Mac app they lie beside the program's folder: Nivium.app/Contents/Helpers.
+    #[cfg(target_os = "macos")]
+    let path = if path.is_file() { path } else { own.parent()?.with_file_name("Helpers").join(name) };
     path.is_file().then_some(path)
 }
 
@@ -58,9 +62,26 @@ pub struct Remotes {
     rules: Rules,
 }
 
+/// To a helper: messages, a line each. A thread writes them, so that one that has stopped listening holds up nobody.
+type Pipe = std::sync::mpsc::Sender<String>;
+
+fn pipe(mut to: ChildStdin, engine: EngineKind) -> std::io::Result<Pipe> {
+    let (pipe, lines) = std::sync::mpsc::channel::<String>();
+    let write = move || {
+        for line in lines {
+            // A dead helper shows by the end of its output.
+            if to.write_all(line.as_bytes()).is_err() {
+                return;
+            }
+        }
+    };
+    std::thread::Builder::new().name(format!("to-{}", engine.name())).spawn(write)?;
+    Ok(pipe)
+}
+
 struct Helper {
     child: Child,
-    to: Arc<Mutex<ChildStdin>>,
+    to: Pipe,
     /// Its open views; told if it dies.
     views: Arc<Mutex<HashSet<ViewId>>>,
     _folders: Folders,
@@ -163,7 +184,7 @@ impl Helper {
             .stdout(Stdio::piped())
             .spawn()
             .map_err(|e| e.to_string())?;
-        let to = Arc::new(Mutex::new(child.stdin.take().unwrap()));
+        let to = pipe(child.stdin.take().unwrap(), engine).map_err(|e| e.to_string())?;
         let views: Arc<Mutex<HashSet<ViewId>>> = Arc::default();
         let from = BufReader::new(child.stdout.take().unwrap());
         std::thread::Builder::new()
@@ -201,10 +222,53 @@ impl Helper {
     }
 }
 
-fn send(to: &Mutex<ChildStdin>, message: &ToHelper) {
+fn send(to: &Pipe, message: &ToHelper) {
     if let Ok(line) = serde_json::to_string(message) {
-        // A dead helper shows by the end of its output.
-        let _ = writeln!(to.lock().unwrap(), "{line}");
+        let _ = to.send(line + "\n");
+    }
+}
+
+/// macOS: which helper each view is in, for what goes there without the UI (`chromium/mac.rs`).
+#[cfg(target_os = "macos")]
+static PIPES: std::sync::LazyLock<Mutex<HashMap<ViewId, Pipe>>> = std::sync::LazyLock::new(Mutex::default);
+
+/// Tells the helper that has this view something; `false` if none has.
+#[cfg(target_os = "macos")]
+pub fn tell(view: ViewId, message: impl FnOnce(u64) -> ToHelper) -> bool {
+    let pipes = PIPES.lock().unwrap();
+    let Some(to) = pipes.get(&view) else { return false };
+    send(to, &message(view.0));
+    true
+}
+
+#[cfg(target_os = "macos")]
+fn cursor(name: &str) -> iced::mouse::Interaction {
+    use iced::mouse::Interaction as I;
+    match name {
+        "none" => I::Hidden,
+        "context-menu" => I::ContextMenu,
+        "help" => I::Help,
+        "pointer" => I::Pointer,
+        "progress" => I::Progress,
+        "wait" => I::Wait,
+        "cell" => I::Cell,
+        "crosshair" => I::Crosshair,
+        "text" | "vertical-text" => I::Text,
+        "alias" => I::Alias,
+        "copy" => I::Copy,
+        "move" => I::Move,
+        "no-drop" => I::NoDrop,
+        "not-allowed" => I::NotAllowed,
+        "grab" => I::Grab,
+        "grabbing" => I::Grabbing,
+        "e-resize" | "w-resize" | "ew-resize" | "col-resize" => I::ResizingHorizontally,
+        "n-resize" | "s-resize" | "ns-resize" | "row-resize" => I::ResizingVertically,
+        "ne-resize" | "sw-resize" | "nesw-resize" => I::ResizingDiagonallyUp,
+        "nw-resize" | "se-resize" | "nwse-resize" => I::ResizingDiagonallyDown,
+        "all-scroll" => I::AllScroll,
+        "zoom-in" => I::ZoomIn,
+        "zoom-out" => I::ZoomOut,
+        _ => I::Idle,
     }
 }
 
@@ -217,7 +281,7 @@ fn hex(text: &str) -> Vec<u8> {
     (0..text.len() / 2).filter_map(|i| u8::from_str_radix(text.get(2 * i..2 * i + 2)?, 16).ok()).collect()
 }
 
-fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Arc<Mutex<ChildStdin>>, events: &mpsc::UnboundedSender<(ViewId, Event)>, uploads: &Path) {
+fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe, events: &mpsc::UnboundedSender<(ViewId, Event)>, uploads: &Path) {
     let (view, event) = match message {
         FromHelper::Url(v, url) => (v, Event::Url(url)),
         FromHelper::Title(v, title) => (v, Event::Title(title)),
@@ -288,6 +352,12 @@ fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Arc<
         FromHelper::Fullscreen(v, on) => (v, Event::Fullscreen(on)),
         FromHelper::Found { view, matches, active } => (view, Event::Find { matches, active }),
         FromHelper::Gone { view, id } => (view, Event::Gone(id)),
+        #[cfg(target_os = "macos")]
+        FromHelper::Layer(v, context) => (v, Event::Layer(context)),
+        #[cfg(target_os = "macos")]
+        FromHelper::Cursor(v, name) => (v, Event::Cursor(cursor(&name))),
+        #[cfg(not(target_os = "macos"))]
+        FromHelper::Layer(..) | FromHelper::Cursor(..) => return,
         FromHelper::Crashed(v, why) => (v, Event::Crashed(why)),
         FromHelper::Closed(v) => (v, Event::Closed),
     };
@@ -339,6 +409,8 @@ impl Remotes {
         let helper = &self.helpers[&key];
         helper.views.lock().unwrap().insert(view);
         helper.send(&ToHelper::Open(view.0));
+        #[cfg(target_os = "macos")]
+        PIPES.lock().unwrap().insert(view, helper.to.clone());
     }
 
     pub fn send(&mut self, view: ViewId, command: Command) {
@@ -369,6 +441,8 @@ impl Remotes {
             Command::Reply(id, text) => ToHelper::Answered { view: v, id, text },
             Command::Close => {
                 helper.views.lock().unwrap().remove(&view);
+                #[cfg(target_os = "macos")]
+                PIPES.lock().unwrap().remove(&view);
                 if let Some(chromium) = crate::chromium::get() {
                     chromium.forget(view);
                 }

@@ -43,5 +43,12 @@ for h in "Helper" "Helper (GPU)" "Helper (Renderer)" "Helper (Plugin)" "Helper (
     cp "$bin" "$helper/Contents/MacOS/Nivium $h"
     plist "$helper" "Nivium $h" org.nivium.Nivium.helper "<key>LSUIElement</key><string>1</string>"
 done
+# The other engines, each a program of its own: Gecko (engines/gecko/layout-mac.sh) and Ladybird, if they are built.
+helpers="$app/Contents/Helpers"; licenses="$app/Contents/Resources/licenses"; mkdir -p "$helpers" "$licenses"
+cp "$repo/LICENSE" "$licenses/Nivium.txt"
+if [ -d "$repo/target-pkg/gecko/mac" ]; then
+    cp -R "$repo/target-pkg/gecko/mac/Gecko.app" "$repo/target-pkg/gecko/mac/browser-gecko" "$helpers/"
+    cp "$repo/target-pkg/gecko/mac/LICENSES.html" "$licenses/Gecko.html"
+fi
 codesign -s - --force --deep "$app"
 echo "$app"

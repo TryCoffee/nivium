@@ -125,6 +125,12 @@ pub fn track(input: &Input, view: ViewId) -> Option<ViewId> {
     }
 }
 
+/// Which page has been told that this key is down.
+#[cfg(target_os = "macos")]
+pub fn holder(code: u32) -> Option<ViewId> {
+    STATE.lock().unwrap().held.iter().find(|(c, _)| *c == code).map(|(_, view)| *view)
+}
+
 /// The keys still down, which the caller must release.
 pub fn take_held() -> Vec<(u32, ViewId)> {
     std::mem::take(&mut STATE.lock().unwrap().held)

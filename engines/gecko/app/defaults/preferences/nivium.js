@@ -1,4 +1,4 @@
-// What the engine must know before it starts. The browser's own switches come over the pipe (helper.sys.mjs).
+// What the engine must know before it starts; what differs between systems is in ../../../system. The browser's own switches come over the pipe (helper.sys.mjs).
 pref("toolkit.defaultChromeURI", "chrome://nivium/content/start.xhtml");
 pref("toolkit.defaultChromeFeatures", "chrome,dialog=no,titlebar=no,width=100,height=100");
 pref("browser.dom.window.dump.enabled", true);
@@ -74,7 +74,6 @@ pref("extensions.enabledScopes", 0);
 pref("extensions.autoDisableScopes", 15);
 
 // What Firefox sets in its interface's settings, not in the engine's.
-pref("security.sandbox.content.level", 6);
 pref("security.mixed_content.block_active_content", true);
 pref("security.mixed_content.upgrade_display_content", true);
 pref("security.insecure_connection_text.enabled", false);
@@ -122,8 +121,6 @@ pref("browser.tabs.remote.autostart", true);
 pref("fission.autostart", true);
 // Tabs are kept by the browser.
 pref("browser.sessionstore.disable_platform_collection", true);
-pref("widget.gtk.rounded-bottom-corners.enabled", false);
-pref("widget.wayland.fractional-scale.enabled", true);
 pref("full-screen-api.transition-duration.enter", "0 0");
 pref("full-screen-api.transition-duration.leave", "0 0");
 pref("full-screen-api.warning.timeout", 0);

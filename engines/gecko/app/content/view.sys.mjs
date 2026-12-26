@@ -7,6 +7,8 @@ import * as rules from "chrome://nivium/content/rules.sys.mjs";
 const { STATE_START, STATE_STOP, STATE_IS_NETWORK, STATE_BLOCKED_TRACKING_CONTENT } = Ci.nsIWebProgressListener;
 const PROTOCOLS = ["SSL 3", "TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"];
 const system = Services.scriptSecurityManager.getSystemPrincipal();
+/** On macOS: what stands in for a window of the browser's compositor. */
+let mac = null;
 let numbers = 0;
 
 const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
@@ -25,9 +27,15 @@ export class View {
   /// What the page waits on: number -> function that takes the browser's answer.
   #waiting = new Map();
   #closed = false;
+  #input = null;
+  #lent = null;
+  #place = null;
 
   constructor(id) {
     this.id = id;
+    if (Services.appinfo.OS === "Darwin") {
+      mac ??= ChromeUtils.importESModule("chrome://nivium/content/mac.sys.mjs");
+    }
   }
 
   // ---------------------------------------------------------------- what the browser wants
@@ -132,8 +140,37 @@ export class View {
     }
   }
 
+  /** macOS: where the page goes, and how large (../../../protocol.rs). */
+  place(place) {
+    this.#place = place;
+    if (this.window && this.browser) {
+      const { width, height, scale, at } = place;
+      this.window.moveTo(...at);
+      this.window.resizeTo(width / scale, height / scale);
+    }
+  }
+
+  /** macOS. */
+  input(input) {
+    this.#input?.take(input);
+  }
+
+  #lend() {
+    if (this.#place) {
+      this.place(this.#place);
+    }
+    this.#input = new mac.Input(this);
+    this.#input.focus(true);
+    this.#lent = mac.lend(this.window);
+    tell("Layer", [this.id, this.#lent.id]);
+  }
+
   close() {
     this.#closed = true;
+    if (this.#lent) {
+      mac.release(this.#lent);
+      this.#lent = null;
+    }
     for (const answer of [...this.#waiting.values()]) {
       answer(null);
     }
@@ -162,6 +199,15 @@ export class View {
     }
     this.#renew();
     this.#load();
+    if (mac) {
+      // Once it is there: then the engine has made what it draws on.
+      window.requestAnimationFrame(() => window.setTimeout(() => this.window && this.#lend(), 0));
+    }
+  }
+
+  /** Before the window appears (view.js). */
+  opening(window) {
+    mac?.hide(window);
   }
 
   #renew() {
@@ -338,6 +384,11 @@ export class View {
 
   /** `entries`: { label, enabled, chosen, run }, { heading } or null for a line. */
   menu(at, entries, dismissed = () => {}) {
+    if (this.#lent) {
+      // Counted from the screen's corner; on Linux a page's window is always there.
+      const { mozInnerScreenX: x, mozInnerScreenY: y, devicePixelRatio: scale } = this.window;
+      at = [at[0] - x * scale, at[1] - y * scale, at[2], at[3]];
+    }
     const items = entries.map(e => {
       if (!e) {
         return "Line";

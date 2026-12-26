@@ -200,7 +200,7 @@ impl Helper {
             // Its pages start none: the browser has nothing of Servo's to cancel.
             ToHelper::CancelDownload(_) => {}
             // Not asked of this helper.
-            ToHelper::ReloadFresh(_) | ToHelper::Stop(_) | ToHelper::Mute(..) | ToHelper::ExitFullscreen(_) | ToHelper::Find { .. } | ToHelper::StopFind(_) => {}
+            ToHelper::Page { .. } | ToHelper::Place { .. } | ToHelper::Input { .. } | ToHelper::ReloadFresh(_) | ToHelper::Stop(_) | ToHelper::Mute(..) | ToHelper::ExitFullscreen(_) | ToHelper::Find { .. } | ToHelper::StopFind(_) => {}
         }
     }
 

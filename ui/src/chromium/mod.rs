@@ -20,6 +20,8 @@ mod mac_app;
 #[cfg(target_os = "macos")]
 use compositor as mac;
 #[cfg(target_os = "macos")]
+mod mac_input;
+#[cfg(target_os = "macos")]
 mod mac_page;
 #[cfg(target_os = "macos")]
 mod mac_pointer;
@@ -1449,6 +1451,12 @@ impl Chromium {
     #[cfg(target_os = "macos")]
     pub fn keys_to_ui(&self, id: iced::window::Id) {
         self.compositor.send(ToCompositor::KeysToUi(id));
+    }
+
+    /// The layer a helper process draws this page on.
+    #[cfg(target_os = "macos")]
+    pub fn layer(&self, view: ViewId, context: u32) {
+        self.compositor.send(ToCompositor::Layer(view, context));
     }
 
     /// Where the page area begins in the window, in pixels.

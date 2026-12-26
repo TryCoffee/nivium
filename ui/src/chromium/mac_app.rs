@@ -57,6 +57,7 @@ define_class!(
             if keep(event) {
                 return;
             }
+            super::mac_input::note(event);
             if kind == NSEventType::LeftMouseDown || kind == NSEventType::RightMouseDown || kind == NSEventType::OtherMouseDown {
                 super::compositor::pressed(event.windowNumber());
             }

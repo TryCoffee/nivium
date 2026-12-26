@@ -3,14 +3,21 @@
 //! menu, suggestions, the start page), the page's window goes beneath ours, which is see-through where
 //! it draws nothing. Takes the same orders as the Linux compositor (`compositor.rs`).
 //!
+//! A page of a helper process (Ladybird's) cannot be a window here: macOS gives no window to another
+//! program. The helper says which layer it draws on, and that is shown inside our own window, above the UI's
+//! picture or beneath it. Its input comes through the UI, as on Linux, and goes on to the helper from here.
+//!
 //! All of it happens on the main thread, where AppKit and CEF's UI thread both are.
 
+use super::mac_input;
 use crate::engine::{Event, ViewId};
+use crate::remote::protocol::{Input, ToHelper};
+use crate::remote::tell;
 use iced::window::Id as WindowId;
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
-use objc2::{MainThreadMarker, msg_send};
-use objc2_app_kit::{NSColor, NSView, NSWindow, NSWindowOrderingMode, NSWindowStyleMask};
+use objc2::runtime::{AnyClass, AnyObject, Bool};
+use objc2::{MainThreadMarker, class, msg_send};
+use objc2_app_kit::{NSColor, NSScreen, NSView, NSWindow, NSWindowOrderingMode, NSWindowStyleMask};
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -21,7 +28,7 @@ pub use crate::remote::protocol::APP_ID_PREFIX;
 /// Linux only: which pages show an extension's popup.
 pub static EXTENSION_POPUPS: Mutex<Vec<ViewId>> = Mutex::new(Vec::new());
 
-/// As on Linux (most of it is for input, which here reaches the page's window by itself).
+/// As on Linux. Input reaches Chromium's windows by itself, so what comes here is for helpers' pages.
 #[allow(dead_code)]
 pub enum ToCompositor {
     Size(ViewId, u32, u32),
@@ -48,6 +55,8 @@ pub enum ToCompositor {
     Quit,
     /// The window Chromium has made for this page: its `NSView`.
     Page(ViewId, usize),
+    /// The layer (CoreAnimation context) a helper draws this page on; 0: none now.
+    Layer(ViewId, u32),
     /// The UI wants the keyboard (its address bar, a field of a menu).
     KeysToUi(WindowId),
 }
@@ -65,6 +74,12 @@ struct Screen {
 #[derive(Default)]
 struct Page {
     window: Option<Retained<NSWindow>>,
+    /// Of a helper's page, instead: a layer of ours, and in it one that shows the helper's.
+    layer: Option<Retained<AnyObject>>,
+    /// What its helper was last told of its place.
+    told: Option<(u32, u32, f64)>,
+    /// Whether it was last told that it has the keyboard.
+    focused: bool,
     /// Of the page area, in pixels.
     size: (u32, u32),
     /// Which of ours it is attached to, and whether beneath it.
@@ -86,6 +101,8 @@ struct State {
     screens: HashMap<WindowId, Screen>,
     pages: HashMap<ViewId, Page>,
     events: Option<super::Events>,
+    /// The page the pointer is on, and where.
+    pointer: Option<(ViewId, f64, f64)>,
 }
 
 thread_local! {
@@ -181,6 +198,13 @@ fn carry_out(message: ToCompositor) {
             if let Some(page) = before.filter(|b| *b != view).and_then(|b| s.pages.get_mut(&b)) {
                 detach(page);
             }
+            // The page's window, now gone, may have had the keyboard; a helper's page gets it through ours.
+            if tell(view, |view| ToHelper::Input { view, input: Input::Focus(true) }) {
+                s.pages.entry(view).or_default().focused = true;
+                if let Some(window) = s.screens.get(&id).and_then(|s| s.window.as_ref()).filter(|_| before != Some(view)) {
+                    window.makeKeyWindow();
+                }
+            }
             // (A tab without a page yet: nothing behind.)
             if let Some(window) = s.screens.get(&id).and_then(|s| s.window.as_ref()) {
                 window.setHasShadow(true);
@@ -207,6 +231,9 @@ fn carry_out(message: ToCompositor) {
             let _ = done.send(());
         }
         C::KeysToUi(id) => {
+            if let Some(view) = s.screens.get(&id).and_then(|s| s.view) {
+                focus(s, view, false);
+            }
             if let Some(window) = s.screens.get(&id).and_then(|s| s.window.as_ref()) {
                 window.makeKeyWindow();
             }
@@ -215,6 +242,58 @@ fn carry_out(message: ToCompositor) {
             if let Some(window) = s.screens.get(&id).and_then(|s| s.window.as_ref()) {
                 window.makeKeyAndOrderFront(None);
             }
+        }
+        C::Layer(view, context) => {
+            let page = s.pages.entry(view).or_default();
+            if context == 0 {
+                if let Some(layer) = page.layer.take() {
+                    // SAFETY: a layer of ours, on the main thread.
+                    let _: () = unsafe { msg_send![&*layer, removeFromSuperlayer] };
+                }
+                page.on = None;
+            } else {
+                show(page, context);
+                page.painted = (0, 0);
+            }
+            if let Some(id) = s.screens.iter().find(|(_, screen)| screen.view == Some(view)).map(|(id, _)| *id) {
+                arrange(s, id);
+            }
+        }
+        C::Focus(id) => {
+            if let Some(view) = s.screens.get(&id).and_then(|s| s.view) {
+                focus(s, view, true);
+            }
+        }
+        C::Motion(view, x, y) => {
+            s.pointer = Some((view, x, y));
+            tell(view, |view| ToHelper::Input { view, input: Input::Motion { x, y, keys: mac_input::modifiers() } });
+        }
+        C::Button(view, button, pressed) => {
+            let Some((_, x, y)) = s.pointer.filter(|p| p.0 == view) else { return };
+            if pressed {
+                // The window may have been moved since: menus of the page's open at their place on the screen.
+                if let Some(page) = s.pages.get_mut(&view) {
+                    page.told = None;
+                }
+                if let Some(id) = s.screens.iter().find(|(_, screen)| screen.view == Some(view)).map(|(id, _)| *id) {
+                    arrange(s, id);
+                }
+                focus(s, view, true);
+            }
+            let button = [0x110, 0x112, 0x111, 0x116, 0x115].iter().position(|b| *b == button).unwrap_or(0) as u8;
+            tell(view, |view| ToHelper::Input { view, input: Input::Button { x, y, button, pressed, clicks: mac_input::clicks(), keys: mac_input::modifiers() } });
+        }
+        C::Wheel(dx, dy) => {
+            let Some((view, x, y)) = s.pointer else { return };
+            tell(view, |view| ToHelper::Input { view, input: Input::Wheel { x, y, dx, dy, keys: mac_input::modifiers() } });
+        }
+        C::Leave => {
+            if let Some((view, ..)) = s.pointer.take() {
+                tell(view, |view| ToHelper::Input { view, input: Input::Leave });
+            }
+        }
+        C::Key(view, code, pressed) => {
+            tell(view, |view| ToHelper::Input { view, input: mac_input::key(code, pressed, false) });
         }
         C::Detach(id, done) => {
             if let Some(screen) = s.screens.remove(&id) {
@@ -253,7 +332,87 @@ fn carry_out(message: ToCompositor) {
     });
 }
 
+/// Whether a helper's page has the keyboard (its caret blinks, `:focus` applies).
+fn focus(s: &mut State, view: ViewId, on: bool) {
+    if let Some(page) = s.pages.get_mut(&view)
+        && page.focused != on
+        && tell(view, |view| ToHelper::Input { view, input: Input::Focus(on) })
+    {
+        page.focused = on;
+    }
+}
+
+/// Makes the layer that shows what another process draws in this context.
+fn show(page: &mut Page, context: u32) {
+    // Private, as is all of this; Chromium and Ladybird show their own processes' pictures the same way.
+    let Some(host) = AnyClass::get(c"CALayerHost") else { return };
+    // SAFETY: layers' own messages, on the main thread.
+    unsafe {
+        if page.layer.is_none() {
+            let layer: Retained<AnyObject> = msg_send![class!(CALayer), layer];
+            let _: () = msg_send![&*layer, setMasksToBounds: true];
+            let _: () = msg_send![&*layer, setAnchorPoint: NSPoint::new(0.0, 0.0)];
+            page.layer = Some(layer);
+        }
+        let layer = page.layer.as_ref().unwrap();
+        let before: Option<Retained<NSArray<AnyObject>>> = msg_send![&**layer, sublayers];
+        let picture: Retained<AnyObject> = msg_send![host, layer];
+        let _: () = msg_send![&*picture, setAnchorPoint: NSPoint::new(0.0, 0.0)];
+        let _: () = msg_send![&*picture, setContextId: context];
+        let _: () = msg_send![class!(CATransaction), begin];
+        let _: () = msg_send![class!(CATransaction), setDisableActions: true];
+        let _: () = msg_send![&**layer, addSublayer: &*picture];
+        for old in before.iter().flat_map(|b| b.iter()) {
+            let _: () = msg_send![&*old, removeFromSuperlayer];
+        }
+        let _: () = msg_send![class!(CATransaction), commit];
+    }
+}
+
+/// Puts a helper's page into our window: above the UI's picture, or beneath it.
+fn place(layer: &AnyObject, ours: &NSWindow, area: NSRect, beneath: bool, radius: f64) {
+    let Some(view) = ours.contentView() else { return };
+    // SAFETY: layers' own messages, on the main thread.
+    unsafe {
+        let Some(root): Option<Retained<AnyObject>> = msg_send![&*view, layer] else { return };
+        let below: Option<Retained<NSArray<AnyObject>>> = msg_send![&*root, sublayers];
+        let picture = below.iter().flat_map(|a| a.iter()).find(|l| {
+            let metal: Bool = msg_send![&**l, isKindOfClass: class!(CAMetalLayer)];
+            metal.as_bool()
+        });
+        // Counted from the top left, or from the bottom left, as the view has it.
+        let down: bool = msg_send![&*root, contentsAreFlipped];
+        let y = if down { area.origin.y } else { view.frame().size.height - area.origin.y - area.size.height };
+        let _: () = msg_send![class!(CATransaction), begin];
+        let _: () = msg_send![class!(CATransaction), setDisableActions: true];
+        match &picture {
+            Some(picture) if beneath => {
+                let _: () = msg_send![&*root, insertSublayer: layer, below: &**picture];
+            }
+            Some(picture) => {
+                let _: () = msg_send![&*root, insertSublayer: layer, above: &**picture];
+            }
+            None => {
+                let _: () = msg_send![&*root, addSublayer: layer];
+            }
+        }
+        let _: () = msg_send![layer, setBounds: NSRect::new(NSPoint::new(0.0, 0.0), area.size)];
+        let _: () = msg_send![layer, setPosition: NSPoint::new(area.origin.x, y)];
+        let _: () = msg_send![layer, setCornerRadius: radius];
+        let inside: Option<Retained<NSArray<AnyObject>>> = msg_send![layer, sublayers];
+        for picture in inside.iter().flat_map(|a| a.iter()) {
+            let _: () = msg_send![&*picture, setBounds: NSRect::new(NSPoint::new(0.0, 0.0), area.size)];
+            let _: () = msg_send![&*picture, setPosition: NSPoint::new(0.0, 0.0)];
+        }
+        let _: () = msg_send![class!(CATransaction), commit];
+    }
+}
+
 fn detach(page: &mut Page) {
+    if let Some(layer) = &page.layer {
+        // SAFETY: a layer of ours, on the main thread.
+        let _: () = unsafe { msg_send![&**layer, removeFromSuperlayer] };
+    }
     if let Some(window) = &page.window {
         // SAFETY: a window of ours may or may not be its parent; AppKit keeps track.
         if let Some(parent) = unsafe { window.parentWindow() } {
@@ -365,7 +524,6 @@ fn arrange(s: &mut State, id: WindowId) {
     let Some(screen) = s.screens.get(&id) else { return };
     let (Some(view), Some(ours)) = (screen.view, screen.window.clone()) else { return };
     let Some(page) = s.pages.get_mut(&view) else { return };
-    let Some(window) = page.window.clone() else { return };
     let ((x, y), (w, h)) = (screen.place, page.size);
     if w == 0 || h == 0 {
         return;
@@ -374,10 +532,26 @@ fn arrange(s: &mut State, id: WindowId) {
     let [x, y, width, height] = [x as f64, y as f64, w as f64, h as f64].map(|v| v / scale);
     // AppKit counts from the bottom left; our window's content is all of its frame.
     let frame = ours.frame();
-    let place = NSRect::new(NSPoint::new(frame.origin.x + x, frame.origin.y + frame.size.height - y - height), NSSize::new(width, height));
-    window.setFrame_display(place, true);
     // Not in fullscreen, where nothing is around it.
     let radius = if GLASS.load(std::sync::atomic::Ordering::Relaxed) && x > 0.0 { crate::view::PAGE_RADIUS as f64 } else { 0.0 };
+    // A helper's page: it must know its size to draw at all.
+    if page.told != Some((w, h, scale)) {
+        // The screen counts from the bottom of the first one, everyone else from its top.
+        let top = MainThreadMarker::new().and_then(|main| NSScreen::screens(main).firstObject()).map_or(0.0, |s| s.frame().size.height);
+        let at = [frame.origin.x + x, top - frame.origin.y - frame.size.height + y];
+        if tell(view, |view| ToHelper::Place { view, width: w, height: h, scale, at }) {
+            page.told = Some((w, h, scale));
+        }
+    }
+    if let Some(layer) = &page.layer {
+        place(layer, &ours, NSRect::new(NSPoint::new(x, y), NSSize::new(width, height)), screen.beneath, radius);
+        ours.setHasShadow(true);
+        painted(page, view, &s.events);
+        return;
+    }
+    let Some(window) = page.window.clone() else { return };
+    let place = NSRect::new(NSPoint::new(frame.origin.x + x, frame.origin.y + frame.size.height - y - height), NSSize::new(width, height));
+    window.setFrame_display(place, true);
     if std::mem::replace(&mut page.radius, radius) != radius {
         round(&window, radius);
     }
@@ -395,8 +569,14 @@ fn arrange(s: &mut State, id: WindowId) {
             window.makeKeyWindow();
         }
     }
+    painted(page, view, &s.events);
+}
+
+/// The UI leaves a hole for the page from here on.
+fn painted(page: &mut Page, view: ViewId, events: &Option<super::Events>) {
+    let (w, h) = page.size;
     if std::mem::replace(&mut page.painted, (w, h)) != (w, h)
-        && let Some(events) = &s.events
+        && let Some(events) = events
         && let Some(to) = events.lock().unwrap().as_ref()
     {
         let _ = to.unbounded_send((view, Event::Painted(w, h)));

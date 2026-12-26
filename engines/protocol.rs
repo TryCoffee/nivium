@@ -2,7 +2,8 @@
 // helper's standard input and output. Both sides include this file.
 //
 // Pages themselves do not go this way. A helper is a Wayland client of the browser's own compositor:
-// one window per view, with the app id "browser-view-N". Input comes to it there, too.
+// one window per view, with the app id "browser-view-N". Input comes to it there, too. On macOS there is no such
+// thing: the helper says which layer (CoreAnimation context) its page is drawn on, and input goes this way.
 
 use serde::{Deserialize, Serialize};
 
@@ -54,6 +55,24 @@ pub enum ToHelper {
     CancelDownload(u64),
     /// Files for a [`FromHelper::Files`]; none: cancelled.
     Files { view: u64, id: u64, paths: Vec<std::path::PathBuf> },
+    /// macOS: the page area's size in pixels, how many pixels a point has, and where its top left corner is on
+    /// the screen, in points.
+    Place { view: u64, width: u32, height: u32, scale: f64, at: [f64; 2] },
+    /// macOS.
+    Input { view: u64, input: Input },
+}
+
+/// Places are in points from the page area's top left corner. `keys`: Shift 1, Ctrl 2, Alt 4, Cmd 8.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum Input {
+    Motion { x: f64, y: f64, keys: u8 },
+    Leave,
+    /// `button`: left 0, middle 1, right 2, back 3, forward 4. `clicks`: 2 for the second of a double click.
+    Button { x: f64, y: f64, button: u8, pressed: bool, clicks: u8, keys: u8 },
+    Wheel { x: f64, y: f64, dx: f64, dy: f64, keys: u8 },
+    /// `code`: the Mac's own. `text`: what it types; `plain`: what it would without Ctrl and Cmd.
+    Key { code: u16, pressed: bool, repeat: bool, text: String, plain: String, keys: u8 },
+    Focus(bool),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -88,6 +107,10 @@ pub enum FromHelper {
     /// What to hide in the document at `url`, inside the tab's `page`: nothing seen in it yet, or these class
     /// names (by spaces) and ids (by lines). Answered by [`ToHelper::Page`].
     Page { ask: u64, page: String, url: String, classes: String, ids: String },
+    /// macOS: the CoreAnimation context the page is drawn in; 0: none now.
+    Layer(u64, u32),
+    /// macOS: the pointer the page wants, by its name in CSS.
+    Cursor(u64, String),
     /// A menu, dialog or picker has become pointless.
     Gone { view: u64, id: u64 },
     /// The page crashed, or closed itself.

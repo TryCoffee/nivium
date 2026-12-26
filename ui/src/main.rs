@@ -1010,6 +1010,12 @@ impl App {
                     return self.open_window(size, move |w, shared| drop(w.open_like(shared, url, private, picked)));
                 }
             }
+            #[cfg(target_os = "macos")]
+            Message::Engine(view, EngineEvent::Layer(context)) => {
+                if let Some(c) = chromium::get() {
+                    c.layer(view, context);
+                }
+            }
             // To the window of the page.
             Message::Engine(view, event) => {
                 let asks = matches!(event, EngineEvent::Dialog { .. });
@@ -2228,7 +2234,7 @@ impl Browser {
                     EngineEvent::Permissions(list) => tab.permissions = list,
                     EngineEvent::Download(_) | EngineEvent::OpenedAgain(_) | EngineEvent::Extensions(_) | EngineEvent::Rules | EngineEvent::WouldAsk(_) | EngineEvent::NewWindow(_) => {}
                     #[cfg(target_os = "macos")]
-                    EngineEvent::Quit => {}
+                    EngineEvent::Quit | EngineEvent::Layer(_) => {}
                     EngineEvent::NothingToShow => {
                         // Back to the tab it was opened from, which is the one before.
                         tab.page = Page::NewTab;

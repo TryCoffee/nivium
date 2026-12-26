@@ -128,6 +128,12 @@ function receive(message) {
     case "Answered":
       view.reply(value.id, value.text);
       break;
+    case "Place":
+      view.place(value);
+      break;
+    case "Input":
+      view.input(value.input);
+      break;
     case "Files":
       view.reply(value.id, value.paths);
       break;
@@ -163,7 +169,7 @@ export function start() {
   Services.startup.enterLastWindowClosingSurvivalArea();
   const file = Cc["@mozilla.org/network/file-output-stream;1"].createInstance(Ci.nsIFileOutputStream);
   const pipe = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile);
-  pipe.initWithPath("/proc/self/fd/3");
+  pipe.initWithPath(Services.appinfo.OS === "Darwin" ? "/dev/fd/3" : "/proc/self/fd/3");
   file.init(pipe, 0x02, 0, 0);
   output = Cc["@mozilla.org/binaryoutputstream;1"].createInstance(Ci.nsIBinaryOutputStream);
   output.setOutputStream(file);
