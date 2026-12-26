@@ -1,0 +1,7 @@
+<!doctype html><title>moves</title><body style="font:40px sans-serif;margin:20px;height:3000px">
+<p>Reports when it is shown, its zoom and how far it is scrolled. <a href="?second">on</a>
+<script>
+const say = t => fetch('/log', { method: 'POST', body: t, keepalive: true });
+addEventListener('pageshow', () => say(`shown ${location.search || '?first'} zoom=${devicePixelRatio}`));
+addEventListener('resize', () => say(`zoomed ${devicePixelRatio}`));
+</script>
