@@ -98,14 +98,16 @@ gk_storm() { storm_in Gecko a; }
 # What a page can tell this computer by: other pictures on another site, only common fonts; with the switch off, the truth.
 gk_finger() {
   local run="until 25 ^fp done; ctrl 38; wait 300; type http://shop.localhost:$PORT/fp.html; key 28; until 25 2x ^fp done; $bye" k
-  told() { for k in canvas dataurl webgl; do echo "$k $(grep -a "^fp $k=" "$WORK/log" | sort -u | wc -l)"; done | paste -sd' '; }
+  told() { for k in canvas dataurl webgl sound; do echo "$k $(grep -a "^fp $k=" "$WORK/log" | sort -u | wc -l)"; done | paste -sd' '; }
   own() { grep -a '^fp fonts=' "$WORK/log" | head -1 | cut -d= -f2 | tr , '\n' | grep -vcxE 'Arial|DejaVu Sans|Noto Sans|Noto Sans Mono|Liberation Sans'; }
-  go a gecko "$run" $U/fp.html; check "Gecko: another fingerprint on another site" "$(told)" "canvas 2 dataurl 2 webgl 2"
+  go a gecko "$run" $U/fp.html; check "Gecko: another fingerprint on another site" "$(told)" "canvas 2 dataurl 2 webgl 2 sound 2"
   check "Gecko: no fonts but common ones, and pictures stay usable" "$(own) $(count '^fp (canvas again=same|opaque stays=yes|single pixel=(exact|[1-6] WRONG))')" "0 6"
   go a gecko "until 20 ^scripts; $bye" $U/scripts.html; k=$(grep -a '^scripts' "$WORK/log"); local boxes=${k:-none}
+  go a gecko "until 20 ^workers; $bye" $U/workers.html; check "Gecko: workers tell the page's number of threads" "$(grep -aoE '^workers .*, in' "$WORK/log")" "workers 40 of 40 agree, within true, shared true, in"
+  go a gecko "until 20 ^frames; $bye" $U/frames.html; check "Gecko: frames of every kind have the page's values" "$(grep -a '^frames ' "$WORK/log")" "frames blank same, srcdoc same, sandbox same, data same, blob same"
   config bare "https_only = false\ndefault_engine = \"Gecko\"\nresist_fingerprinting = false\n"
   go a bare "until 20 ^scripts; $bye" $U/scripts.html; check "Gecko: the protection turns no script's text into boxes" "$boxes" "$(grep -a '^scripts' "$WORK/log")"
-  go a bare "$run" $U/fp.html; check "Gecko: without the protection, the truth" "$(told) $([ "$(own)" -gt 0 ] && echo fonts)" "canvas 1 dataurl 1 webgl 1 fonts"
+  go a bare "$run" $U/fp.html; check "Gecko: without the protection, the truth" "$(told) $([ "$(own)" -gt 0 ] && echo fonts)" "canvas 1 dataurl 1 webgl 1 sound 1 fonts"
 }
 engines_sheet() { sheet 1100 gk_download/g1 gk_dialogs/g2 gk_dialogs/g3 gk_find/g4; mv "$WORK/sheet.png" "$WORK/engines.png"; echo "Look at $WORK/engines.png: finished download, question, open dropdown, found words marked."; }
 new="$new use_lady size_lady held_lady plain_lady back_lady gk_kept gk_private lady_kept lady_private"

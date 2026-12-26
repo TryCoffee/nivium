@@ -115,6 +115,10 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
     other scripts need are allowed, too (`scripts.html`). On macOS its list with fonts for other languages is used; it
     does not know the newer name of the Amharic one (Kefa III), whose text is boxes. Not `resistFingerprinting`: a
     wrong time zone, twice the scale, and noise instead of pictures.
+    The engine has one sound and one thread count for everybody, and Cover Your Tracks then says "unique" (below): both
+    are per site, too (`vary.sys.mjs`), by functions of ours put in the engine's place before the page's scripts run,
+    about 0.5 ms for each document. Frames without a site of their own (sandboxed, `data:`) get the page's values.
+    Workers are reached as a debugger would (`worker.js`, 2 ms for each), or they would contradict their page.
   - Fullscreen: every document between the window and the video must agree, by process (`fullscreen.sys.mjs`).
   - Texts of the engine's own pages need a `brand.ftl`, under an address that pages' processes know, too (`resource://nivium`,
     not `resource://app`); without it they are empty.

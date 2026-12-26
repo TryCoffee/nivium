@@ -1,6 +1,7 @@
 // Firefox's engine as a helper of the browser: one JSON message per line (../../../protocol.rs), on standard input
 // and on the pipe the launcher leaves as 3. Pages are bare windows (view.sys.mjs); nothing here draws anything.
 
+import { count } from "chrome://nivium/content/vary.sys.mjs";
 import { View } from "chrome://nivium/content/view.sys.mjs";
 import { register } from "chrome://nivium/content/services.sys.mjs";
 import * as rules from "chrome://nivium/content/rules.sys.mjs";
@@ -167,7 +168,8 @@ function listen() {
   input.postMessage(null);
 }
 
-export function start() {
+export function start(threads) {
+  count(threads);
   // It lives without a window, too.
   Services.startup.enterLastWindowClosingSurvivalArea();
   const file = Cc["@mozilla.org/network/file-output-stream;1"].createInstance(Ci.nsIFileOutputStream);

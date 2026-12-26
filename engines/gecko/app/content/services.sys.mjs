@@ -183,6 +183,8 @@ export function register(tell) {
     parent: { esModuleURI: `${HERE}hideParent.sys.mjs` },
     child: { esModuleURI: `${HERE}hide.sys.mjs`, events: { DOMDocElementInserted: {} } },
   });
+  ChromeUtils.registerWindowActor("NiviumVary", { ...page, child: { esModuleURI: `${HERE}vary.sys.mjs`, events: { DOMWindowCreated: {} } } });
+  Services.ppmm.loadProcessScript(`data:,ChromeUtils.importESModule("${HERE}vary.sys.mjs").watchWorkers()`, true);
   ChromeUtils.registerWindowActor("NiviumFullscreen", {
     ...page,
     parent: { esModuleURI: `${HERE}fullscreen.sys.mjs` },

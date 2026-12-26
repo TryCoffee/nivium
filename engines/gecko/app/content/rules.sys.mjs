@@ -1,5 +1,7 @@
 // The browser's switches for privacy, as settings of the engine.
 
+import { share } from "chrome://nivium/content/vary.sys.mjs";
+
 const { prefs, perms } = Services;
 const ALLOWED = "trackingprotection";
 const CLASSIFIER = "privacy.trackingprotection.content.protection";
@@ -109,6 +111,7 @@ export function fingerprinting(resist, sites) {
   prefs.setStringPref("privacy.fingerprintingProtection.overrides", resist
     ? `-FontVisibilityBaseSystem,${linux ? "-" : "+"}FontVisibilityLangPack,+AudioContext,+AudioSampleRate,+JSMathFdlibm,+SpeechSynthesis,+WebGLRandomization,+CanvasRandomization,-EfficientCanvasRandomization` : "");
   prefs.setStringPref("privacy.resistFingerprinting.exemptedDomains", sites.flatMap(s => [s, `*.${s}`]).join(","));
+  share(resist, sites);
   // For every page alike: the engine has no exceptions here.
   if (linux) {
     prefs.setStringPref("font.system.whitelist", resist ? commonFonts() : "");

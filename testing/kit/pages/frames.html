@@ -1,0 +1,8 @@
+<!doctype html><meta charset=utf-8><title>frames</title><script>
+// Frames of every kind have the page's number of threads and sound: another one would tell the truth, or that there is something to hide.
+const look=`async()=>{const c=new OfflineAudioContext(1,4000,44100),o=c.createOscillator();o.type='triangle';o.frequency.value=9000;o.connect(c.destination);o.start();const s=(await c.startRendering()).getChannelData(0);let n=0;for(const x of s)n+=Math.abs(x);return navigator.hardwareConcurrency+' '+n}`
+const script=`<script>(${look})().then(r=>parent.postMessage(r,'*'),e=>parent.postMessage(String(e),'*'))<\/script>`
+const add=set=>new Promise(ok=>{const f=document.createElement('iframe');set(f);const t=setTimeout(()=>ok('no answer'),6000);addEventListener('message',e=>{if(e.source===f.contentWindow){clearTimeout(t);ok(e.data)}});document.body.append(f)})
+onload=async()=>{const own=await eval(look)(),blank=document.createElement('iframe');document.body.append(blank);const first=await blank.contentWindow.eval(look)()
+const all={blank:first,srcdoc:await add(f=>f.srcdoc=script),sandbox:await add(f=>{f.sandbox='allow-scripts';f.srcdoc=script}),data:await add(f=>f.src='data:text/html,'+encodeURIComponent(script)),blob:await add(f=>f.src=URL.createObjectURL(new Blob([script],{type:'text/html'})))}
+navigator.sendBeacon('/log',`frames ${Object.entries(all).map(([k,v])=>k+(v===own?' same':' '+v+' not '+own)).join(', ')}`)}</script><body>
