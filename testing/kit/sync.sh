@@ -25,10 +25,12 @@ sync_two() {
   sync_server; cp -r "$WORK/data-a" "$WORK/data-b"
   python3 "$K/bookmarks.py" "$(sync_file a)" make '{"folders":[[1,"Work",0]],"bookmarks":[["Both","https://both.example/",0],["Only A","https://a.example/",1]]}'
   python3 "$K/bookmarks.py" "$(sync_file b)" make '{"folders":[[5,"Work",0]],"bookmarks":[["Only B","https://b.example/",5],["Both","https://both.example/",0]]}'
-  config a 'https_only = false\nsearch = "Ecosia"\ncompact = false\ntrackers_allowed = ["a.example"]\n'; config b 'https_only = false\nsearch = "Google"\ncompact = true\ntrackers_allowed = ["b.example"]\n'
+  config a "$own"'https_only = false\nsearch = "Ecosia"\ncompact = false\ntrackers_allowed = ["a.example"]\n'; config b "$own"'https_only = false\nsearch = "Google"\ncompact = true\ntrackers_allowed = ["b.example"]\n'
   sync_script b-start "swaymsg workspace 2 > /dev/null; python3 '$K/sync.py' second \$(cat '$WORK/pid') '$WORK' b b '$K/privatebus.sh' '$B' '$U/win.html?n=B'"
-  sync_script to-a "swaymsg workspace 1 > /dev/null"; sync_script to-b "swaymsg workspace 2 > /dev/null"
+  sync_b_end; sync_script to-a "swaymsg workspace 1 > /dev/null"; sync_script to-b "swaymsg workspace 2 > /dev/null"
 }
+# The second browser goes before its desktop does, at once: a Gecko whose display is gone calls that a crash.
+sync_b_end() { { declare -f left; echo "WORK='$WORK'; kill -9 \$(left b); exit 0"; } > "$WORK/b-end"; }
 sync_end() { bash "$WORK/srv-stop"; kill $(left b) 2>/dev/null; }
 OPEN_SYNC="ctrl 38; wait 300; type browser://settings/sync; key 28; wait 1500"
 SYNC_PAGE="980 110 900 1300"
@@ -46,7 +48,7 @@ sync_pair() {   # all by hand: set up, the code, join; then changes on one arriv
     ; ctrl 38; wait 300; type browser://settings/general; key 28; wait 1500; flip $SYNC_PAGE Bring tabs back; do @/set
     ; ctrl 38; wait 300; type browser://settings/bookmarks; key 28; wait 1500; shot @/marks-b.raw
     ; wait 14000; do @/to-a; wait 800; $OPEN_SYNC; shot @/others.raw; tap $SYNC_PAGE Show tabs; wait 800; shot @/tabs.raw
-    ; ctrl 16; gone 4" "$U/win.html?n=A"
+    ; do @/b-end; ctrl 16; gone 4" "$U/win.html?n=A"
   sync_end
   check "set up: a wrong password is told" "$(S many "$WORK/wrong.raw" "That is not the server's password." $SYNC_PAGE)" 1
   check "set up" "$(S many "$WORK/on.raw" "Up to date" $SYNC_PAGE) $(S many "$WORK/code.raw" "Hide the code" $SYNC_PAGE)" "1 1"
@@ -72,7 +74,7 @@ sync_trouble() {   # the server goes away and comes back; one computer deletes e
     ; do @/srv-start; tap $SYNC_PAGE Try again; do @/back; wait 1000; shot @/online.raw
     ; tap $SYNC_PAGE >Delete; wait 600; shot @/sure.raw; tap $SYNC_PAGE Delete for good; wait 2000; shot @/deleted.raw
     ; do @/to-a; wait 500; $OPEN_SYNC; shot @/gone.raw; tap $SYNC_PAGE >Stop; wait 1000; shot @/stopped.raw
-    ; ctrl 16; gone 4" "$U/win.html?n=A"
+    ; do @/b-end; ctrl 16; gone 4" "$U/win.html?n=A"
   sync_end
   check "both start in sync" "$(sync_soon first 15)" yes
   check "without the server: said, with Try again" "$(S many "$WORK/offline.raw" "Not up to date" $SYNC_PAGE) $(S many "$WORK/offline.raw" "Try again" $SYNC_PAGE)" "1 1"
@@ -84,5 +86,7 @@ sync_trouble() {   # the server goes away and comes back; one computer deletes e
   check "no crash" "$(coredumpctl list -q --no-pager --since "@$KIT_START" 2>/dev/null | awk '$NF ~ /browser/' | wc -l)" 0
   echo "      in sync $(cat "$WORK/when-first") s after the start, and $(cat "$WORK/when-back") s after the server came back"
 }
-long="sync_pair sync_trouble $long"; sync_jobs="sync_pair sync_trouble"
+# The same while Chromium does not run: the browser asks the server by itself (ui/src/net.rs).
+sync_alone() { local own='default_engine = "Gecko"\n'; sync_trouble; }
+long="sync_pair sync_trouble sync_alone $long"; sync_jobs="sync_pair sync_trouble sync_alone"
 [ "${BASH_SOURCE[0]}" = "$0" ] && { rm -rf "$WORK"/data-*; together ${@:-$sync_jobs}; echo "$fails failed, after $SECONDS s."; exit "$fails"; }

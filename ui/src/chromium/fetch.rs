@@ -15,6 +15,7 @@ pub enum Part {
 pub fn parts(url: &str) -> Receiver<Part> {
     let (give, take) = channel();
     let url = url.to_owned();
+    need();
     on_ui(move || {
         if ENDING.load(std::sync::atomic::Ordering::SeqCst) {
             return;

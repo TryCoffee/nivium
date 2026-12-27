@@ -214,8 +214,9 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
 - `ui/src/profile.rs`: who may use Chromium's data folder, and "clear data on exit". Clearing deletes all of
   `$XDG_DATA_HOME/browser/chromium` but the spelling dictionaries, after CEF has shut down, and again
   before the next start in case the browser was killed. It deletes files, it does not overwrite the disk.
-  `browser/lock` is held while a browser runs: a second launch hands its address to the first (through
-  Chromium's own singleton) and ends; one started while the first is closing waits for it.
+  `browser/lock` is held while a browser runs: a second launch hands its address to the first (Linux: `again.rs`, a
+  socket next to the lock; elsewhere Chromium's own singleton, which also tells a running version before 0.7) and
+  ends; one started while the first is closing waits for it.
 - `ui/src/pick.rs`: file pickers, always the desktop's own (xdg-desktop-portal, `ashpd`).
 - `ui/src/chromium/asks.rs`: what pages must ask for. Files go to `pick.rs`; camera, microphone,
   notifications, clipboard and so on become a question under the address bar (`Event::Ask`). Answers are
@@ -277,7 +278,7 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
 - Chromium's own windows do not say what they are (the developer tools): the compositor
   is told before one comes (`ToCompositor::DevTools`). "Leave this page?" is a question of ours.
 - `ui/src/updates.rs`: whether a newer version is out, from the GitHub releases (Settings > General, on by default):
-  once a day, the first time a minute after the start, over Chromium's network stack without cookies; drafts,
+  once a day, the first time a minute after the start, without cookies (over Chromium's network stack or `net.rs`); drafts,
   prereleases and a 404 (the project still private) say nothing. Nothing is installed by itself: a message on the
   page, once for each version, a dot on the menu button, "Update to VERSION" in the menu, which brings the message
   back, and a line in the settings. What they offer fits how the browser was installed: a package gets the command
@@ -325,6 +326,15 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   keeps them otherwise), and the start page's picture is kept packed once the graphics card has it (`scene::packed`).
   With five small pages it has 112 MB of its own (139 before); of these the filter lists are 11, the graphics driver 25,
   Chromium's own work most of the rest.
+- Linux: Chromium itself starts only when something needs it, unless it is the engine for new pages (`chromium/life.rs`).
+  With two small pages in Gecko the browser takes 578 MB instead of 796, in 10 processes instead of 17. Our compositor
+  always runs: every engine's pages are shown by it. What is meant for Chromium goes through `on_ui`, which keeps it until
+  Chromium is up; whatever cannot be done without it calls `need()` first (a page, the list of its extensions, an update's
+  download). So nothing may wait for an answer from `on_ui` without asking `is_up()` or calling `need()`. The browser's own small
+  requests (filter lists, updates, sync) then go through `net.rs` (ureq, rustls, the system's certificates), or start Chromium
+  if the desktop has a proxy; never through Gecko, whose word the browser would have to take for an update. macOS and
+  Windows start Chromium at once as before: there it shares the main thread or brings up its own windows. Tests: `gk_alone`,
+  `gk_lists` (`windows.sh`), `sync_alone`.
 - Quitting (`chromium::shutdown`): cookies are flushed first, every browser is closed and waited for
   (`ALIVE`), Chrome's spare page process is off. It takes 0.7 to 0.8 s. Chrome style ends its message loop
   only when nothing keeps it alive, so `on_before_close` must close the window around each page

@@ -66,6 +66,8 @@ ashpd = { version = "0.13", default-features = false, features = ["async-io", "f
 oo7 = { version = "0.7", default-features = false, features = ["async-std", "native_crypto"] }
 # And their key in KWallet; the version oo7 uses.
 zbus = { version = "6", default-features = false, features = ["default-rt", "proxy"] }
+# The browser's own small requests while Chromium does not run.
+ureq = { version = "3.6", default-features = false, features = ["rustls", "platform-verifier", "gzip"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

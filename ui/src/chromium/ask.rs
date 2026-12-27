@@ -67,6 +67,13 @@ pub fn ask(wanted: Wanted) -> Result<Answer, String> {
     if ENDING.load(std::sync::atomic::Ordering::SeqCst) {
         return Err(CLOSING.into());
     }
+    #[cfg(target_os = "linux")]
+    if !is_up()
+        && let Some(answer) = crate::net::ask(&wanted, 0)
+    {
+        return answer;
+    }
+    need();
     let (done, result) = std::sync::mpsc::channel();
     let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let patience = wanted.patience;

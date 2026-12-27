@@ -112,6 +112,36 @@ win_crash_off() {   # without restore_tabs, and with clear_on_exit
   go a c "until 15 win A loaded; wait 4500; do @/look; ctrl 16; gone 8" "$(W A)"
   check "with clear data on exit: nothing is kept while it runs either, and nothing comes back" "$(cat "$WORK/looked") $(times loaded) $(kept)" "none 1 no file"
 }
+# below PID TEXT: how many processes below that one have TEXT in their command line.
+below() { python3 -I - "$1" "$2" <<'PY'
+import os, sys
+up = {}
+for p in filter(str.isdigit, os.listdir('/proc')):
+    try: s = open(f'/proc/{p}/stat').read(); up[int(p)] = int(s[s.rindex(')') + 2:].split()[1])
+    except OSError: pass
+found = {int(sys.argv[1])}
+while more := {p for p, q in up.items() if q in found} - found: found |= more
+def said(p):
+    try: return open(f'/proc/{p}/cmdline', errors='replace').read()
+    except OSError: return ''
+print(sum(sys.argv[2] in said(p) for p in found))
+PY
+}
+gk_alone() {   # Gecko for new pages: Chromium does not run until a page needs it (ui/src/chromium/life.rs)
+  config alone "https_only = false\ndefault_engine = \"Gecko\"\n[site_engines]\n\"127.0.0.1\" = \"Chromium\"\n"; rm -f "$WORK/chromiums"
+  { declare -f below; echo "below \$(cat '$WORK/pid') --type= >> '$WORK/chromiums'"; } > "$WORK/count"
+  go a alone "until 20 win A loaded; wait 3000; do @/count; $(again gecko "$(W B)"); until 10 win B loaded; do @/count; $(again chromium "http://127.0.0.1:${U##*:}/win.html?n=C"); until 15 win C loaded; do @/count; wait 2500; shot @/woken.raw; ctrl 16; gone 8" "$(W A)"
+  check "Gecko only: no Chromium runs; another program's address opens at once" "$(sed -n 1,2p "$WORK/chromiums" | paste -sd' ') $(cat "$WORK/again-gecko.state" "$WORK/again-chromium.state" | paste -sd' ')" "0 0 ended ended"
+  check "a site that wants Chromium: it starts then, and the page draws" "$([ "$(sed -n 3p "$WORK/chromiums")" -ge 4 ] && echo runs) $(going C)" "runs yes"
+}
+gk_lists() {   # a new profile with Gecko: the browser gets the filter lists by itself
+  config alone "https_only = false\ndefault_engine = \"Gecko\"\n"; rm -rf "$WORK/data-a"
+  { sed -n "/<<'SH'\$/,/^SH\$/p" "$K/lib.sh" | sed '1d;$d' | sed -n '1,2p'; } > "$WORK/lists"
+  echo "for _ in \$(seq 150); do bash '$WORK/lists' && exit; sleep .2; done" > "$WORK/listed"
+  { declare -f below; echo "below \$(cat '$WORK/pid') --type= > '$WORK/chromiums'"; } > "$WORK/count"
+  go a alone "until 20 win A loaded; do @/listed; do @/count; ctrl 16; gone 8" "$(W A)"
+  check "Gecko only: the filter lists arrive without Chromium" "$(bash "$WORK/lists" && echo all) $(cat "$WORK/chromiums")" "all 0"
+}
 win_again() {   # the browser started again while it runs
   go a http "until 15 win A loaded; wait 500; $(again plain); $(windows plain); move 200 260; click; wait 500; $(again address "$(W Z)"); until 10 win Z loaded; wait 1000; $(windows address); shot @/again.raw" "$(W A)"
   check "started again without an address: a new window" "$(count_wins plain)" 2
@@ -135,7 +165,7 @@ win_full() {   # F11 in window 2
 S() { python3 "$K/screen.py" "$@"; }
 # tabs SHOT X W: the tabs' titles there, without spaces (OCR glues "Tab A")
 tabs() { S tabs "$WORK/$1.raw" $2 $3 | tr -d ' '; }
-long="win_crash win_crash_off win_quit win_restore win_unsaved $long"; windows_jobs="win_new win_link win_move win_close win_unsaved win_quit win_restore win_closed win_crash win_crash_off win_again win_setting win_last win_full"
+new="gk_lists $new"; long="win_crash win_crash_off win_quit win_restore win_unsaved $long"; windows_jobs="win_new win_link win_move win_close win_unsaved win_quit win_restore win_closed win_crash win_crash_off win_again gk_alone gk_lists win_setting win_last win_full"
 windows_sheet() { sheet 1100 win_new/two win_move/menu win_move/moved win_unsaved/asked win_quit/q1 win_quit/q2 win_restore/back win_again/again win_full/full; mv "$WORK/sheet.png" "$WORK/windows.png"; echo "Look at $WORK/windows.png: two windows; tab menu; moved; asked; quitting asked; second question; restored; started again; fullscreen."; }
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 together $windows_jobs; windows_sheet; echo "$fails failed."; exit "$fails"

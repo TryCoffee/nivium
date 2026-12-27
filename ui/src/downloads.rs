@@ -142,6 +142,11 @@ pub fn finish(path: &Path) -> std::io::Result<PathBuf> {
 pub fn program(path: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut command = std::process::Command::new(path);
+    // Ours has another one for the moment in which Chromium starts.
+    #[cfg(target_os = "linux")]
+    if let Some(display) = crate::chromium::life::desktop() {
+        command.env("WAYLAND_DISPLAY", display);
+    }
     // SAFETY: one system call, which is allowed between fork and exec.
     #[cfg(target_os = "linux")]
     unsafe {

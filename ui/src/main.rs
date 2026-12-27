@@ -2,6 +2,8 @@
 //! The engines sit behind `engine.rs`: Chromium in this process (`chromium/`), others in helpers (`remote.rs`).
 
 mod address;
+#[cfg(target_os = "linux")]
+mod again;
 mod blocker;
 mod bookmarks;
 mod certificate;
@@ -27,6 +29,8 @@ mod macos;
 #[cfg(windows)]
 mod windows;
 mod motion;
+#[cfg(target_os = "linux")]
+mod net;
 mod notify;
 mod outside;
 mod scene;
@@ -118,7 +122,10 @@ fn main() -> iced::Result {
     if let Some(code) = chromium::subprocess() {
         std::process::exit(code);
     }
-    match chromium::start(Settings::load().clear_on_exit) {
+    let settings = Settings::load();
+    // With another engine for new pages, only once something needs it.
+    let at_once = settings.default_engine == EngineKind::Chromium || !settings.default_engine.available();
+    match chromium::start(settings.clear_on_exit, at_once) {
         Ok(chromium::Started::Here) => {}
         Ok(chromium::Started::Elsewhere) => return Ok(()),
         Err(e) => {
@@ -129,6 +136,11 @@ fn main() -> iced::Result {
     let result = run();
     chromium::shutdown(Settings::load().clear_on_exit);
     result
+}
+
+/// The address (or words to search for) that the browser was started with.
+pub fn given() -> Option<String> {
+    std::env::args().skip(1).find(|a| !a.starts_with("--"))
 }
 
 fn run() -> iced::Result {
@@ -971,7 +983,7 @@ impl App {
             places::forget_history();
         }
         // Chromium's switches may stand among them, as when it is started again.
-        let mut url = std::env::args().skip(1).find(|a| !a.starts_with("--")).map(|a| address::resolve(&a, shared.settings.search));
+        let mut url = given().map(|a| address::resolve(&a, shared.settings.search));
         let kept = session::take(shared.settings.restore_tabs, !shared.settings.clear_on_exit);
         sync::start(&shared.settings);
         updating::tidy();
@@ -3406,6 +3418,10 @@ impl Browser {
             }
 
             Message::OpenSettings(category) => {
+                if category == Category::Extensions {
+                    // Only a running Chromium says which it has.
+                    chromium::need();
+                }
                 self.popup = None;
                 // Each category starts without a search, and with no password shown.
                 (self.places_query, self.passwords_query, self.password_shown) = (String::new(), String::new(), None);

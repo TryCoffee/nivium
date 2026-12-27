@@ -489,8 +489,7 @@ impl Engines {
             (Some(EngineKind::Chromium), Some(chromium)) => chromium.send(view, command),
             (Some(_), _) if engine != Some(EngineKind::Chromium) => self.remotes.send(view, command),
             (Some(EngineKind::Chromium), None) if matches!(command, Command::Open { .. }) => {
-                let why = crate::chromium::failure().unwrap_or("it did not start");
-                let _ = self.events.unbounded_send((view, Event::Crashed(format!("Chromium is not available: {why}"))));
+                let _ = self.events.unbounded_send((view, crate::chromium::unavailable()));
             }
             _ => {}
         }

@@ -24,6 +24,8 @@ const VISITS: [&str; 20] = [
 ];
 
 const CLOSING: &str = "closing";
+/// Whoever starts the browser again hands it the address (`again.rs`); versions before 0.7 left that to Chromium, and say nothing.
+const RUNNING: &str = "running";
 
 /// Held while this browser uses the folder; gone with the process, however that ends.
 pub struct Lock {
@@ -44,7 +46,7 @@ impl Lock {
         loop {
             match lock.file.try_lock() {
                 Ok(()) => {
-                    lock.note("")?;
+                    lock.note(RUNNING)?;
                     return Ok(Some(lock));
                 }
                 Err(TryLockError::WouldBlock) if lock.noted()? == CLOSING && Instant::now() < patience => {
@@ -59,6 +61,16 @@ impl Lock {
     /// From here on a new browser waits for this one to end, instead of handing it addresses.
     pub fn closing(&mut self) {
         let _ = self.note(CLOSING);
+    }
+
+    /// Whether the browser that holds it takes addresses itself.
+    #[cfg(target_os = "linux")]
+    pub fn takes(file: &Path) -> bool {
+        // It may be writing just now.
+        (0..10).any(|i| {
+            std::thread::sleep(Duration::from_millis(if i == 0 { 0 } else { 20 }));
+            std::fs::read_to_string(file).is_ok_and(|text| !text.is_empty())
+        })
     }
 
     fn note(&mut self, text: &str) -> io::Result<()> {

@@ -35,6 +35,8 @@ pub mod fetch;
 mod hide;
 mod leave;
 pub mod label;
+#[cfg(target_os = "linux")]
+pub mod life;
 mod logins;
 pub mod protected;
 pub mod privacy;
@@ -377,14 +379,33 @@ pub enum Started {
 }
 
 /// Starts our compositor and CEF. `clear`: nothing of earlier sessions may remain (the last one may
-/// have ended without clearing). Without a Wayland desktop or a usable GPU, Chromium is not
+/// have ended without clearing). `at_once`: CEF, too, which else waits until something needs it (Linux). Without a Wayland desktop or a usable GPU, Chromium is not
 /// available and its tabs say why.
 #[cfg(target_os = "linux")]
-pub fn start(clear: bool) -> Result<Started, String> {
+pub fn start(clear: bool, at_once: bool) -> Result<Started, String> {
+    let root = data_dir();
+    let home = root.parent().unwrap();
+    let file = root.with_file_name("lock");
+    let mut lock;
+    let patience = std::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        lock = profile::Lock::take(&file).map_err(|e| format!("no access to its data folder: {e}"))?;
+        // An earlier version is told by Chromium, below.
+        if lock.is_some() || !profile::Lock::takes(&file) {
+            break;
+        }
+        match crate::again::tell(home, crate::given().as_deref()) {
+            Ok(()) => return Ok(Started::Elsewhere),
+            // It may be just starting, or ending.
+            Err(_) if std::time::Instant::now() < patience => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) => {
+                eprintln!("the browser is running, but does not answer: {e}");
+                return Ok(Started::Elsewhere);
+            }
+        }
+    }
     let real = std::env::var_os("WAYLAND_DISPLAY").ok_or("not a Wayland session")?;
     let info = desktop::info()?;
-    let root = data_dir();
-    let mut lock = profile::Lock::take(&root.with_file_name("lock")).map_err(|e| format!("no access to its data folder: {e}"))?;
     if lock.is_some() {
         clear_old(clear)?;
         // Of helpers that did not end properly.
@@ -400,33 +421,13 @@ pub fn start(clear: bool) -> Result<Started, String> {
         eprintln!("extension buttons will not work: {e}");
     }
     let compositor = compositor::start(info, events.clone())?;
-
-    let (ready_tx, ready) = std::sync::mpsc::channel();
-    let mut app = BrowserApp::new(Some(ready_tx));
-    let root_s = root.to_string_lossy().into_owned();
-    let profile = root.join("default").to_string_lossy().into_owned();
-    let settings = Settings {
-        // CEF on its own thread: the UI's event loop never waits for it, nor it for the UI.
-        multi_threaded_message_loop: 1,
-        root_cache_path: root_s.as_str().into(),
-        cache_path: profile.as_str().into(),
-        persist_session_cookies: 1,
-        ..Default::default()
-    };
-    // Chromium connects to the display named here while it starts; the UI must connect to the
-    // real desktop afterwards, so the variable goes back once CEF reports it is up.
-    // SAFETY: no other thread of ours reads the environment during this.
-    unsafe { std::env::set_var("WAYLAND_DISPLAY", &compositor.socket) };
-    let args = Args::new();
-    let ok = initialize(Some(args.as_main_args()), Some(&settings), Some(&mut app), std::ptr::null_mut()) == 1;
-    let up = ok && ready.recv_timeout(Duration::from_secs(15)).is_ok();
-    unsafe { std::env::set_var("WAYLAND_DISPLAY", real) };
-    if !up {
-        compositor.quit();
-        if !ok && get_exit_code() == Resultcode::NORMAL_EXIT_PROCESS_NOTIFIED.get_raw() as i32 {
-            return Ok(Started::Elsewhere);
+    life::prepare(compositor.socket.clone(), real, root.clone());
+    if at_once || lock.is_none() {
+        let began = life::start();
+        if !matches!(began, Ok(true)) {
+            compositor.quit();
+            return began.map(|_| Started::Elsewhere);
         }
-        return Err("CEF did not start".into());
     }
     if lock.is_none() {
         // The other browser ended just now.
@@ -435,16 +436,17 @@ pub fn start(clear: bool) -> Result<Started, String> {
     let shared = Arc::new(Shared { events, views: Default::default(), downloads: Default::default(), next_download: Default::default(), asks: Default::default(), questions: Default::default(), parting: Default::default(), next_ask: Default::default() });
     let told = shared.clone();
     blocker::on_load(move || told.send(ViewId(0), Event::Rules));
+    let again = shared.clone();
+    if let Err(e) = crate::again::listen(home, move |address| again.send(ViewId(0), Event::OpenedAgain(address))) {
+        eprintln!("addresses from other programs will not open here: {e}");
+    }
     let _ = CHROMIUM.set(Chromium { compositor, shared, lock: Mutex::new(lock) });
-    run_glib();
     blocker::start(root.with_file_name("filters"), fetch, crate::scriptlets::renew);
-    page_scripts();
-    uncover::watch_sockets();
     Ok(Started::Here)
 }
 
 #[cfg(target_os = "macos")]
-pub fn start(clear: bool) -> Result<Started, String> {
+pub fn start(clear: bool, _at_once: bool) -> Result<Started, String> {
     mac_app::create();
     let root = data_dir();
     std::fs::create_dir_all(&root).map_err(|e| format!("no access to its data folder: {e}"))?;
@@ -491,7 +493,7 @@ pub fn start(clear: bool) -> Result<Started, String> {
 
 /// CEF on a thread of its own, as on Linux; its windows become parts of ours (`win.rs`).
 #[cfg(windows)]
-pub fn start(clear: bool) -> Result<Started, String> {
+pub fn start(clear: bool, _at_once: bool) -> Result<Started, String> {
     let root = data_dir();
     std::fs::create_dir_all(&root).map_err(|e| format!("no access to its data folder: {e}"))?;
     let mut lock = profile::Lock::take(&root.with_file_name("lock")).map_err(|e| format!("no access to its data folder: {e}"))?;
@@ -641,6 +643,10 @@ pub fn shutdown(clear: bool) {
     }
     let Some(c) = get() else { return };
     ENDING.store(true, std::sync::atomic::Ordering::SeqCst);
+    #[cfg(target_os = "linux")]
+    let up = life::last_call();
+    #[cfg(not(target_os = "linux"))]
+    let up = true;
     on_ui(ask::stop);
     let mut lock = c.lock.lock().unwrap().take();
     if let Some(lock) = &mut lock {
@@ -656,7 +662,7 @@ pub fn shutdown(clear: bool) {
             let _ = flushed.send(());
         }
     });
-    wait(Duration::from_secs(3), || wait_flushed.try_recv().is_ok());
+    wait(Duration::from_secs(if up { 3 } else { 0 }), || wait_flushed.try_recv().is_ok());
     let browsers: Vec<Browser> = c.shared.views.lock().unwrap().values().filter_map(|v| v.browser.clone()).collect();
     browsers.into_iter().for_each(leave::shut);
     // Every browser gone first: CEF requires it.
@@ -704,6 +710,9 @@ pub fn shutdown(clear: bool) {
     // CEF first: its windows still talk to our compositor while they close.
     #[cfg(target_os = "macos")]
     mac_app::stop();
+    #[cfg(target_os = "linux")]
+    life::end();
+    #[cfg(not(target_os = "linux"))]
     cef::shutdown();
     ended.store(true, std::sync::atomic::Ordering::SeqCst);
     last();
@@ -737,8 +746,33 @@ wrap_task! {
     }
 }
 
+/// Once Chromium runs, if it does not yet: this does not start it.
 fn on_ui(f: impl FnOnce() + Send + 'static) {
-    let f: Box<dyn FnOnce() + Send> = Box::new(f);
+    #[cfg(target_os = "linux")]
+    life::post(Box::new(f));
+    #[cfg(not(target_os = "linux"))]
+    post_now(Box::new(f));
+}
+
+/// Has Chromium start, if it does not run.
+pub fn need() {
+    #[cfg(target_os = "linux")]
+    life::need();
+}
+
+fn is_up() -> bool {
+    #[cfg(target_os = "linux")]
+    return life::is_up();
+    #[cfg(not(target_os = "linux"))]
+    true
+}
+
+/// What a page says that waits for a Chromium that cannot run.
+pub fn unavailable() -> Event {
+    Event::Crashed(format!("Chromium is not available: {}", failure().unwrap_or("it did not start")))
+}
+
+fn post_now(f: Box<dyn FnOnce() + Send>) {
     post_task(ThreadId::UI, Some(&mut Run::new(Arc::new(Mutex::new(Some(f))))));
 }
 
@@ -957,6 +991,15 @@ fn fetch(url: &str) -> Option<Vec<u8>> {
 }
 
 fn fetch_with(url: &str, agent: Option<String>) -> Option<Vec<u8>> {
+    #[cfg(target_os = "linux")]
+    if !is_up() {
+        let headers = agent.iter().map(|a| ("User-Agent", a.clone())).collect();
+        let wanted = crate::sync::server::Request { method: "GET", url: url.to_owned(), headers, body: vec![], patience: Duration::from_secs(120) };
+        if let Some(answer) = crate::net::ask(&wanted, 10) {
+            return answer.ok().filter(|a| a.status == 200).map(|a| a.body);
+        }
+    }
+    need();
     let (done, result) = std::sync::mpsc::channel();
     let url = url.to_owned();
     on_ui(move || {
@@ -1609,6 +1652,10 @@ wrap_window_delegate! {
 }
 
 fn create_page(view: ViewId, url: String, private: bool, shared: Arc<Shared>) {
+    if failure().is_some() {
+        return shared.send(view, unavailable());
+    }
+    need();
     on_ui(move || {
         let mut client = PageClient::new(view, shared);
         let mut network = Network::new();
