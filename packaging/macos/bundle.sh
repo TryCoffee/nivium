@@ -57,6 +57,7 @@ done
 # (packaging/ladybird/mac.sh), if they are there.
 helpers="$app/Contents/Helpers"; licenses="$app/Contents/Resources/licenses"; mkdir -p "$helpers" "$licenses"
 cp "$repo/LICENSE" "$licenses/Nivium.txt"
+(cd "$repo" && python3 packaging/rust-licenses.py aarch64-apple-darwin) > "$licenses/Rust.txt"
 [ ! -f "$repo/cef/own/CREDITS.html" ] || { cp "$repo/cef/own/LICENSE.txt" "$licenses/CEF.txt"; cp "$repo/cef/own/CREDITS.html" "$licenses/Chromium.html"; }
 if [ -d "$repo/target-pkg/gecko/mac" ]; then
     cp -R "$repo/target-pkg/gecko/mac/Gecko.app" "$repo/target-pkg/gecko/mac/browser-gecko" "$helpers/"

@@ -58,6 +58,8 @@ mkdir -p /out/licenses
 cp LICENSE /out/licenses/LICENSE
 cp /cef/LICENSE.txt /out/licenses/CEF-LICENSE.txt
 cp /cef/CREDITS.html /out/licenses/CHROMIUM-CREDITS.html
+# Those of the Rust libraries in the program itself.
+python3 packaging/rust-licenses.py x86_64-unknown-linux-gnu > /out/licenses/RUST-CREDITS.txt
 # Ladybird's (BSD-2-Clause) with those of what it is built of, and Qt's (LGPL-3.0), which comes with it.
 cp /src/packaging/ladybird/LICENSES-Qt.txt /out/licenses/QT-LICENSE.txt
 cp "$lib/ladybird/LICENSES.txt" /out/licenses/LADYBIRD-CREDITS.txt

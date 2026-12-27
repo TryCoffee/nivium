@@ -24,6 +24,7 @@ cp "$cef"/Resources/locales/*.pak "$app/locales/"
 cp -r "$gecko/engine" "$app/gecko"
 cp "$root/LICENSE" "$app/licenses/Nivium.txt"; cp "$cef/LICENSE.txt" "$app/licenses/CEF.txt"; cp "$cef/CREDITS.html" "$app/licenses/Chromium.html"
 cp "$gecko/LICENSES.html" "$app/licenses/Gecko.html"
+(cd "$root" && python3 packaging/rust-licenses.py x86_64-pc-windows-msvc) > "$app/licenses/Rust.txt"
 ! grep -rqaF "$HOME/" "$app"
 cp "$here/nivium.iss" "$here/nivium.ico" "$out/"
 rm -f "$out/nivium-$version-windows-x86_64.zip"; (cd "$out" && 7z a -tzip -mx=9 -bso0 -bsp0 "nivium-$version-windows-x86_64.zip" Nivium)
