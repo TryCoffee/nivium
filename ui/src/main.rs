@@ -359,6 +359,8 @@ pub struct Tab {
     pub asleep: bool,
     /// When it was last on screen, or refused to sleep.
     idle: Instant,
+    /// Its page has changed its title since: a message that came, an upload that is done. It stays, so as not to miss more.
+    news: bool,
     pub engine: EngineKind,
     pub url: String,
     /// The address as the address bar shows it.
@@ -444,7 +446,7 @@ impl Tab {
     /// Whether its page may be unloaded now, as far as the browser knows, after so long without a look.
     fn may_sleep(&self, after: Duration) -> bool {
         let still = self.page == Page::Web && self.view.is_some() && !self.asleep && !self.pinned && self.progress.is_none();
-        let quiet = self.dialog.is_none() && self.asks.iter().all(|a| a.quiet) && !self.recording && !self.fetching;
+        let quiet = self.dialog.is_none() && self.asks.iter().all(|a| a.quiet) && !self.recording && !self.fetching && !self.news;
         still && quiet && !self.leaving && self.crashed.is_none() && self.plain.is_none() && self.idle.elapsed() >= after
     }
 
@@ -2023,6 +2025,7 @@ impl Browser {
             view: None,
             asleep: false,
             idle: Instant::now(),
+            news: false,
             engine: app.engine_for("", None),
             url: String::new(),
             shown: String::new(),
@@ -2130,6 +2133,7 @@ impl Browser {
             left.idle = Instant::now();
         }
         self.active = index.min(self.tabs.len() - 1);
+        self.tabs[self.active].news = false;
         if let Some(view) = self.tab().view {
             app.engines.send(view, Command::Visible(Some(self.id)));
         }
@@ -2514,6 +2518,7 @@ impl Browser {
                 _ => {}
             },
             Message::Engine(view, event) => {
+                let shown = self.tabs.get(self.active).is_some_and(|t| t.view == Some(view));
                 let Some(tab) = self.tabs.iter_mut().find(|t| t.view == Some(view)) else { return Task::none() };
                 match event {
                     EngineEvent::LoginField { origin, at, names, fresh } => {
@@ -2551,8 +2556,7 @@ impl Browser {
                         tab.icon = Some(places::Picture::new(png));
                     }
                     EngineEvent::Fullscreen(on) => {
-                        let is_active = self.tabs.get(self.active).is_some_and(|t| t.view == Some(view));
-                        if is_active && on != self.fullscreen {
+                        if shown && on != self.fullscreen {
                             return self.set_fullscreen(on);
                         }
                     }
@@ -2560,6 +2564,8 @@ impl Browser {
                         if !tab.private {
                             places::titled(&tab.url, &title);
                         }
+                        // While it loads, and when it goes to sleep or wakes, that is no news.
+                        tab.news |= !shown && !tab.asleep && tab.progress.is_none() && tab.title != title;
                         tab.title = title;
                     }
                     // One that closes loads an empty page last.
@@ -3964,6 +3970,27 @@ mod tests {
         assert_eq!(loaded(&app), [false, true, false]);
         send(&mut app, a, Message::TabPress(first));
         assert_eq!((app.windows[&a].tab().view, loaded(&app)), (Some(view), vec![true, true, false]));
+    }
+
+    #[test]
+    fn a_tab_with_news_stays_awake() {
+        let mut app = browser();
+        let a = window(&mut app, &["https://a.example/", "https://b.example/"]);
+        let (id, view) = (app.windows[&a].tabs[0].id, app.windows[&a].tabs[0].view.unwrap());
+        let sleeps = |app: &App| app.windows[&a].tabs[0].may_sleep(Duration::ZERO);
+        // The title it loads with is none.
+        for event in [EngineEvent::Progress(Some(0.5)), EngineEvent::Title("Chat".into()), EngineEvent::Progress(None), EngineEvent::Title("Chat".into())] {
+            let _ = app.update(Message::Engine(view, event));
+        }
+        assert!(sleeps(&app));
+        let _ = app.update(Message::Engine(view, EngineEvent::Title("(1) Chat".into())));
+        assert!(!sleeps(&app));
+        // Seen, and left again.
+        let other = app.windows[&a].tabs[1].id;
+        send(&mut app, a, Message::TabPress(id));
+        let _ = app.update(Message::Engine(view, EngineEvent::Title("Chat".into())));
+        send(&mut app, a, Message::TabPress(other));
+        assert!(sleeps(&app));
     }
 
     #[test]

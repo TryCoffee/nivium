@@ -9,7 +9,22 @@ diff -urN a/cef/libcef/browser/browser_host_base.cc b/cef/libcef/browser/browser
  #include "cef/libcef/browser/browser_guest_util.h"
  #include "cef/libcef/browser/browser_info_manager.h"
  #include "cef/libcef/browser/browser_platform_delegate.h"
-@@ -28,6 +29,7 @@
+@@ -18,6 +19,8 @@
+ #include "cef/libcef/browser/thread_util.h"
+ #include "cef/libcef/common/frame_util.h"
+ #include "cef/libcef/common/net/url_util.h"
++#include "chrome/browser/performance_manager/policies/cannot_discard_reason.h"
++#include "chrome/browser/performance_manager/policies/discard_eligibility_policy.h"
+ #include "chrome/browser/platform_util.h"
+ #include "chrome/browser/spellchecker/spellcheck_factory.h"
+ #include "chrome/browser/spellchecker/spellcheck_service.h"
+@@ -25,14 +28,19 @@
+ #include "components/favicon/core/favicon_url.h"
+ #include "components/find_in_page/find_tab_helper.h"
+ #include "components/find_in_page/find_types.h"
++#include "components/performance_manager/public/graph/graph.h"
++#include "components/performance_manager/public/graph/page_node.h"
++#include "components/performance_manager/public/performance_manager.h"
  #include "components/spellcheck/common/spellcheck_features.h"
  #include "components/zoom/page_zoom.h"
  #include "components/zoom/zoom_controller.h"
@@ -17,7 +32,73 @@ diff -urN a/cef/libcef/browser/browser_host_base.cc b/cef/libcef/browser/browser
  #include "content/browser/renderer_host/render_frame_host_impl.h"
  #include "content/public/browser/browser_context.h"
  #include "content/public/browser/download_manager.h"
-@@ -459,6 +461,24 @@
+ #include "content/public/browser/download_request_utils.h"
+ #include "content/public/browser/file_select_listener.h"
++#include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/navigation_entry.h"
+ #include "content/public/browser/render_view_host.h"
+ #include "content/public/browser/render_widget_host.h"
+@@ -83,6 +91,59 @@
+   CefRefPtr<CefBrowserHostBase> browser_;
+ };
+ 
++// Nivium: the page of a tab that nobody has looked at for some time gives its
++// memory back, as in Chrome's Memory Saver: the tab keeps its history, and
++// WakePage() loads the page again where it was. Returns -100 if the page sleeps
++// (an engine without this would return the number of a message, above 0), 0 if
++// it is not ready for that, or -1 minus the reason why it must not
++// (CannotDiscardReason: something typed, sound, a camera, ...).
++int SleepPage(content::WebContents* contents) {
++  namespace policies = performance_manager::policies;
++  using performance_manager::PerformanceManager;
++  using Reason = policies::CannotDiscardReason;
++  if (!contents || contents->WasDiscarded() ||
++      !PerformanceManager::IsAvailable() ||
++      !contents->IsDocumentOnLoadCompletedInPrimaryMainFrame()) {
++    return 0;
++  }
++  // The user has used it, and it would ask them whether to leave.
++  auto* frame = static_cast<content::RenderFrameHostImpl*>(
++      contents->GetPrimaryMainFrame());
++  if (frame->HasStickyUserActivation() &&
++      frame->GetSuddenTerminationDisablerState(
++          blink::mojom::SuddenTerminationDisablerType::kBeforeUnloadHandler)) {
++    return 0;
++  }
++  auto page = PerformanceManager::GetPrimaryPageNodeForWebContents(contents);
++  auto* policy = policies::DiscardEligibilityPolicy::GetFromGraph(
++      PerformanceManager::GetGraph());
++  if (!page || !policy) {
++    return 0;
++  }
++  std::vector<Reason> reasons;
++  policy->CanDiscardWithCustomRecentVisibilityWindow(
++      page.get(), policies::DiscardEligibilityPolicy::DiscardReason::PROACTIVE,
++      base::TimeDelta(), &reasons);
++  for (Reason reason : reasons) {
++    // Every tab is one in a window of its own here, and the browser knows
++    // itself which of them is on screen. There are no enterprise policies.
++    if (reason != Reason::kActiveTab && reason != Reason::kVisible &&
++        reason != Reason::kOptedOut) {
++      return -1 - static_cast<int>(reason);
++    }
++  }
++  contents->Discard(base::DoNothing());
++  return contents->WasDiscarded() ? -100 : 0;
++}
++
++int WakePage(content::WebContents* contents) {
++  if (!contents || !contents->WasDiscarded()) {
++    return 0;
++  }
++  contents->GetController().LoadIfNecessary();
++  return -100;
++}
++
+ }  // namespace
+ 
+ // static
+@@ -459,6 +520,24 @@
    return is_views_hosted_;
  }
  
@@ -42,6 +123,21 @@ diff -urN a/cef/libcef/browser/browser_host_base.cc b/cef/libcef/browser/browser
  bool CefBrowserHostBase::IsReadyToBeClosed() {
    if (!CEF_CURRENTLY_ON_UIT()) {
      DCHECK(false) << "called on invalid thread";
+@@ -752,6 +831,14 @@
+     return 0;
+   }
+ 
++  // Nivium's own.
++  if (method == "Nivium.sleep") {
++    return SleepPage(GetWebContents());
++  }
++  if (method == "Nivium.wake") {
++    return WakePage(GetWebContents());
++  }
++
+   if (!EnsureDevToolsProtocolManager()) {
+     return 0;
+   }
 diff -urN a/cef/libcef/browser/chrome/chrome_browser_host_impl.cc b/cef/libcef/browser/chrome/chrome_browser_host_impl.cc
 --- a/cef/libcef/browser/chrome/chrome_browser_host_impl.cc
 +++ b/cef/libcef/browser/chrome/chrome_browser_host_impl.cc

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Our own CEF build (branch 8195 = Chromium 160), with H.264/AAC, Chrome's PGO profiles, our protection
-# from fingerprinting (fingerprint.patch) and function names kept. usage: build.sh fetch | compile | all. Run it through start.sh, which puts it in a
+# from fingerprinting and what lets a tab sleep (both in fingerprint.patch), and function names kept. usage: build.sh fetch | compile | all. Run it through start.sh, which puts it in a
 # background service. For Windows, after `fetch`, also on Linux: build.sh fetch-win | compile-win (Microsoft's files are
 # downloaded from Microsoft, win-sdk.sh). For macOS (Apple's chips), likewise: build.sh fetch-mac | compile-mac; the
 # macOS SDK must be in mac-sdk/, laid out as in Xcode.app (Contents/version.plist

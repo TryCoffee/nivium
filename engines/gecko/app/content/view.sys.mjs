@@ -65,9 +65,8 @@ export class View {
   #touched = -Infinity;
   #recording = new Set();
   #closed = false;
-  /// When the page came; its title or icon has changed since, while nobody saw it.
+  /// When the page came.
   #since = 0;
-  #lively = false;
   /// While its page sleeps: what brings it back.
   #rest = null;
   #input = null;
@@ -174,7 +173,7 @@ export class View {
     if (!browser?.isRemoteBrowser || browser.crashed || this.#visible || this.#going || this.reloading || this.#progress !== null) {
       return true;
     }
-    if (this.audible || this.#recording.size || this.#waiting.size || this.#lively || this.popup || tools.open(this)) {
+    if (this.audible || this.#recording.size || this.#waiting.size || this.popup || tools.open(this)) {
       return true;
     }
     const page = browser.browsingContext.currentWindowGlobal;
@@ -326,7 +325,6 @@ export class View {
     this.#visible = on;
     if (on) {
       this.seen = Date.now();
-      this.#lively = false;
       this.wake();
     }
     if (!on) {
@@ -520,7 +518,6 @@ export class View {
     this.browser = browser;
     document.getElementById("page").append(browser);
     browser.addEventListener("pagetitlechanged", () => {
-      this.#lively ||= !this.#visible && this.#progress === null;
       this.#tellTitle();
       tabs.emit("changed", this, "title");
     });
@@ -630,7 +627,7 @@ export class View {
     }
     if (!(flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT)) {
       this.#blocked = 0;
-      [this.#since, this.#lively] = [ChromeUtils.now(), false];
+      this.#since = ChromeUtils.now();
       this.#icon = this.iconUrl = "";
       this.popup?.close();
       tell("Blocked", [this.id, 0]);
