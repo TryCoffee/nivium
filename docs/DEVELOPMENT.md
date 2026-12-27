@@ -594,7 +594,7 @@ published (yet).
 - `all.sh [quick]`: everything that worked must still work: `regress.sh`, `leave.sh`, `import.sh`, `settings.sh`,
   `side.sh`, `sync.sh` (two browsers and a sync server: build `server/` with `--release` first) and more side by side (each check in its own folder, desktop and web server port), the typing test alone afterwards.
   20 minutes. At most 2 desktops: 4 and another program once hung the graphics driver of the real desktop; the
-  kit stops everything at the first driver error. It waits while a game runs (`FORCE=1` does not), at nice 10.
+  kit stops everything at the first driver error. It waits while a game runs (`game.py`; `FORCE=1` does not), at nice 10.
   In every run Chromium writes down whom it speaks to; a job fails if that is anybody but the kit's server
   ("Chromium speaks to nobody else"). A job whose pages are about another host names it in `outside` (`lib.sh`).
   Each script also runs alone. `film.sh`: eight shots of a movement.

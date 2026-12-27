@@ -7,8 +7,8 @@ BENCH=$(realpath "$P/../browser-latency/bench/run.sh"); RAW=$(dirname "$BENCH")/
 fails=0; export KIT=${KIT:-kit-$$}
 # The user plays games on this computer: everything here runs at low priority, and no run starts during a game (FORCE=1: it does).
 [ "$(nice)" -ge 10 ] || renice -n 10 $$ > /dev/null
-no_game() {   # the brackets: so that this does not find itself in another job
-  local said; while [ "$FORCE" != 1 ] && pgrep -f 'Win64-Shippin[g]|easyantichea[t]|steam_ap[p]' > /dev/null; do [ -n "$said" ] || echo "a game is running, waiting" >&2; said=1; sleep 5; done
+no_game() {
+  local said game; while [ "$FORCE" != 1 ] && game=$(python3 "$K/game.py"); do [ -n "$said" ] || echo "a game is running ($game), waiting" >&2; said=1; sleep 5; done
 }
 # At most 2 desktops at a time, counting other test desktops on this computer (JOBS: more only when the user asks for it).
 # With more, and the user's own programs, the graphics driver ran out of channels (not memory): Xwayland died, and on
