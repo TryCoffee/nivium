@@ -182,7 +182,7 @@ impl Shared {
 // ---------------------------------------------------------------- process start
 
 /// Features of Chromium that are off.
-const OFF: [&str; 19] = [
+const OFF: [&str; 20] = [
     // Windows: pages are parts of our window, which this takes for covered.
     "CalculateNativeWinOcclusion",
     // Replaced by ours: this turn to https ends on a question that CEF cannot show (see `privacy.rs`).
@@ -200,6 +200,8 @@ const OFF: [&str; 19] = [
     "AimServerRequestOnStartupEnabled",
     "AimServerRequestOnIdentityChangeEnabled",
     "OptimizationHints",
+    // Google's AI models on the computer: three minutes after each start it measures the graphics card for them.
+    "OptimizationGuideModelExecution",
     "MediaRouter",
     // They keep a connection to Google open, as Chromium's own search engine, from a few seconds after the start.
     "PreconnectToSearch",

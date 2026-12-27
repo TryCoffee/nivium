@@ -22,7 +22,7 @@ export KIT_PID=${KIT_PID:-$$} KIT_ROOT=${KIT_ROOT:-$WORK} KIT_START=${KIT_START:
 [ -n "$KIT_NV" ] || { export KIT_NV; KIT_NV=$(nv_errors); rm -f "$KIT_ROOT/stopped"; }
 # guard: before every group of jobs and every run. Stops everything at once, no retry, if the graphics driver reports
 # errors (dmesg) that were not there when the kit started, if an Xwayland or sway crashed since then, if someone else
-# uses the graphics card (more than 5500 MiB in use), or if the folder the kit writes in (KIT_SPACE: the one WORK is in)
+# uses the graphics card (more than 5500 MiB in use, or KIT_CARD), or if the folder the kit writes in (KIT_SPACE: the one WORK is in)
 # holds more than 3 GB: it lies in a temporary folder with a quota that every program of the user shares. Waits while a game runs.
 export KIT_SPACE=${KIT_SPACE:-$(dirname "$KIT_ROOT")}
 guard() {
@@ -31,7 +31,7 @@ guard() {
   [ -z "$why" ] && [ "$(nv_errors)" -gt "$KIT_NV" ] && why="the graphics driver reports errors (dmesg: GspRmAlloc failed / NV_ERR)"
   [ -z "$why" ] && coredumpctl list -q --no-pager --since "@$KIT_START" 2>/dev/null | awk '$NF ~ /(Xwayland|sway)$/' | grep -q . && why="Xwayland or sway crashed: $(coredumpctl list -q --no-pager --since "@$KIT_START" | awk '$NF ~ /(Xwayland|sway)$/ {print $2, $5, $NF}' | tr '\n' ' ')"
   used=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits 2>/dev/null | head -1)
-  [ -z "$why" ] && [ "${used:-0}" -gt 5500 ] && why="$used MiB of the graphics card are in use: someone else uses it"
+  [ -z "$why" ] && [ "${used:-0}" -gt ${KIT_CARD:-5500} ] && why="$used MiB of the graphics card are in use: someone else uses it"
   [ -z "$why" ] || stop_all "$why"
 }
 # stop_all WHY: kills every run of this kit and ends it, saying why.
