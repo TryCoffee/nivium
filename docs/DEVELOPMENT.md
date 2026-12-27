@@ -520,6 +520,8 @@ ISCC.exe /DVersion=X nivium.iss                                       # in OUT, 
   - It speaks over its standard input and output, which it opens itself: the engine has no such pipes on Windows (`pipe.sys.mjs`).
   - Mozilla's programs note in the registry how they started (`HKCU\Software\Mozilla\Firefox`, by path); the uninstaller
     removes that. An empty `C:\ProgramData\Mozilla-...` stays.
+- Full screen: winit leaves the taskbar's place free if the window was maximized; `windows::fill` answers for it. Another
+  scale: Gecko hears of it only as a whole window, so the layer tells it (`put` in `win.sys.mjs`).
 - Windows locks files for reading, too: what a second start reads lies in `lock.note`, beside the lock.
 - Data: `%LOCALAPPDATA%\Nivium`. The key of saved passwords is sealed by Windows for the user (DPAPI).
 
@@ -612,7 +614,7 @@ In a real page, after that fix, runs interleaved:
   Ad boxes with scrambled class names stay (wp.pl). The tab's own address is never blocked.
 - Location, clicks on a page's notifications (they show as "Chromium"), resuming downloads after a restart. Ladybird's pages are not asked about unsaved changes. Clearing data without closing; folders for
   bookmarks (imported ones lose theirs); cursors that are a page's own picture (the arrow stands in).
-- Display scaling other than 1.
+- Linux: display scaling other than 1.
 - Gecko: location and sharing the screen are refused; no
   extensions in private tabs. Which camera or microphone is used, the engine decides.
 - Ladybird: links for other programs do nothing, except `mailto:`, which is opened without asking.

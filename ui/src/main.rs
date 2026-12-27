@@ -625,6 +625,9 @@ pub enum Message {
     Opened,
     Scale(f32),
     WindowSize(Size),
+    /// Whether it is, whoever made it so: our button, or the desktop.
+    #[cfg(not(target_os = "macos"))]
+    Maximized(bool),
     SystemDark(bool),
     /// The desktop asks for less motion.
     LessMotion(bool),
@@ -2631,7 +2634,13 @@ impl Browser {
                     self.send_active(app, Command::Resize { width, height });
                 }
             }
-            Message::WindowSize(size) => self.size = size,
+            Message::WindowSize(size) => {
+                self.size = size;
+                #[cfg(not(target_os = "macos"))]
+                return window::is_maximized(self.id).map(Message::Maximized);
+            }
+            #[cfg(not(target_os = "macos"))]
+            Message::Maximized(maximized) => self.maximized = maximized,
             Message::Shortcut(s) => return self.shortcut(app, s),
             Message::Unclaimed { code: Some(code), .. } if self.tab().menu.is_some() => return self.menu_key(app, code),
             Message::Unclaimed { code: Some(28 | 96), .. } if self.tab().dialog.is_some() => {

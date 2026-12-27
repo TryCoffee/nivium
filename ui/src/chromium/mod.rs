@@ -1633,6 +1633,7 @@ impl Chromium {
     pub fn attach(&self, id: iced::window::Id, window: &dyn iced::window::Window) {
         use raw_window_handle::RawWindowHandle;
         if let Ok(RawWindowHandle::Win32(w)) = window.window_handle().map(|h| h.as_raw()) {
+            crate::windows::fill(w.hwnd.get());
             self.compositor.send(ToCompositor::Attach(id, 0, w.hwnd.get() as usize));
         }
     }

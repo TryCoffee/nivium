@@ -9,6 +9,7 @@ const user = ctypes.open("user32.dll");
 const call = (name, result, ...args) => user.declare(name, ctypes.winapi_abi, result, ...args);
 const CreateWindowEx = call("CreateWindowExW", HWND, flags, ctypes.char16_t.ptr, ctypes.char16_t.ptr, flags, number, number, number, number, HWND, HWND, HWND, HWND);
 const EnableWindow = call("EnableWindow", number, HWND, number);
+const GetDpiForWindow = call("GetDpiForWindow", flags, HWND);
 const GetFocus = call("GetFocus", HWND);
 const GetParent = call("GetParent", HWND, HWND);
 const GetWindowLongPtr = call("GetWindowLongPtrW", signed, HWND, number);
@@ -25,7 +26,7 @@ const [WS_CHILD, WS_POPUP] = [0x40000000, 0x80000000];
 const WS_FRAME = 0x00c00000 | 0x00040000 | 0x00080000 | 0x00020000 | 0x00010000;
 const [SWP_NOSIZE, SWP_NOMOVE, SWP_NOZORDER, SWP_NOACTIVATE, SWP_FRAMECHANGED, SWP_SHOWWINDOW] = [1, 2, 4, 0x10, 0x20, 0x40];
 const [SW_HIDE, HWND_TOP] = [0, 0];
-const [WM_ACTIVATE, WM_SETFOCUS, WM_KILLFOCUS] = [6, 7, 8];
+const [WM_ACTIVATE, WM_SETFOCUS, WM_KILLFOCUS, WM_DPICHANGED] = [6, 7, 8, 0x2e0];
 
 const plain = value => Number(value);
 
@@ -33,9 +34,13 @@ const plain = value => Number(value);
 let parked = 0;
 const park = () => (parked ||= plain(CreateWindowEx(0x80, "STATIC", "", WS_POPUP, -32000, -32000, 1, 1, 0, 0, 0, 0)));
 
+/** The scale each page's engine reckons with, in dots per inch. */
+const scales = new Map();
+
 /** Before a page's window appears: it is nobody's yet, and nobody sees it. Its handle. */
 export function take(window) {
   const page = Number(window.docShell.treeOwner.QueryInterface(Ci.nsIBaseWindow).nativeHandle);
+  scales.set(page, GetDpiForWindow(page));
   const style = plain(GetWindowLongPtr(page, GWL_STYLE)) >>> 0;
   SetWindowLongPtr(page, GWL_STYLE, (style & ~(WS_POPUP | WS_FRAME) | WS_CHILD) >>> 0);
   SetParent(page, park());
@@ -62,6 +67,13 @@ export function put(page, { on, at: [x, y, width, height], under }) {
     SetFocus(on);
   }
   EnableWindow(page, under ? 0 : 1);
+  // On a screen with another scale, or the user has changed it: Windows says so to whole windows only.
+  const scale = GetDpiForWindow(page);
+  if (scale && scale !== scales.get(page)) {
+    scales.set(page, scale);
+    const place = ctypes.int.array(4)([x, y, x + width, y + height]);
+    SendMessage(page, WM_DPICHANGED, scale * 0x10001, ctypes.cast(place.address(), signed).value);
+  }
   SetWindowPos(page, HWND_TOP, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
 
@@ -91,6 +103,7 @@ export function focus(page, on) {
 
 export function gone(page) {
   active.delete(page);
+  scales.delete(page);
 }
 
 // The names of keys that are not single signs, or that the engine numbers in its own way.

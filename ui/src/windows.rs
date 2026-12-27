@@ -9,7 +9,7 @@ use iced::{Point, Size};
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, HWND, LocalFree, POINT, RECT, STILL_ACTIVE};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, HWND, LPARAM, LRESULT, LocalFree, POINT, RECT, STILL_ACTIVE, WPARAM};
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
 use windows::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize};
@@ -18,8 +18,8 @@ use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, KEY_NOTIFY, KEY_
 use windows::Win32::System::Threading::{GetCurrentProcessId, GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
-use windows::Win32::UI::Shell::{FOS_ALLOWMULTISELECT, FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog, IFileDialog, IFileOpenDialog, IShellItem, SIGDN_FILESYSPATH, ShellExecuteW};
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId, SPI_GETCLIENTAREAANIMATION, SPI_GETWORKAREA, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW};
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, FOS_ALLOWMULTISELECT, FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog, IFileDialog, IFileOpenDialog, IShellItem, SIGDN_FILESYSPATH, ShellExecuteW};
+use windows::Win32::UI::WindowsAndMessaging::{GWL_STYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, SPI_GETCLIENTAREAANIMATION, SPI_GETWORKAREA, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW, WM_NCCALCSIZE, WS_CAPTION};
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, w};
 
 /// A setting, now and whenever something in this key of the user's registry changes, for as long as the program runs.
@@ -215,6 +215,22 @@ pub fn alive(process: u32) -> bool {
         let _ = CloseHandle(open);
         asked && code == STILL_ACTIVE.0 as u32
     }
+}
+
+/// For a window of ours, on its own thread. In full screen, winit leaves the taskbar's place free if the window was maximized
+/// before, and a line at the top if not: there, all of the window is ours to draw on.
+pub fn fill(window: isize) {
+    unsafe extern "system" fn whole(window: HWND, message: u32, more: WPARAM, details: LPARAM, _: usize, _: usize) -> LRESULT {
+        // SAFETY: as every such function must. In full screen, and only there, the window has no style for a title.
+        unsafe {
+            if message == WM_NCCALCSIZE && more.0 != 0 && GetWindowLongPtrW(window, GWL_STYLE) as u32 & WS_CAPTION.0 == 0 {
+                return LRESULT(0);
+            }
+            DefSubclassProc(window, message, more, details)
+        }
+    }
+    // SAFETY: a window of this thread, and a function that is always there.
+    let _ = unsafe { SetWindowSubclass(HWND(window as *mut _), Some(whole), 0, 0) };
 }
 
 /// Holds a process and all that it starts: they end when this is dropped, and with the browser, however that ends.
