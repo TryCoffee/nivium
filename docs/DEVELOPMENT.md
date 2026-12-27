@@ -321,6 +321,10 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   An engine without the patch leaves the pages awake. Gecko: `sleep.sys.mjs` keeps history, scroll position, fields and
   session storage as Firefox's session restore does, `View.#busy` and `NiviumPageChild.#rest` say what must stay awake.
   Ladybird's tabs never sleep: its helper has no way to give a history back. Tests: `testing/kit/sleep.sh`.
+- Memory of the main process: large blocks go back to the system when they are freed (`give_back` in `main.rs`: glibc
+  keeps them otherwise), and the start page's picture is kept packed once the graphics card has it (`scene::packed`).
+  With five small pages it has 112 MB of its own (139 before); of these the filter lists are 11, the graphics driver 25,
+  Chromium's own work most of the rest.
 - Quitting (`chromium::shutdown`): cookies are flushed first, every browser is closed and waited for
   (`ALIVE`), Chrome's spare page process is off. It takes 0.7 to 0.8 s. Chrome style ends its message loop
   only when nothing keeps it alive, so `on_before_close` must close the window around each page
@@ -352,12 +356,14 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   The server stands alone, outside the workspace, with a `Cargo.lock` of its own.
 - `ui/src/keys.rs`: physical keys as evdev codes for the page.
 - `ui/src/content.rs`: the page area: pointer input, its place in the window, the hole.
-- `vendor/iced_wgpu/`: iced's drawing part at the pinned revision, with one fix of ours. A large picture is uploaded by
+- `vendor/iced_wgpu/`: iced's drawing part at the pinned revision, with two changes of ours. On Linux it asks for
+  OpenGL only where Vulkan has no graphics card (`Compositor::request`): asking alone loads a second driver and Mesa's
+  compiler, for good. And a fix: a large picture is uploaded by
   a thread of its own; when that handed over work while a window got its surface (opened, resized), wgpu 30 ended the
   whole browser ("Failed to wait for GPU to come idle before reconfiguring the Surface"). They now take turns
   (`SUBMISSIONS`). To see it: a program that loads 8 MB pictures, eight at a time, in a window that is resized all the
-  time dies within seconds without the fix (iced-rs/iced#3562 has one). wgpu 31 is said to have it fixed: delete the
-  folder and `[patch]` in `Cargo.toml` once iced uses that, after trying the same again. A new iced revision needs the
+  time dies within seconds without the fix (iced-rs/iced#3562 has one). wgpu 31 is said to have it fixed: drop that
+  part once iced uses it, after trying the same again. A new iced revision needs the
   folder made anew.
 - `vendor/wgpu-hal/`: for Windows only: our picture is handed to DirectComposition on a surface of its own that lies above
   the pages, with see-through parts where a page is. DX12 only there.

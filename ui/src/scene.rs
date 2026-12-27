@@ -75,6 +75,30 @@ impl Scene {
     }
 }
 
+/// A drawn picture in a fifth of the memory, once it is on screen: the graphics card has its pixels, and only a further
+/// window needs them again.
+pub async fn packed(picture: Handle) -> Option<Handle> {
+    let Handle::Rgba { width, height, pixels, .. } = picture else { return None };
+    let (done, packed) = iced::futures::channel::oneshot::channel();
+    let work = move || {
+        // Not while the browser starts.
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let _ = done.send(png(&pixels, width, height).map(Handle::from_bytes));
+    };
+    std::thread::Builder::new().name("scene".into()).spawn(work).ok()?;
+    packed.await.ok().flatten()
+}
+
+fn png(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
+    use image::{ImageEncoder, codecs::png};
+    let rgb: Vec<u8> = rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+    let mut packed = vec![];
+    png::PngEncoder::new_with_quality(&mut packed, png::CompressionType::Fast, png::FilterType::Up)
+        .write_image(&rgb, width, height, image::ExtendedColorType::Rgb8)
+        .ok()?;
+    Some(packed)
+}
+
 fn light_of(number: u64, dark: bool) -> &'static Light {
     let lights: &[Light] = if dark { &DARK } else { &BRIGHT };
     &lights[(number % lights.len() as u64) as usize]
@@ -266,6 +290,14 @@ fn draw(number: u64, dark: bool, width: usize, height: usize) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packed_is_the_same_picture() {
+        let drawn = draw(3, true, 640, 360);
+        let packed = png(&drawn, 640, 360).unwrap();
+        assert!(packed.len() < drawn.len() / 3);
+        assert_eq!(image::load_from_memory(&packed).unwrap().into_rgba8().into_raw(), drawn);
+    }
 
     #[test]
     fn same_day_same_view() {

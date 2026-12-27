@@ -83,7 +83,20 @@ extern "C" fn RunWinMain(_program: *mut u8, _arguments: *const u16, _show: i32, 
     main().is_err() as i32
 }
 
+/// Large blocks of memory go back to the system as soon as they are freed. Left to itself, glibc keeps them for the next one
+/// once a few have come and gone (it raises these limits as it goes): 40 MB after the start page's picture was drawn.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn give_back() {
+    // SAFETY: before there is another thread.
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 1 << 20);
+        libc::mallopt(libc::M_TRIM_THRESHOLD, 1 << 20);
+    }
+}
+
 fn main() -> iced::Result {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    give_back();
     #[cfg(target_os = "linux")]
     if std::env::args_os().nth(1).is_some_and(|a| a == confined::FLAG) {
         eprintln!("ladybird: {}", confined::run(std::env::args_os().skip(2).collect()));
@@ -772,6 +785,8 @@ pub enum Message {
     NextPicture,
     /// The start page's picture is ready to be shown.
     Scene(scene::Scene, Option<iced::widget::image::Allocation>),
+    /// The same picture, taking less memory.
+    ScenePacked(scene::Scene, iced::widget::image::Allocation),
     /// The user's own picture, out of focus.
     Backdrop(scene::Scene, bool, Option<std::sync::Arc<glass::Backdrop>>),
     /// It has replaced the one before.
@@ -1236,6 +1251,20 @@ impl App {
                 if s.scene_wanted.as_ref() == Some(&scene) {
                     s.scene_before = std::mem::replace(&mut s.scene, picture);
                     s.scene_since = Instant::now();
+                    if let Some(picture) = s.scene.as_ref().map(|p| p.handle().clone()) {
+                        return Task::perform(scene::packed(picture), |packed| packed).then(move |packed| {
+                            let scene = scene.clone();
+                            packed.map_or_else(Task::none, |p| {
+                                iced::widget::image::allocate(p).then(move |a| a.map_or_else(|_| Task::none(), |a| Task::done(Message::ScenePacked(scene.clone(), a))))
+                            })
+                        });
+                    }
+                }
+            }
+            Message::ScenePacked(scene, picture) => {
+                let s = &mut self.shared;
+                if s.scene_wanted.as_ref() == Some(&scene) && s.scene.is_some() {
+                    s.scene = Some(picture);
                 }
             }
             Message::SceneShown => self.shared.scene_before = None,
@@ -3489,7 +3518,7 @@ impl Browser {
                 app.save();
             }
             // The App's.
-            Message::In(..) | Message::NewWindow | Message::CloseWindow | Message::PagesGone | Message::Stayed | Message::Quit | Message::LessMotion(_) | Message::SystemDark(_) | Message::Minute | Message::Rest | Message::Scene(..) | Message::SceneShown | Message::Backdrop(..) | Message::SyncNews(_) | Message::UpdateFound(_) | Message::GetUpdate | Message::Updating(_) | Message::Restart => {}
+            Message::In(..) | Message::NewWindow | Message::CloseWindow | Message::PagesGone | Message::Stayed | Message::Quit | Message::LessMotion(_) | Message::SystemDark(_) | Message::Minute | Message::Rest | Message::Scene(..) | Message::ScenePacked(..) | Message::SceneShown | Message::Backdrop(..) | Message::SyncNews(_) | Message::UpdateFound(_) | Message::GetUpdate | Message::Updating(_) | Message::Restart => {}
             Message::GripPress => self.grip_held = Some(self.grip_at),
             Message::GripRelease => self.grip_held = None,
             Message::GripMove(at) => {

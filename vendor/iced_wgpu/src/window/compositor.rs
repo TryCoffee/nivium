@@ -44,18 +44,15 @@ impl From<Error> for backend::Error {
 }
 
 impl Compositor {
-    /// Requests a new [`Compositor`] with the given [`Settings`].
-    ///
-    /// Returns `None` if no compatible graphics adapter could be found.
-    pub async fn request(
-        settings: Settings,
-        display: impl compositor::Display,
-        compatible_window: impl compositor::Window,
-        shell: Shell,
-    ) -> Result<Self, Error> {
+    /// The Browser: a graphics card for this window, by one of these ways.
+    async fn adapter(
+        settings: &Settings,
+        backends: wgpu::Backends,
+        display: std::sync::Arc<impl compositor::Display>,
+        window: std::sync::Arc<impl compositor::Window>,
+    ) -> Result<(wgpu::Instance, Option<wgpu::Surface<'static>>, wgpu::Adapter), Error> {
         let instance = wgpu::util::new_instance_with_webgpu_detection(wgpu::InstanceDescriptor {
-            // The Browser: see below; and the others take their time to say what they can do.
-            backends: if cfg!(windows) { wgpu::Backends::DX12 } else { settings.backends },
+            backends,
             flags: if cfg!(feature = "strict-assertions") {
                 wgpu::InstanceFlags::debugging()
             } else {
@@ -88,7 +85,7 @@ impl Compositor {
 
         #[allow(unsafe_code)]
         let compatible_surface = instance
-            .create_surface(wgpu::SurfaceTarget::Window(Box::new(compatible_window)))
+            .create_surface(wgpu::SurfaceTarget::Window(Box::new(window)))
             .ok();
 
         let power_preference = match settings.power_preference {
@@ -108,6 +105,45 @@ impl Compositor {
             .request_adapter(&adapter_options)
             .await
             .map_err(|_error| Error::NoAdapterFound(format!("{adapter_options:?}")))?;
+
+        Ok((instance, compatible_surface, adapter))
+    }
+
+    /// Requests a new [`Compositor`] with the given [`Settings`].
+    ///
+    /// Returns `None` if no compatible graphics adapter could be found.
+    pub async fn request(
+        settings: Settings,
+        display: impl compositor::Display,
+        compatible_window: impl compositor::Window,
+        shell: Shell,
+    ) -> Result<Self, Error> {
+        // The Browser: on Linux OpenGL is only tried where Vulkan has no graphics card: just asking for it loads a second
+        // driver of the card's and Mesa's with its compiler, which stay in memory. On Windows: see `adapter`; and the others
+        // take their time to say what they can do.
+        let backends: &[wgpu::Backends] = if cfg!(windows) {
+            &[wgpu::Backends::DX12]
+        } else if cfg!(target_os = "linux") && settings.backends == wgpu::Backends::all() {
+            &[wgpu::Backends::VULKAN, wgpu::Backends::all()]
+        } else {
+            &[settings.backends]
+        };
+        let (display, window) = (std::sync::Arc::new(display), std::sync::Arc::new(compatible_window));
+        let mut found = Err(Error::NoAdapterFound(String::new()));
+
+        for (left, backends) in (0..backends.len()).rev().zip(backends) {
+            found = Self::adapter(&settings, *backends, display.clone(), window.clone()).await;
+
+            if found.as_ref().is_ok_and(|(_, surface, adapter)| {
+                left == 0
+                    || surface.is_some()
+                        && adapter.get_info().device_type != wgpu::DeviceType::Cpu
+            }) {
+                break;
+            }
+        }
+
+        let (instance, compatible_surface, adapter) = found?;
 
         log::info!("Selected: {:#?}", adapter.get_info());
 

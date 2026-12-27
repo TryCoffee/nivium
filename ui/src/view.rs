@@ -997,12 +997,13 @@ impl Browser {
                     let t = a.interpolate(0.0, 1.0, now);
                     let picture = show(ready).opacity(if melts { t } else { 1.0 }).scale(if fresh { 1.05 - 0.05 * t } else { 1.0 });
                     if !melts || t >= 1.0 {
-                        return picture.boxed();
+                        // A window opened later has to load it first.
+                        return stack![colors(), picture].boxed();
                     }
                     let before = app.scene_before.as_ref().map_or_else(colors, |b| show(b).boxed());
                     stack![before, picture].boxed()
                 })
-                .key((ready.handle().id(), self.tab().key()))
+                .key((app.scene_since, self.tab().key()))
                 .on_finish(Message::SceneShown)
                 .boxed()
             }
