@@ -59,6 +59,13 @@ const CHOSEN_PREFIX: &str = "list-";
 const INDEX: &str = "in-use.json";
 /// All the rules in use as one list, for Ladybird and Gecko, which block with their own copies of the same library.
 const COMBINED: &str = "combined.txt";
+/// What the lists break and have not mended. Google's page that asks about cookies takes no answer it could not report
+/// (EasyPrivacy: `||google.com/log^`), so nobody in the EU got past it. It has an address for each country that wants it.
+fn ours() -> String {
+    const ENDS: &str = "com at be bg ch co.uk com.cy com.mt cz de dk ee es fi fr gr hr hu ie is it li lt lu lv nl no pl pt ro se si sk";
+    let pages: Vec<String> = ENDS.split(' ').map(|end| format!("consent.google.{end}")).collect();
+    format!("@@||play.google.com/log?$xhr,domain=consent.youtube.com|{}", pages.join("|"))
+}
 
 /// The chosen lists, and the user's own rules.
 static CHOSEN: Mutex<(Vec<File>, Vec<String>)> = Mutex::new((vec![], vec![]));
@@ -422,6 +429,7 @@ fn load(dir: &Path) {
         }
     }
     lists.push(rules.join("\n"));
+    lists.push(ours());
     let mut names: Vec<String> = UBLOCK.map(str::to_owned).into();
     while let Some(name) = names.pop() {
         if let Some(text) = read(&format!("{UBLOCK_PREFIX}{name}")) {
@@ -545,6 +553,17 @@ mod tests {
         assert_eq!(check("https://tracker.test/t.js", page, "script"), Verdict::Allow);
         configure(false, &[]);
         assert_eq!(check("https://tracker.test/t.js", page, "script"), Verdict::Allow);
+    }
+
+    #[test]
+    fn lets_google_hear_the_answer_about_cookies() {
+        let engine = build(vec!["||google.com/log^$domain=~accounts.google.com".into(), ours()], vec![]);
+        let blocks = |source: &str| engine.check_network_request(&Request::new("https://play.google.com/log?format=json&hasfast=true", source, "xmlhttprequest", "POST").unwrap()).should_block();
+        assert!(!blocks("https://consent.google.com/c/o?continue=x"));
+        assert!(!blocks("https://consent.google.pl/ml?continue=x"));
+        assert!(!blocks("https://consent.youtube.com/m?continue=x"));
+        assert!(blocks("https://www.google.com/search?q=x"));
+        assert!(blocks("https://news.test/"));
     }
 
     #[test]

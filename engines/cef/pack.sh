@@ -14,9 +14,9 @@ if [ "${1:-}" = mac ]; then
 fi
 if [ "${1:-}" = win ]; then
   # CEF's script, told that it is for Windows. The snapshot has another name where it could not be made with the page's
-  # own objects in it (V8 does not do that for another system).
+  # own objects in it (V8 does not do that for another system). We do not build the starter for consoles.
   tools=chromium/src/cef/tools; trap 'rm -f "$tools/distrib_win.py"' EXIT
-  sed -e "s/^  platform = get_platform(sys.platform)$/  platform = 'windows'/" -e "s/'Release' + build_dir_suffix/&+ '_win'/" -e "s/v8_context_snapshot.bin/snapshot_blob.bin/" \
+  sed -e "s/^  platform = get_platform(sys.platform)$/  platform = 'windows'/" -e "s/'Release' + build_dir_suffix/&+ '_win'/" -e "s/v8_context_snapshot.bin/snapshot_blob.bin/" -e "/'bootstrapc.exe'/d" \
     $tools/make_distrib.py > $tools/distrib_win.py
   rm -rf win-dist; (cd $tools && python3 distrib_win.py --output-dir="$OLDPWD/win-dist" --ninja-build --x64-build --minimal --no-symbols --no-docs --no-archive) > distrib-win.log 2>&1
   strings -n 8 win-dist/*/Release/libcef.dll | grep -m1 cef_set_page_script_source   # ours, not an official one
