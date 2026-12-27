@@ -88,7 +88,7 @@ fn main() -> iced::Result {
         eprintln!("ladybird: {}", confined::run(std::env::args_os().skip(2).collect()));
         std::process::exit(3);
     }
-    // Only an answer, without a window or the profile. (Any other first word is an address.)
+    // Only an answer, without a window or the profile.
     match std::env::args_os().nth(1).as_deref().and_then(std::ffi::OsStr::to_str) {
         Some("--version" | "-V") => {
             println!("Nivium {}", env!("CARGO_PKG_VERSION"));
@@ -936,7 +936,8 @@ impl App {
         if shared.settings.clear_on_exit {
             places::forget_history();
         }
-        let mut url = std::env::args().nth(1).map(|a| address::resolve(&a, shared.settings.search));
+        // Chromium's switches may stand among them, as when it is started again.
+        let mut url = std::env::args().skip(1).find(|a| !a.starts_with("--")).map(|a| address::resolve(&a, shared.settings.search));
         let kept = session::take(shared.settings.restore_tabs, !shared.settings.clear_on_exit);
         sync::start(&shared.settings);
         updating::tidy();
