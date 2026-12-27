@@ -228,10 +228,11 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   switched off and every http request is turned into https in `on_before_resource_load`; where that
   fails, our UI asks (`Event::NoHttps`). A bad certificate stays an error. Gecko asks with a
   page of its own, for both; Ladybird has no such mode.
-- Nothing goes to Google on its own: `OFF` and `QUIET` in `ui/src/chromium/mod.rs`, and
-  `privacy::prepare` for the spelling dictionary of a new profile. After each update of CEF, check with a
-  fresh `XDG_DATA_HOME` and `--log-net-log=FILE`, for some minutes, with a form on the page. The price:
-  revoked certificates are updated only with CEF, a new profile has no spelling check.
+- Nothing goes to Google on its own: `OFF`, `LENS` and `QUIET` in `ui/src/chromium/mod.rs`, the settings in
+  `privacy::apply` (downloads and passwords are not looked up there), and `privacy::prepare` for the spelling dictionary of a
+  new profile. Every run of the kit watches whom Chromium speaks to (`at_home`), and the job `asks` does what else might make
+  it ask. After each update of CEF, check also some minutes of idling. The price: no warning about dangerous downloads or
+  leaked passwords, revoked certificates are updated only with CEF, a new profile has no spelling check.
 - **Protected media in Chromium** (`ui/src/chromium/protected.rs`, `protected.js`): on Linux it plays with the module that Gecko
   has downloaded. `module::place` links it into Chromium's profile, where Chromium's own downloads would put it; Chromium
   reads that folder only when it starts, so the browser has to restart once (`Message::Restart`). If Gecko has no module at a
