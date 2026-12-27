@@ -85,6 +85,16 @@ function fetch() {
   return fetching;
 }
 
+/** For Chromium, which uses the same module: whether there is one, after a look for a newer one. */
+export async function get() {
+  try {
+    await fetch();
+  } catch (e) {
+    console.error("gecko: widevine:", String(e));
+  }
+  return !!folder;
+}
+
 /** The user's switch. */
 export async function allow(yes) {
   if (yes === on) {

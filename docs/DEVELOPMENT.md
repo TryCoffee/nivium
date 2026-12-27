@@ -231,7 +231,21 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
 - Nothing goes to Google on its own: `OFF` and `QUIET` in `ui/src/chromium/mod.rs`, and
   `privacy::prepare` for the spelling dictionary of a new profile. After each update of CEF, check with a
   fresh `XDG_DATA_HOME` and `--log-net-log=FILE`, for some minutes, with a form on the page. The price:
-  revoked certificates are updated only with CEF, a new profile has no spelling check, no Widevine.
+  revoked certificates are updated only with CEF, a new profile has no spelling check.
+- **Protected media in Chromium** (`ui/src/chromium/protected.rs`, `protected.js`): on Linux it plays with the module that Gecko
+  has downloaded. `module::place` links it into Chromium's profile, where Chromium's own downloads would put it; Chromium
+  reads that folder only when it starts, so the browser has to restart once (`Message::Restart`). If Gecko has no module at a
+  start, or the user has switched it off, Chromium's goes too. Newer versions come through Gecko, which is started for that
+  once a day at most, when something plays, and ended again (`Engines::rest`).
+  Chromium has no question per site on Linux, so `protected.js` stands before the two functions a page can ask with
+  (`requestMediaKeySystemAccess`, and `decodingInfo` with a `keySystemConfiguration`) and waits for the browser's word. A site
+  that may not gets the engine's own "no". The answers are in `protected.json`, those of private tabs in memory only.
+  To pages the stand-ins look like the engine's functions, but for what `?look` of `protected.html` reports.
+  Test: `cr_protected` and `cr_protected_no` in `engines.sh`.
+- **Where it cannot play** (Chromium on macOS and Windows, or when all data goes at exit; Ladybird) the browser offers to load the
+  page in a Gecko tab (`Instead` in `engine.rs`, `Tab::wants_protected`). "Not now" counts for that address; the next page asks
+  again. As in Gecko, a page that asks before the first click only gets the button in the address bar, except on well-known
+  streaming sites (`address::streams`). Ladybird's pages cannot ask at all: there that list decides.
 - **Chrome style** (`RuntimeStyle::CHROME`, both places in `chromium/mod.rs`): Chromium's own browser
   machinery runs underneath, so extensions work as in Chrome. `chromium/extensions.rs` reads them from
   the `extensions.settings` preference (installing, removing, switching off is Chromium's, in its store
@@ -575,7 +589,8 @@ In a real page, after that fix, runs interleaved:
 
 ## Not there yet
 
-- Protected media plays in Gecko tabs only. Chromium would need a module and a signature of its own.
+- Protected media in Chromium tabs on macOS and Windows: services want the browser signed for Widevine, by Google or castLabs.
+  Ladybird has nothing for it.
 - Trackers in WebSockets and behind a site's own subdomain (CNAME) are blocked in Chromium tabs only, not in the
   others'. WebTransport is not checked.
   Ad boxes with scrambled class names stay (wp.pl). The tab's own address is never blocked.

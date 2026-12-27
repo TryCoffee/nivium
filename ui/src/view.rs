@@ -2,7 +2,7 @@
 
 use crate::content::{Hole, Page as PageProgram};
 use crate::downloads::State;
-use crate::engine::{Answer, Ask, DialogKind, EngineKind, ExtensionIcon, Manage, MenuItem, Permission};
+use crate::engine::{Answer, Ask, DialogKind, EngineKind, ExtensionIcon, Instead, Manage, MenuItem, Permission};
 use crate::field::field;
 use crate::glass::{self, Glass, Opening};
 use crate::icons::Icon;
@@ -1085,6 +1085,9 @@ impl Browser {
 
     /// A page's question, at the top of the page area.
     fn ask_box<'a>(&self, look: Look, ask: &'a Ask) -> Element<'a, Message> {
+        if let Some(instead) = ask.instead {
+            return self.instead_box(look, ask, instead);
+        }
         let mut wishes = column![].spacing(4);
         for wish in &ask.wishes {
             wishes = wishes.push(row![text("•").size(13), text(wish.texts().1).size(13).width(Fill)].spacing(8).boxed());
@@ -1095,6 +1098,7 @@ impl Browser {
         // Screen sharing is asked for every time, and some answers Chromium does not keep.
         let keeps = !ask.wishes.iter().any(|w| matches!(w, Permission::ShareScreen | Permission::Files | Permission::Storage));
         let note = match (keeps, self.tab().private) {
+            _ if ask.id == Ask::PROTECTED && !crate::chromium::protected::loaded() => "Then Nivium has to restart once. Change your answer under the lock in the address bar.",
             (true, false) => "Your answer is kept. Change it under the lock in the address bar.",
             (true, true) => "Your answer is forgotten when you close the browser. Change it under the lock in the address bar.",
             _ => "Only this time.",
@@ -1110,6 +1114,29 @@ impl Browser {
             row![space().width(Fill), answer("Block", Answer::Block).style(look.row(false)), answer("Allow", Answer::Allow).style(look.primary())].spacing(8),
         ]
         .spacing(10);
+        popup_box(look, body, 340.0)
+    }
+
+    /// What the browser can do for a page whose engine cannot play protected media.
+    fn instead_box<'a>(&self, look: Look, ask: &'a Ask, instead: Instead) -> Element<'a, Message> {
+        let site = &ask.site;
+        let (title, words, no, yes) = match instead {
+            Instead::Gecko => ("This needs a Gecko tab", format!("{site} wants to play protected video or music. That does not work in {} tabs, but in Gecko tabs it does. The page loads again there.", self.tab().engine.name()), ("Not now", Answer::NotNow), "Switch to Gecko"),
+            Instead::Restart => ("Widevine is ready", "Restart Nivium to play protected media in Chromium tabs. Your tabs come back, except private ones. A Gecko tab can play it right away.".into(), ("Switch to Gecko", Answer::Block), "Restart now"),
+        };
+        let answer = |label: &'static str, answer: Answer| {
+            button(text(label).size(13)).padding(Padding { top: 6.0, right: 14.0, bottom: 6.0, left: 14.0 }).on_press(Message::Answer(ask.id, answer))
+        };
+        let mut body = column![
+            row![container(text(title).size(14)).width(Fill), icon_button(look, Icon::Close, 14.0).on_press(Message::Answer(ask.id, Answer::NotNow))].align_y(Alignment::Center),
+            text(words).size(13),
+        ]
+        .spacing(10);
+        // Nothing of a private tab is kept.
+        if instead == Instead::Gecko && !self.tab().private {
+            body = body.push(labelled(look, self.tab().always_gecko, format!("Always open {site} in Gecko"), true, Message::AlwaysGecko));
+        }
+        let body = body.push(row![space().width(Fill), answer(no.0, no.1).style(look.row(false)), answer(yes, Answer::Allow).style(look.primary())].spacing(8).boxed());
         popup_box(look, body, 340.0)
     }
 
@@ -1499,7 +1526,8 @@ impl Browser {
                         motion::switch(look, s.resist_fingerprinting).on_toggle(|on| Message::Set(SettingChange::ResistFingerprinting(on))).boxed()));
                 }
                 if EngineKind::Gecko.available() {
-                    lines.push(setting(look, "Protected media", "Lets you play films and music from Netflix, Spotify and others in Gecko tabs. Each site asks. They need Widevine, a closed program by Google, which is downloaded the first time you say yes. Switching this off deletes it.",
+                    let plays = if cfg!(target_os = "linux") { "Lets you play films and music from Netflix, Spotify and others in Chromium and Gecko tabs." } else { "Lets you play films and music from Netflix, Spotify and others in Gecko tabs. Other tabs offer to switch." };
+                    lines.push(setting(look, "Protected media", format!("{plays} Each site asks. They need Widevine, a closed program by Google, which is downloaded the first time you say yes. Switching this off deletes it."),
                         motion::switch(look, s.drm == Drm::Ask).on_toggle(|on| Message::Set(SettingChange::Drm(on))).boxed()));
                 }
                 lines.push(setting(look, "Clear data on exit", "Cookies, logins, history, cache and permission answers go when you close the browser.",
@@ -1603,7 +1631,7 @@ fn update_offer(app: &Shared, u: &Release) -> UpdateOffer {
     let later = ("Not now", Message::PutOffUpdate);
     let (text, command, buttons, main) = match (installed(), &app.updating) {
         (Installed::AppImage(_), Some(Updating::Getting(done))) => (format!("Downloading: {:.0}%. You can go on browsing.", done * 100.0), None, vec![("Cancel", Message::StopUpdate)], false),
-        (Installed::AppImage(_), Some(Updating::Ready)) => ("The next time you open the browser, it is the new version.".into(), None, vec![("Restart now", Message::RestartUpdated)], true),
+        (Installed::AppImage(_), Some(Updating::Ready)) => ("The next time you open the browser, it is the new version.".into(), None, vec![("Restart now", Message::Restart)], true),
         (Installed::AppImage(_), Some(Updating::Failed(why))) => ((*why).into(), None, vec![new, later, ("Try again", Message::GetUpdate)], true),
         (Installed::AppImage(_), None) => {
             let size = u.size.map(|s| format!(" {} MB", s / 1_000_000)).unwrap_or_default();

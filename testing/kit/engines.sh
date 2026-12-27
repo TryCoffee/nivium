@@ -2,9 +2,10 @@
 # Gecko and Ladybird, the engines that run as helpers: what each can do, in normal and private tabs.
 # usage: [WORK=dir] [B=browser] [JOBS=n] engines.sh. Exit code: how many failed.
 . "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"
-engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_address gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find gk_signin gk_password gk_media gk_media_frame gk_notify gk_login gk_print gk_save gk_tools gk_protected visits gk_again still_chromium still_gecko outside gk_outside gk_certificate gk_extension held held_lady plain plain_lady back back_lady gk_size gk_size_glass size size_lady gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_lady lady_kept lady_private"
+engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_address gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find gk_signin gk_password gk_media gk_media_frame gk_notify gk_login gk_print gk_save gk_tools gk_protected cr_protected cr_protected_no visits gk_again still_chromium still_gecko outside gk_outside gk_certificate gk_extension held held_lady plain plain_lady back back_lady gk_size gk_size_glass size size_lady gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_lady lady_kept lady_private"
 # Every run ends by quitting: killed with the browser, Gecko aborts, which counts as a crash.
 bye="ctrl 16; gone 8"
+S() { python3 "$K/screen.py" "$@"; }
 gk_trackers() { go a gecko "until 20 11x =(blocked|LOADED)$; wait 300; $bye" $U/trackers.html; check "Gecko: trackers blocked, also in workers and frames" "$(count '=blocked')" 9; check "Gecko: other scripts load" "$(has 'jquery)=LOADED') $(has 'own script=LOADED')" "yes yes"; }
 gk_boxes() { go a gecko "until 20 5x ^(at load|added later|class changed later|normal text|in a frame)=; wait 300; $bye" $U/hide.html; check "Gecko: ad boxes hidden" "$(count '=hidden') $(has 'normal text=SHOWN')" "4 yes"; }
 gk_foreign() { go a gecko "until 20 7x ^(own|third-party|server got) ; wait 300; $bye" $U/third.html; check "Gecko: foreign cookies and storage blocked" "$(has 'after=none') $(has 'third-party storage=blocked') $(has 'got -frame=none') $(has 'own=1')" "yes yes yes yes"; }
@@ -294,6 +295,38 @@ finger() {
   config bare "https_only = false\ndefault_engine = \"$e\"\nresist_fingerprinting = false\n"
   go $d bare "until 20 ^scripts; $bye" $U/scripts.html; check "$e: the protection turns no script's text into boxes" "$boxes" "$(grep -a '^scripts' "$WORK/log")"
   go $d bare "$run" $U/fp.html; check "$e: without the protection, the truth" "$(told) $([ "$(own)" -gt 0 ] && echo fonts)" "canvas 1 dataurl 1 webgl 1 sound 1 fonts"
+}
+# The same in Chromium (Linux): Gecko fetches the module, and the browser starts once more to use it, with its tabs. Then
+# without that; in the other way a page can ask; and how the functions that stand before the engine's look to a page.
+ALLOW="move 2369 65; click; wait 1300; move 309 274; click"   # the button in the address bar, and the question's
+cr_protected() {
+  local w="$WORK/data-a/browser/chromium/WidevineCdm" other="http://other.localhost:$PORT/protected.html?info"
+  # What the browser that starts again needs must not go with the first one.
+  rm -f "$WORK/ended"; export AWAIT=$WORK/ended AWAIT_S=60; { for _ in $(seq 55); do sleep 1; grep -q ^plays "$WORK/log" && break; done; sleep 4; touch "$WORK/ended"; } &
+  go a plain "until 20 ^refused; wait 1200; move 2369 65; click; wait 1300; shot @/asks.raw; move 309 274; click; exists 40 @/data-a/browser/chromium/WidevineCdm/latest-component-updated-widevine-cdm; wait 1500; shot @/ready.raw; tap 90 212 130 36 Switch to Gecko +115; until 30 ^plays; wait 400; shot @/plays.raw; $bye" "$U/protected.html?load"; unset AWAIT AWAIT_S
+  check "Chromium: protected media: told no at once, asked, plays after a restart" "$(sed 's/usable.*/usable/' "$WORK/log" | paste -sd'|')" "ready|refused NotSupportedError at once|ready|access|key usable|plays"
+  check "Chromium: the questions" "$(S many "$WORK/asks.raw" 'has to restart once' 12 100 340 220) $(S many "$WORK/ready.raw" 'Widevine is ready' 12 100 340 220)" "1 1"
+  check "Chromium: one Widevine on the disk" "$(find "$WORK/data-a" -name libwidevinecdm.so | wc -l) $(find "$WORK/data-a" -name libwidevinecdm.so -printf '%i\n' | sort -u | wc -l)" "2 1"
+  # Once a day, as something plays, it looks for a newer one.
+  touch -d '2 days ago' "$w/latest-component-updated-widevine-cdm"; echo "for _ in \$(seq 60); do [ -n \"\$(find '$w' -name 'latest*' -mmin -60)\" ] && break; sleep .5; done" > "$WORK/looked"
+  go a plain "until 20 ^plays; do @/looked; ctrl 38; wait 300; type ${other#http://}; key 28; until 20 2x ^ready; wait 900; move 150 140; click; until 5 ^refused; wait 1300; shot @/other.raw; move 309 234; click; until 10 3x ^ready; wait 900; move 150 140; click; until 20 2x ^plays; wait 300; $bye" "$U/protected.html?load"
+  check "Chromium: looks for a newer Widevine once a day" "$(find "$w" -name 'latest*' -mmin -60 | wc -l)" 1
+  check "Chromium: plays at once from then on; another site has to ask, in the other way there is" "$(count ^plays) $(count ^refused)" "2 1"
+  go a plain "served 20 /plain.html; wait 1200; ctrlshift 49; wait 1500; type ${U#http://}/protected.html?own; key 28; until 20 ^ready; wait 900; move 150 140; click; until 5 ^refused; wait 1300; move 309 234; click; until 10 2x ^ready; wait 900; move 150 140; click; until 20 ^plays; wait 300; $bye" $U/plain.html
+  check "Chromium: private tabs ask again" "$(sed 's/usable.*/usable/' "$WORK/log" | grep -v ^plain | paste -sd'|')" "ready|refused NotSupportedError at once|ready|access|key usable|plays"
+  go a plain "until 20 ^plain: true; wait 300; $bye" "$U/protected.html?look"
+  check "Chromium: what a page can tell of the browser's functions" "$(grep -v ^ready "$WORK/log" | cut -c1-85 | paste -sd'|')" "requestMediaKeySystemAccess(2) length+name+prototype, constructor|decodingInfo(1) length+name+prototype, constructor|open: org.w3.clearkey|none: TypeError: Failed to execute 'requestMediaKeySystemAccess' on 'Navigator': 2 ar|wrong: TypeError: Failed to execute 'requestMediaKeySystemAccess' on 'Navigator': Ill|empty: TypeError: Failed to execute 'requestMediaKeySystemAccess' on 'Navigator': The|plain: true"
+  config never 'drm = "Never"\n'; go a never "until 20 ^refused; wait 1500; shot @/off.raw; $bye" "$U/protected.html?load"
+  check "Chromium: switched off: no button, Widevine deleted" "$(python3 "$K/screen.py" near "$WORK/off.raw" 2424 60 button:DBDFEC none:ECEEF1) $(ls -d "$w" 2>/dev/null | wc -l)" "none 0"
+}
+# The other answers: blocked; no connection; to Gecko instead of a restart, which does not ask again.
+cr_protected_no() {
+  mkdir -p "$WORK/data-b/browser/gecko/profile"; printf 'user_pref("media.gmp-manager.url", "https://127.0.0.1:9/");\nuser_pref("media.gmp-manager.allowLocalSources", false);\n' > "$WORK/data-b/browser/gecko/profile/user.js"
+  go b plain "until 20 ^refused; wait 1200; $ALLOW; wait 6000; shot @/failed.raw; $bye" "$U/protected.html?load"
+  check "Chromium: no download, no restart" "$(S many "$WORK/failed.raw" 'could not be downloaded') $(ls -d "$WORK/data-b/browser/chromium/WidevineCdm" 2>/dev/null | wc -l)" "1 0"
+  go a plain "until 20 ^refused; wait 1200; move 2369 65; click; wait 1300; move 240 274; click; wait 600; key 63; until 10 2x ^refused; wait 1200; shot @/blocked.raw; move 223 66; click; wait 700; shot @/lock.raw; tap 100 90 420 200 Ask again; wait 500; key 1; wait 300; key 63; until 10 3x ^refused; wait 1200; $ALLOW; exists 40 @/data-a/browser/chromium/WidevineCdm/latest-component-updated-widevine-cdm; wait 1500; tap 90 212 130 36 Switch to Gecko; until 30 ^plays; wait 300; shot @/gecko.raw; $bye" "$U/protected.html?load"
+  check "Chromium: blocked: no button, said under the lock" "$(python3 "$K/screen.py" near "$WORK/blocked.raw" 2424 60 button:DBDFEC none:ECEEF1) $(S many "$WORK/lock.raw" 'Protected media' 70 130 120 34)" "none 1"
+  check "Chromium: to Gecko instead of a restart: plays there without another question" "$(count ^plays) $(S many "$WORK/gecko.raw" Gecko 100 50 100 40)" "1 1"
 }
 gk_finger() { finger gecko Gecko; }; lady_finger() { local WORK="${XDG_RUNTIME_DIR:-/tmp}/nf-$BASHPID"; mkdir -p "$WORK"; configs; serve; finger lady Ladybird q; unserve; rm -rf "${WORK:?}"; }   # a short path, as in `cookies_stay`
 engines_sheet() { sheet 1100 gk_download/g1 gk_dialogs/g2 gk_dialogs/g3 gk_find/g4; mv "$WORK/sheet.png" "$WORK/engines.png"; echo "Look at $WORK/engines.png: finished download, question, open dropdown, found words marked."; }

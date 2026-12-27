@@ -315,6 +315,12 @@ pub struct Tab {
     pub fetching: bool,
     /// Questions of its page, oldest first.
     pub asks: Vec<engine::Ask>,
+    /// The site whose protected media the user wants to play here, and whether it has been let already.
+    protected: Option<(String, bool)>,
+    /// The address, or in Ladybird the site, where the user did not want what the browser offered for that.
+    declined: Option<String>,
+    /// The user wants the site in Gecko from now on, if the tab goes there.
+    pub always_gecko: bool,
     /// What its site has been given or refused.
     pub permissions: Vec<(engine::Permission, bool)>,
     pub id: TabId,
@@ -347,10 +353,42 @@ pub struct Tab {
     pub muted: bool,
 }
 
+/// Whether Chromium has what Gecko has downloaded of Widevine: at the next start it can use it.
+fn widevine_ready() -> bool {
+    #[cfg(target_os = "linux")]
+    return chromium::protected::module::place().is_some();
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
 impl Tab {
     /// Whether it comes back at the next start: pages do, private ones never.
     fn kept(&self) -> bool {
         self.page == Page::Web && !self.private
+    }
+
+    /// Its page asked for protected media, and its engine said "no": the browser asks what to do about it. Many pages
+    /// only look what there is, as they load: where nobody has clicked yet, there is just a button for it, except on
+    /// sites that play little else. `forgets`: a restart would delete what it is for.
+    fn wants_protected(&mut self, clicked: bool, allowed: bool, forgets: bool) {
+        let Some(site) = self.site().filter(|_| EngineKind::Gecko.available() && !self.fetching) else { return };
+        let wanted = self.protected.as_ref().is_some_and(|(s, _)| *s == site);
+        let quiet = !(clicked || wanted || address::streams(&self.url)) || self.declined.as_ref().is_some_and(|d| *d == self.url || *d == site);
+        let (mut wishes, mut instead) = (vec![], None);
+        if self.engine != EngineKind::Chromium || !cfg!(target_os = "linux") || forgets {
+            instead = Some(engine::Instead::Gecko);
+        } else if allowed && remote::widevine(EngineKind::Gecko).is_some() {
+            instead = Some(engine::Instead::Restart);
+        } else {
+            wishes.push(engine::Permission::Protected);
+            if remote::widevine(EngineKind::Gecko).is_none() {
+                wishes.push(engine::Permission::Widevine);
+            }
+        }
+        // One on screen stays there.
+        let quiet = quiet && !self.asks.iter().any(|a| a.id == engine::Ask::PROTECTED && !a.quiet);
+        self.asks.retain(|a| a.id != engine::Ask::PROTECTED);
+        self.asks.push(engine::Ask { id: engine::Ask::PROTECTED, site, wishes, quiet, instead });
     }
 
     /// What its page wants to know from the user right now.
@@ -456,6 +494,9 @@ pub struct Shared {
     pub downloads_news: bool,
     /// Closing the last window was asked for while downloads run; asking again closes.
     pub quit_asked: bool,
+    /// Whether there is a newer Widevine has been looked up since the start.
+    #[cfg(target_os = "linux")]
+    widevine_checked: bool,
     /// A newer version that is out, the user not having put it off.
     pub update: Option<updates::Release>,
     /// How far the browser is with getting it, once asked to (an AppImage).
@@ -647,6 +688,7 @@ pub enum Message {
     Answer(u64, engine::Answer),
     /// The user wants to see what the page only hinted at.
     ShowQuestion,
+    AlwaysGecko(bool),
     ForgetPermission(engine::Permission),
 
     OpenDownload(u64),
@@ -735,7 +777,7 @@ pub enum Message {
     StopUpdate,
     Updating(updating::State),
     /// Quits and starts the new version, with the same tabs.
-    RestartUpdated,
+    Restart,
 
     /// Opens the settings, or brings them to the front, at this category.
     OpenSettings(Category),
@@ -1072,6 +1114,14 @@ impl App {
             }
             // Only to draw the windows again: the lists' page shows them.
             Message::Engine(_, EngineEvent::Rules) => {}
+            Message::Engine(_, EngineEvent::Widevine(there)) => {
+                let ready = there && widevine_ready();
+                let waited = self.windows.values_mut().fold(false, |waited, w| w.widevine(ready) | waited);
+                // It only looked for a newer one.
+                if !waited {
+                    self.shared.engines.rest();
+                }
+            }
             Message::Engine(_, EngineEvent::WouldAsk(pages)) => {
                 // For the window that waits for it.
                 if let Some((&id, w)) = self.windows.iter_mut().find(|(_, w)| w.quitting.as_ref().is_some_and(|q| q.left.is_none())) {
@@ -1187,7 +1237,7 @@ impl App {
                 Task::none()
             }
             Message::Quit => self.quit(id),
-            Message::RestartUpdated => {
+            Message::Restart => {
                 self.shared.restart = true;
                 self.quit(id)
             }
@@ -1414,6 +1464,8 @@ impl Shared {
             imports: vec![],
             downloads_news: false,
             quit_asked: false,
+            #[cfg(target_os = "linux")]
+            widevine_checked: false,
             update: None,
             updating: None,
             updating_stop: None,
@@ -1472,6 +1524,7 @@ impl Shared {
                 dark: self.pages_dark(),
             });
         }
+        chromium::protected::allow(self.settings.drm == Drm::Ask);
         let rules = remote::Rules {
             https_only: self.settings.https_only,
             dark: self.pages_dark(),
@@ -1696,6 +1749,70 @@ impl Browser {
         self.here(focusable::focus(id.into()))
     }
 
+    /// The user's answer about protected media ([`Tab::wants_protected`]).
+    fn protected_answer(&mut self, app: &mut Shared, answer: engine::Answer) -> Task<Message> {
+        use engine::{Answer, Ask, Instead};
+        let tab = self.tab_mut();
+        let (Some(view), Some(ask)) = (tab.view, tab.asks.iter_mut().find(|a| a.id == Ask::PROTECTED)) else { return Task::none() };
+        let (site, instead) = (ask.site.clone(), ask.instead);
+        if answer == Answer::NotNow {
+            // Behind the button in the address bar again.
+            ask.quiet = true;
+            tab.declined = Some(if tab.engine == EngineKind::Ladybird { site } else { tab.url.clone() });
+            return Task::none();
+        }
+        tab.asks.retain(|a| a.id != Ask::PROTECTED);
+        match instead {
+            None => {
+                app.engines.send(view, Command::Answer(Ask::PROTECTED, answer));
+                if answer == Answer::Allow {
+                    tab.protected = Some((site, true));
+                    if chromium::protected::loaded() {
+                        app.engines.send(view, Command::Again);
+                    } else if widevine_ready() {
+                        tab.wants_protected(true, true, false);
+                    } else {
+                        tab.fetching = true;
+                        app.engines.fetch_widevine();
+                    }
+                }
+                Task::none()
+            }
+            Some(Instead::Restart) if answer == Answer::Allow => {
+                widevine_ready();
+                Task::done(Message::Restart)
+            }
+            Some(instead) => {
+                // To Gecko. After a restart was offered, the site has been let already.
+                tab.protected = Some((site.clone(), instead == Instead::Restart));
+                if instead == Instead::Gecko && tab.always_gecko && !tab.private {
+                    app.settings.site_engines.insert(site, EngineKind::Gecko);
+                    app.save();
+                }
+                self.handle(app, Message::UseEngine(EngineKind::Gecko))
+            }
+        }
+    }
+
+    /// Widevine has been downloaded for Chromium, or could not be; whether a tab here waited for it.
+    fn widevine(&mut self, ready: bool) -> bool {
+        let mut waited = false;
+        for tab in self.tabs.iter_mut().filter(|t| t.fetching && t.engine == EngineKind::Chromium) {
+            (tab.fetching, waited) = (false, true);
+            if tab.protected.as_ref().map(|(site, _)| site) != tab.site().as_ref() {
+                continue;
+            }
+            if ready {
+                tab.wants_protected(true, true, false);
+            } else if tab.dialog.is_none() {
+                let kind = engine::DialogKind::Question { title: "Protected media".into(), yes: "OK".into(), no: String::new() };
+                let message = "Widevine could not be downloaded. Check your connection, then load the page again.".into();
+                tab.dialog = Some(PageDialog { id: outside::number(), kind, message, text: String::new(), secret: String::new(), since: Instant::now(), link: Some(String::new()) });
+            }
+        }
+        waited
+    }
+
     fn select_all(&self, id: &'static str) -> Task<Message> {
         self.here(text_input::select_all(id.into()))
     }
@@ -1755,6 +1872,9 @@ impl Browser {
             recording: false,
             fetching: false,
             asks: vec![],
+            protected: None,
+            declined: None,
+            always_gecko: false,
             permissions: vec![],
             id,
             page: Page::NewTab,
@@ -2251,8 +2371,7 @@ impl Browser {
                     EngineEvent::Url(url) => {
                         tab.login_menu = None;
                         if address::site(&url) != address::site(&tab.url) {
-                            tab.icon = None;
-                            tab.connection = None;
+                            (tab.icon, tab.connection, tab.declined) = (None, None, None);
                             // The zoom kept for the site, as other browsers do.
                             let zoom = address::site(&url).and_then(|s| app.settings.site_zoom.get(&s).copied()).filter(|_| !tab.private).unwrap_or(1.0);
                             if zoom != tab.zoom {
@@ -2267,6 +2386,13 @@ impl Browser {
                         tab.shown = address::display(&url);
                         tab.outside &= tab.url == url;
                         tab.url = url;
+                        // Its pages have nothing to ask with.
+                        if tab.engine == EngineKind::Ladybird {
+                            tab.asks.retain(|a| a.id != engine::Ask::PROTECTED);
+                            if app.settings.drm == Drm::Ask && address::streams(&tab.url) {
+                                tab.wants_protected(true, false, false);
+                            }
+                        }
                     }
                     EngineEvent::Icon(png) => {
                         if !tab.private {
@@ -2356,12 +2482,36 @@ impl Browser {
                         tab.crashed = Some(why);
                     }
                     EngineEvent::Closed => return self.page_closed(app, view),
-                    EngineEvent::Ask(ask) => tab.asks.push(ask),
-                    EngineEvent::AskOver(id) => tab.asks.retain(|a| a.id != id),
+                    EngineEvent::Ask(mut ask) => {
+                        if ask.wishes.contains(&engine::Permission::Protected) {
+                            let wanted = tab.protected.as_ref().filter(|(site, _)| tab.site().as_ref() == Some(site));
+                            // The user has said yes before the tab came to this engine.
+                            if wanted.is_some_and(|(_, given)| *given) {
+                                tab.protected = None;
+                                app.engines.send(view, Command::Answer(ask.id, engine::Answer::Allow));
+                                return Task::none();
+                            }
+                            ask.quiet &= wanted.is_none() && !address::streams(&tab.url);
+                        }
+                        tab.asks.push(ask);
+                    }
+                    EngineEvent::AskOver(id) => {
+                        tab.asks.retain(|a| a.id != id);
+                        if id == engine::Ask::PROTECTED {
+                            tab.declined = None;
+                        }
+                    }
+                    EngineEvent::Protected { plays: true, .. } => {
+                        #[cfg(target_os = "linux")]
+                        if !std::mem::replace(&mut app.widevine_checked, true) && chromium::protected::module::is_old() {
+                            app.engines.fetch_widevine();
+                        }
+                    }
+                    EngineEvent::Protected { clicked, allowed, .. } => tab.wants_protected(clicked, allowed, app.settings.clear_on_exit),
                     EngineEvent::Recording(on) => tab.recording = on,
                     EngineEvent::Fetching(on) => tab.fetching = on,
                     EngineEvent::Permissions(list) => tab.permissions = list,
-                    EngineEvent::Download(_) | EngineEvent::OpenedAgain(_) | EngineEvent::Extensions(..) | EngineEvent::Opened { .. } | EngineEvent::Rules | EngineEvent::WouldAsk(_) | EngineEvent::NewWindow(_) => {}
+                    EngineEvent::Widevine(_) | EngineEvent::Download(_) | EngineEvent::OpenedAgain(_) | EngineEvent::Extensions(..) | EngineEvent::Opened { .. } | EngineEvent::Rules | EngineEvent::WouldAsk(_) | EngineEvent::NewWindow(_) => {}
                     #[cfg(target_os = "macos")]
                     EngineEvent::Quit | EngineEvent::Layer(_) => {}
                     #[cfg(windows)]
@@ -2969,10 +3119,14 @@ impl Browser {
             }
             Message::Answer(id, answer) => {
                 if self.asking.is_some_and(|(shown, since)| shown == id && since.elapsed().as_millis() >= 500) {
+                    if id == engine::Ask::PROTECTED {
+                        return self.protected_answer(app, answer);
+                    }
                     self.tab_mut().asks.retain(|a| a.id != id);
                     self.send_active(app, Command::Answer(id, answer));
                 }
             }
+            Message::AlwaysGecko(on) => self.tab_mut().always_gecko = on,
             Message::ShowQuestion => self.tab_mut().asks.iter_mut().for_each(|a| a.quiet = false),
             Message::ForgetPermission(permission) => self.send_active(app, Command::ForgetPermission(permission)),
 
@@ -3198,7 +3352,7 @@ impl Browser {
                 app.save();
             }
             // The App's.
-            Message::In(..) | Message::NewWindow | Message::CloseWindow | Message::PagesGone | Message::Stayed | Message::Quit | Message::LessMotion(_) | Message::SystemDark(_) | Message::Minute | Message::Scene(..) | Message::SceneShown | Message::Backdrop(..) | Message::SyncNews(_) | Message::UpdateFound(_) | Message::GetUpdate | Message::Updating(_) | Message::RestartUpdated => {}
+            Message::In(..) | Message::NewWindow | Message::CloseWindow | Message::PagesGone | Message::Stayed | Message::Quit | Message::LessMotion(_) | Message::SystemDark(_) | Message::Minute | Message::Scene(..) | Message::SceneShown | Message::Backdrop(..) | Message::SyncNews(_) | Message::UpdateFound(_) | Message::GetUpdate | Message::Updating(_) | Message::Restart => {}
             Message::GripPress => self.grip_held = Some(self.grip_at),
             Message::GripRelease => self.grip_held = None,
             Message::GripMove(at) => {

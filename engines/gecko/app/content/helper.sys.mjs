@@ -37,6 +37,10 @@ function receive(message) {
     quit();
     return;
   }
+  if (message === "FetchWidevine") {
+    protectedMedia.get().then(there => pipe.tell("Widevine", there));
+    return;
+  }
   const [[kind, value]] = typeof message === "string" ? [[message]] : Object.entries(message);
   switch (kind) {
     case "Dark":

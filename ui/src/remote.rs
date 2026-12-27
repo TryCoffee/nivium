@@ -18,6 +18,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -61,6 +62,8 @@ pub struct Remotes {
     helpers: HashMap<(EngineKind, bool), Helper>,
     views: HashMap<ViewId, (EngineKind, bool)>,
     rules: Rules,
+    /// Told to end without the browser ending: nobody needed it any more. The next one waits for it, as it has the data.
+    resting: Option<Helper>,
 }
 
 /// To a helper: messages, a line each. A thread writes them, so that one that has stopped listening holds up nobody.
@@ -84,7 +87,7 @@ fn pipe(mut to: ChildStdin, engine: EngineKind) -> std::io::Result<Pipe> {
 pub const WIDEVINE: &str = "NIVIUM_WIDEVINE";
 
 /// The newest that Gecko has downloaded.
-fn widevine(engine: EngineKind) -> Option<PathBuf> {
+pub fn widevine(engine: EngineKind) -> Option<PathBuf> {
     let versions = std::fs::read_dir(data_dir(engine).join("profile/gmp-widevinecdm")).ok()?;
     let whole = versions.flatten().map(|v| v.path()).filter(|v| v.join("manifest.json").is_file());
     whole.max_by_key(|v| v.metadata().and_then(|m| m.modified()).ok())
@@ -111,6 +114,8 @@ struct Helper {
     views: Arc<Mutex<HashSet<ViewId>>>,
     logins: LoginFields,
     objections: Objections,
+    /// It has been asked for Widevine, and has not answered.
+    fetching: Arc<AtomicBool>,
     _folders: Folders,
 }
 
@@ -125,7 +130,7 @@ struct Folders {
 impl Folders {
     fn new() -> std::io::Result<Self> {
         static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let n = COUNT.fetch_add(1, Relaxed);
         // Short: Ladybird puts sockets below it, whose whole path may have 107 bytes.
         let name = format!("nivium-{}-{n}", std::process::id());
         let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
@@ -238,13 +243,14 @@ impl Helper {
         let views: Arc<Mutex<HashSet<ViewId>>> = Arc::default();
         let logins = LoginFields::default();
         let objections = Objections::default();
+        let fetching = Arc::new(AtomicBool::new(false));
         let from = BufReader::new(child.stdout.take().unwrap());
         #[cfg(target_os = "macos")]
         let group = child.id() as i32;
         std::thread::Builder::new()
             .name(format!("from-{}", engine.name()))
             .spawn({
-                let (to, views, logins, objections) = (to.clone(), views.clone(), logins.clone(), objections.clone());
+                let (to, views, logins, objections, fetching) = (to.clone(), views.clone(), logins.clone(), objections.clone(), fetching.clone());
                 let (uploads, temp) = (folders.uploads.clone(), folders.temp.clone());
                 move || {
                     let mut desk = Desk::default();
@@ -254,6 +260,10 @@ impl Helper {
                                 if let Some(asked) = objections.lock().unwrap().take() {
                                     let _ = asked.send(pages.into_iter().map(ViewId).collect());
                                 }
+                            }
+                            Ok(FromHelper::Widevine(there)) => {
+                                fetching.store(false, Relaxed);
+                                let _ = events.unbounded_send((ViewId(0), Event::Widevine(there)));
                             }
                             Ok(message) => receive(message, (engine, private), &to, &events, (&uploads, &temp), &logins, &mut desk),
                             Err(e) => eprintln!("{}: not understood ({e})", engine.name()),
@@ -265,13 +275,16 @@ impl Helper {
                     unsafe {
                         libc::kill(-group, libc::SIGKILL);
                     }
+                    if fetching.load(Relaxed) {
+                        let _ = events.unbounded_send((ViewId(0), Event::Widevine(false)));
+                    }
                     for view in views.lock().unwrap().drain() {
                         let _ = events.unbounded_send((view, Event::Crashed(format!("{} has stopped working", engine.name()))));
                     }
                 }
             })
             .map_err(|e| e.to_string())?;
-        let helper = Self { child, to, views, logins, objections, _folders: folders };
+        let helper = Self { child, to, views, logins, objections, fetching, _folders: folders };
         helper.configure(rules);
         Ok(helper)
     }
@@ -287,6 +300,19 @@ impl Helper {
 
     fn send(&self, message: &ToHelper) {
         send(&self.to, message);
+    }
+
+    /// Waits until it is gone, at most until then.
+    fn wait(&mut self, patience: Instant) {
+        while matches!(self.child.try_wait(), Ok(None)) {
+            if Instant::now() > patience {
+                eprintln!("an engine did not end by itself");
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 
@@ -411,7 +437,7 @@ fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe
             (view, Event::LoginSent { origin, username, password, update })
         }
         FromHelper::Outside { view, site, url, clicked } => (view, Event::Outside { site, url, clicked }),
-        FromHelper::Ask { view, id, site, wishes, quiet } => (view, Event::Ask(Ask { id, site, wishes: wishes.into_iter().map(permission).collect(), quiet })),
+        FromHelper::Ask { view, id, site, wishes, quiet } => (view, Event::Ask(Ask { id, site, wishes: wishes.into_iter().map(permission).collect(), quiet, instead: None })),
         FromHelper::Fetching(v, on) => (v, Event::Fetching(on)),
         FromHelper::Permissions { view, list } => (view, Event::Permissions(list.into_iter().map(|(w, given)| (permission(w), given)).collect())),
         FromHelper::Recording(v, on) => (v, Event::Recording(on)),
@@ -456,7 +482,7 @@ fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe
             (view, Event::Dialog { id, kind, message })
         }
         // Taken out before: see `Objections`.
-        FromHelper::WouldAsk(_) => return,
+        FromHelper::WouldAsk(_) | FromHelper::Widevine(_) => return,
         FromHelper::Unused(v, key) => {
             let key = match key {
                 protocol::PageKey::Print => PageKey::Print,
@@ -572,7 +598,7 @@ fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe
 
 impl Remotes {
     pub fn new(events: mpsc::UnboundedSender<(ViewId, Event)>) -> Self {
-        Self { events, helpers: HashMap::new(), views: HashMap::new(), rules: Rules::default() }
+        Self { events, helpers: HashMap::new(), views: HashMap::new(), rules: Rules::default(), resting: None }
     }
 
     /// Whether it was a helper's download.
@@ -601,6 +627,9 @@ impl Remotes {
             self.helpers.remove(&key);
         }
         if !self.helpers.contains_key(&key) {
+            if let Some(mut before) = self.resting.take_if(|_| key == (EngineKind::Gecko, false)) {
+                before.wait(Instant::now() + Duration::from_secs(3));
+            }
             let helper = Helper::start(key.0, key.1, &self.rules, self.events.clone())?;
             self.helpers.insert(key, helper);
         }
@@ -626,6 +655,28 @@ impl Remotes {
             helper.views.lock().unwrap().insert(view);
             #[cfg(target_os = "macos")]
             PIPES.lock().unwrap().insert(view, helper.to.clone());
+        }
+    }
+
+    pub fn fetch_widevine(&mut self) {
+        match self.helper((EngineKind::Gecko, false)) {
+            Ok(helper) => {
+                helper.fetching.store(true, Relaxed);
+                helper.send(&ToHelper::FetchWidevine);
+            }
+            Err(e) => {
+                eprintln!("Widevine: {e}");
+                let _ = self.events.unbounded_send((ViewId(0), Event::Widevine(false)));
+            }
+        }
+    }
+
+    /// Ends Gecko if it has no tab: it was only there to look for Widevine.
+    pub fn rest(&mut self) {
+        let key = (EngineKind::Gecko, false);
+        if self.helpers.get(&key).is_some_and(|h| h.views.lock().unwrap().is_empty() && !h.fetching.load(Relaxed)) && let Some(helper) = self.helpers.remove(&key) {
+            helper.send(&ToHelper::Quit);
+            self.resting = Some(helper);
         }
     }
 
@@ -730,19 +781,11 @@ impl Remotes {
     /// Ends the helpers; returns when they are gone: they save cookies and the like as they go, and
     /// their data may be deleted next.
     pub fn quit(&mut self) {
-        let mut helpers: Vec<Helper> = self.helpers.drain().map(|(_, h)| h).collect();
+        let mut helpers: Vec<Helper> = self.helpers.drain().map(|(_, h)| h).chain(self.resting.take()).collect();
         helpers.iter().for_each(|h| h.send(&ToHelper::Quit));
         let patience = Instant::now() + Duration::from_secs(3);
         for helper in &mut helpers {
-            while matches!(helper.child.try_wait(), Ok(None)) {
-                if Instant::now() > patience {
-                    eprintln!("an engine did not end by itself");
-                    let _ = helper.child.kill();
-                    let _ = helper.child.wait();
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            helper.wait(patience);
         }
     }
 }

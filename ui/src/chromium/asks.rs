@@ -3,7 +3,7 @@
 //! Answers are kept in Chromium's own profile, as its settings for the site: there they outlast the
 //! browser, stay in memory for private tabs, and pages that check see the truth.
 
-use super::{Shared, View, on_ui};
+use super::{Shared, View, on_ui, protected};
 use crate::downloads::safe_name;
 use crate::engine::{Answer, Ask, Event, Permission, ViewId};
 use crate::pick::{self, Kind, Wanted};
@@ -186,7 +186,7 @@ impl Shared {
         let id = self.next_ask.fetch_add(1, Ordering::Relaxed);
         self.asks.lock().unwrap().push(Pending { id, view, reply });
         let site = url::Url::parse(origin).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_else(|| origin.to_owned());
-        self.send(view, Event::Ask(Ask { id, site, wishes, quiet: false }));
+        self.send(view, Event::Ask(Ask { id, site, wishes, quiet: false, instead: None }));
     }
 
     fn drop_asks(&self, which: impl Fn(&Pending) -> bool) {
@@ -203,6 +203,10 @@ impl Shared {
     }
 
     pub fn answer(self: &Arc<Self>, view: ViewId, id: u64, answer: Answer) {
+        if id == Ask::PROTECTED {
+            self.decide_protected(view, Some(answer == Answer::Allow));
+            return;
+        }
         let Some(pending) = self.asks.lock().unwrap().extract_if(.., |p| p.id == id).next() else { return };
         let shared = self.clone();
         on_ui(move || {
@@ -232,8 +236,22 @@ impl Shared {
         });
     }
 
+    /// The user's answer for the site in the tab, or none any more (`protected.rs`). It counts at once.
+    fn decide_protected(self: &Arc<Self>, view: ViewId, answer: Option<bool>) {
+        let page = self.views.lock().unwrap().get(&view).map(|v| (v.page.clone(), v.private));
+        if let Some((url, private)) = page {
+            protected::decide(&url, private, answer);
+        }
+        let shared = self.clone();
+        on_ui(move || shared.tell_permissions(view));
+    }
+
     /// Back to asking.
     pub fn forget_permission(self: &Arc<Self>, view: ViewId, permission: Permission) {
+        if permission == Permission::Protected {
+            self.decide_protected(view, None);
+            return;
+        }
         let shared = self.clone();
         on_ui(move || {
             let setting = PROMPTS.iter().find(|p| p.0 == permission).and_then(|p| p.2);
@@ -252,7 +270,7 @@ impl Shared {
     /// Tells the UI which permissions the tab's site has been given or refused. On CEF's UI thread.
     pub fn tell_permissions(&self, view: ViewId) {
         let Some((context, url)) = self.context_of(view) else { return };
-        let decided: Vec<(Permission, bool)> = PROMPTS
+        let mut decided: Vec<(Permission, bool)> = PROMPTS
             .iter()
             .filter_map(|(permission, _, setting)| {
                 let value = context.content_setting(Some(&url), Some(&url), (*setting)?);
@@ -267,6 +285,7 @@ impl Shared {
             .collect();
         let mut views = self.views.lock().unwrap();
         let Some(v): Option<&mut View> = views.get_mut(&view) else { return };
+        decided.extend(protected::answered(&url.to_string(), v.private).map(|yes| (Permission::Protected, yes)));
         if v.permissions != decided {
             v.permissions.clone_from(&decided);
             self.send(view, Event::Permissions(decided));

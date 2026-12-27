@@ -68,6 +68,7 @@ impl EngineKind {
         match self {
             EngineKind::Chromium => "Best compatibility",
             EngineKind::Ladybird => "Experimental, independent",
+            EngineKind::Gecko if cfg!(target_os = "linux") => "Experimental, from Firefox",
             EngineKind::Gecko => "Experimental, from Firefox, protected media",
         }
     }
@@ -139,6 +140,21 @@ pub struct Ask {
     pub wishes: Vec<Permission>,
     /// Shown only once the user wants to see it.
     pub quiet: bool,
+    pub instead: Option<Instead>,
+}
+
+impl Ask {
+    /// The number of the one question of a page about protected media that the browser asks itself.
+    pub const PROTECTED: u64 = u64::MAX;
+}
+
+/// Instead of what a page wants: what the browser can do for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Instead {
+    /// Its engine cannot play protected media: Gecko.
+    Gecko,
+    /// Chromium can after a restart, Gecko now.
+    Restart,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -226,6 +242,8 @@ pub enum Command {
     Back,
     Forward,
     Reload,
+    /// For something the browser has done, not the user (Chromium).
+    Again,
     /// Also what is kept from before is fetched again.
     ReloadFresh,
     Stop,
@@ -344,6 +362,11 @@ pub enum Event {
     Ask(Ask),
     /// That question is settled or has become pointless.
     AskOver(u64),
+    /// A page in Chromium asked for protected media. `clicked`: by then the user had clicked in it; `allowed`: the site
+    /// may; `plays`: and it works. If not, the page was told "no".
+    Protected { clicked: bool, allowed: bool, plays: bool },
+    /// Gecko has looked for Widevine, and there is one (not from a view).
+    Widevine(bool),
     /// A login field has the keyboard, at this box on the page (pixels). `names`: logins saved for
     /// its site. `fresh`: it wants a new password.
     LoginField { origin: String, at: [i32; 4], names: Vec<String>, fresh: bool },
@@ -438,6 +461,16 @@ impl Engines {
     }
 
     /// Does something with an extension of Gecko's.
+    /// Has Gecko download Widevine, or a newer one: see [`Event::Widevine`].
+    pub fn fetch_widevine(&mut self) {
+        self.remotes.fetch_widevine();
+    }
+
+    /// Ends Gecko if it has no tab.
+    pub fn rest(&mut self) {
+        self.remotes.rest();
+    }
+
     pub fn manage(&mut self, id: String, what: Manage) {
         self.remotes.manage(id, what);
     }

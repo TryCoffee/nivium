@@ -132,9 +132,15 @@ fn put(part: &Path, place: &Path, want: &str) -> Result<(), &'static str> {
     std::fs::set_permissions(part, rights).and_then(|()| std::fs::rename(part, place)).map_err(|_| NOT_PUT)
 }
 
-/// Starts the new version once this process is gone: two cannot use the profile at once.
+/// Starts the browser again (a new version, if there is one) once this process is gone: two cannot use the profile at once.
 pub fn start_after_this() {
-    let Installed::AppImage(place) = installed() else { return };
+    let place = match installed() {
+        Installed::AppImage(place) => place.clone(),
+        _ => match std::env::current_exe() {
+            Ok(program) => replaced(program),
+            Err(e) => return eprintln!("the browser could not be started again: {e}"),
+        },
+    };
     let mut wait = crate::downloads::program("/bin/sh");
     wait.args(["-c", r#"n=0; while kill -0 "$1" 2> /dev/null && [ $n -lt 300 ]; do sleep 0.1; n=$((n + 1)); done; exec "$2""#, "sh", &std::process::id().to_string()]);
     // What the old one's start has set.
@@ -144,8 +150,13 @@ pub fn start_after_this() {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut wait, 0);
     if let Err(e) = wait.arg(place).stdin(std::process::Stdio::null()).spawn() {
-        eprintln!("the new version could not be started: {e}");
+        eprintln!("the browser could not be started again: {e}");
     }
+}
+
+/// Linux: where the program is that has been replaced by a new version since it was started.
+fn replaced(program: std::path::PathBuf) -> std::path::PathBuf {
+    program.to_str().and_then(|p| p.strip_suffix(" (deleted)")).map_or_else(|| program.clone(), Into::into)
 }
 
 fn hex(bytes: &[u8]) -> String {

@@ -78,6 +78,8 @@ pub enum ToHelper {
     Fingerprinting { resist: bool, allowed: Vec<String> },
     /// Whether sites may ask to play protected video and music. If not, the module for it is deleted.
     ProtectedMedia(bool),
+    /// Gecko: download what protected media needs, or a newer one. For a [`FromHelper::Widevine`].
+    FetchWidevine,
     /// An entry of a [`FromHelper::Menu`] was picked, or none.
     Picked { view: u64, id: u64, item: Option<usize> },
     /// A [`FromHelper::Dialog`] was closed: with OK (and what was typed), or cancelled.
@@ -157,6 +159,8 @@ pub enum FromHelper {
     Ask { view: u64, id: u64, site: String, wishes: Vec<Wish>, #[serde(default)] quiet: bool },
     /// What protected media needs is being downloaded for the page, or no longer.
     Fetching(u64, bool),
+    /// It has looked, and there is one.
+    Widevine(bool),
     /// What the page's site has been given (true) or refused.
     Permissions { view: u64, list: Vec<(Wish, bool)> },
     /// The page uses the camera or the microphone.

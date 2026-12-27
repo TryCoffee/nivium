@@ -36,6 +36,7 @@ mod hide;
 mod leave;
 pub mod label;
 mod logins;
+pub mod protected;
 pub mod privacy;
 mod uncover;
 
@@ -139,6 +140,8 @@ struct View {
     login_frame: Option<Frame>,
     /// The page in the tab, or the one just arriving there.
     page: String,
+    /// The page wanted to play something protected and was told "no".
+    protected: bool,
 }
 
 impl Shared {
@@ -375,6 +378,7 @@ pub fn start(clear: bool) -> Result<Started, String> {
     // Not under a browser that is running: this one only hands it an address.
     if lock.is_some() {
         privacy::prepare(&root);
+        protected::module::prepare();
     }
     let events: Events = Arc::new(Mutex::new(None));
     if let Err(e) = devtools::prepare() {
@@ -995,7 +999,7 @@ wrap_client! {
         }
         fn on_process_message_received(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, _source: ProcessId, message: Option<&mut ProcessMessage>) -> ::std::os::raw::c_int {
             if let (Some(b), Some(f), Some(m)) = (browser.as_deref(), frame.as_deref(), message.as_deref())
-                && logins::answer(&self.shared, self.view, b, f, m)
+                && (logins::answer(&self.shared, self.view, b, f, m) || protected::answer(&self.shared, self.view, b, f, m))
             {
                 return 1;
             }
@@ -1114,6 +1118,10 @@ wrap_load_handler! {
         fn on_load_start(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, _transition_type: TransitionType) {
             if let (Some(browser), Some(frame)) = (browser, frame) && frame.is_main() == 1 {
                 self.shared.page_begins(self.view, browser, &CefString::from(&frame.url()).to_string());
+                let asked = self.shared.views.lock().unwrap().get_mut(&self.view).is_some_and(|v| std::mem::take(&mut v.protected));
+                if asked {
+                    self.shared.send(self.view, Event::AskOver(crate::engine::Ask::PROTECTED));
+                }
             }
         }
 
@@ -1823,6 +1831,17 @@ impl Chromium {
             Command::Back => browser.go_back(),
             Command::Forward => browser.go_forward(),
             Command::Reload => browser.reload(),
+            // One that came from a form by its address alone: nothing is sent twice, nor the user asked about it.
+            Command::Again => on_ui(move || {
+                let entry = browser.host().and_then(|h| h.visible_navigation_entry());
+                match browser.main_frame().filter(|_| entry.is_some_and(|e| e.has_post_data() == 1)) {
+                    Some(frame) => {
+                        let url = CefString::from(&frame.url()).to_string();
+                        frame.load_url(Some(&url.split('#').next().unwrap_or(&url).into()));
+                    }
+                    None => browser.reload(),
+                }
+            }),
             Command::ReloadFresh => browser.reload_ignore_cache(),
             Command::Stop => browser.stop_load(),
             Command::Print | Command::Save | Command::DevTools => on_ui(move || {

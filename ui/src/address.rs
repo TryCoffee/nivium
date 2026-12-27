@@ -53,6 +53,16 @@ pub fn is_secure(url: &str) -> bool {
     url.starts_with("https://") || is_here(url) || url.is_empty()
 }
 
+/// Whether the site is known to play little that is not protected. Elsewhere a page that only looks whether it could does
+/// not get in the user's way; and Ladybird's pages cannot even look.
+pub fn streams(url: &str) -> bool {
+    const SITES: [&str; 20] = [
+        "netflix.com", "open.spotify.com", "disneyplus.com", "primevideo.com", "hbomax.com", "max.com", "hulu.com", "peacocktv.com", "paramountplus.com",
+        "crunchyroll.com", "tv.apple.com", "music.apple.com", "tidal.com", "dazn.com", "skyshowtime.com", "canalplus.com", "player.pl", "viaplay.com", "mubi.com", "nowtv.com",
+    ];
+    site(url).is_some_and(|host| SITES.iter().any(|s| host == *s || host.strip_suffix(s).is_some_and(|before| before.ends_with('.'))))
+}
+
 /// What a site is called for short: "github" for "gist.github.com", "bbc" for "www.bbc.co.uk".
 pub fn site_name(host: &str) -> &str {
     let name = host.split(':').next().unwrap_or(host);
@@ -67,6 +77,13 @@ pub fn site_name(host: &str) -> &str {
 
 #[cfg(test)]
 mod name_tests {
+    #[test]
+    fn streaming_sites() {
+        for (url, is) in [("https://www.netflix.com/browse", true), ("https://netflix.com/", true), ("https://notnetflix.com/", false), ("https://www.spotify.com/", false), ("https://open.spotify.com/x", true), ("https://netflix.com.example.org/", false), ("browser://settings", false)] {
+            assert_eq!(super::streams(url), is, "{url}");
+        }
+    }
+
     #[test]
     fn short_names() {
         for (host, name) in [("gist.github.com", "github"), ("bbc.co.uk", "bbc"), ("gov.com.pl", "gov"), ("allegro.pl", "allegro"), ("localhost:80", "localhost"), ("192.168.1.2:80", "192.168.1.2"), ("x.co", "x")] {

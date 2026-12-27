@@ -1,6 +1,7 @@
 <!DOCTYPE html><meta charset="utf-8"><title>protected</title>
 <!-- Plays a clip that needs Widevine, from the public test files and the test licence server of Google's Shaka Player.
-     ?load: looks what there is as it loads, as many players do; ?form: does so on a page that came from a form. What happened goes to the server's list. -->
+     ?load: looks what there is as it loads, as many players do; ?form: does so on a page that came from a form;
+     ?info: asks in the other way there is, on Play; ?look: how the functions look to a page. What happened goes to the server's list. -->
 <style>body { margin: 0; font: 20px sans-serif; background: #fff } button { display: block; width: 300px; height: 100px; font-size: 24px } video { width: 640px; height: 480px; background: #888 }</style>
 <button id="go">Play</button><video id="v" muted></video><pre id="log"></pre>
 <script>
@@ -12,11 +13,29 @@ const says = text => { document.getElementById("log").textContent += text + "\n"
 says("ready");
 const keys = () => navigator.requestMediaKeySystemAccess("com.widevine.alpha", [{ initDataTypes: ["cenc"], videoCapabilities: [{ contentType: TYPE, robustness: "SW_SECURE_CRYPTO" }] }]);
 
+const info = async () => {
+  const { supported, keySystemAccess } = await navigator.mediaCapabilities.decodingInfo({ type: "media-source", video: { contentType: TYPE, width: 256, height: 144, bitrate: 100000, framerate: 24 },
+    keySystemConfiguration: { keySystem: "com.widevine.alpha", initDataType: "cenc", video: { robustness: "SW_SECURE_CRYPTO" } } });
+  if (!supported) throw new DOMException("not supported", "NotSupportedError");
+  return keySystemAccess;
+};
+// What gives away that a function is not the engine's own.
+const look = (of, name) => {
+  const { value, ...how } = Object.getOwnPropertyDescriptor(of.prototype, name), odd = [];
+  if (Function.prototype.toString.call(value) !== Function.prototype.toString.call(Navigator.prototype.vibrate ?? Navigator.prototype.javaEnabled).replace(/vibrate|javaEnabled/, name)) odd.push("text");
+  if (value.name !== name) odd.push("name");
+  if (Object.getOwnPropertyNames(value).sort().join() !== "length,name") odd.push(Object.getOwnPropertyNames(value).join("+"));
+  if (Object.getPrototypeOf(value) !== Function.prototype) odd.push("prototype");
+  if (!how.writable || !how.enumerable || !how.configurable) odd.push("descriptor");
+  try { new value(); odd.push("constructor"); } catch (e) { if (!/is not a constructor/.test(e.message)) odd.push(e.message); }
+  return `${name}(${value.length}) ${odd.join(", ") || "as usual"}`;
+};
+
 async function play() {
   let access;
   const began = performance.now();
   try {
-    access = await keys();
+    access = await (location.search === "?info" ? info() : keys());
   } catch (e) {
     console.log("refused", e.message); says(`refused ${e.name} ${performance.now() - began < 1000 ? "at once" : "late"}`);
     return;
@@ -45,6 +64,12 @@ async function play() {
 }
 document.getElementById("go").onclick = play;
 if (location.search === "?load") play();
+if (location.search === "?look") {
+  says(look(Navigator, "requestMediaKeySystemAccess")); says(look(MediaCapabilities, "decodingInfo"));
+  const open = [{ initDataTypes: ["webm"], videoCapabilities: [{ contentType: 'video/webm; codecs="vp8"' }] }];
+  const tries = { open: () => navigator.requestMediaKeySystemAccess("org.w3.clearkey", open), none: () => navigator.requestMediaKeySystemAccess(), wrong: () => Navigator.prototype.requestMediaKeySystemAccess.call({}, "com.widevine.alpha", open), empty: () => navigator.requestMediaKeySystemAccess("com.widevine.alpha", []), plain: async () => (await navigator.mediaCapabilities.decodingInfo({ type: "file", video: { contentType: 'video/webm; codecs="vp8"', width: 64, height: 64, bitrate: 9999, framerate: 24 } })).supported };
+  (async () => { for (const [name, f] of Object.entries(tries)) { try { const r = await f(); says(`${name}: ${r.keySystem ?? r}`); } catch (e) { says(`${name}: ${e.name}: ${e.message}`); } } })();
+}
 if (location.search === "?form") {
   // Comes back as the answer to a form.
   const form = document.body.appendChild(document.createElement("form"));
