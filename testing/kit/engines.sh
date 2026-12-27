@@ -2,7 +2,7 @@
 # Gecko and Ladybird, the engines that run as helpers: what each can do, in normal and private tabs.
 # usage: [WORK=dir] [B=browser] [JOBS=n] engines.sh. Exit code: how many failed.
 . "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"
-engines_jobs="ask_click gk_trackers gk_boxes gk_foreign gk_rules gk_address gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find gk_signin gk_password gk_media gk_media_frame gk_notify gk_login gk_print gk_save gk_tools gk_protected cr_protected cr_protected_no visits gk_again still_chromium still_gecko outside gk_outside gk_certificate gk_extension held held_lady plain plain_lady back back_lady gk_size gk_size_glass size size_lady gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_lady lady_kept lady_private"
+engines_jobs="ask_click site_change gk_site_change gk_trackers gk_boxes gk_foreign gk_rules gk_address gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find gk_signin gk_password gk_media gk_media_frame gk_notify gk_login gk_print gk_save gk_tools gk_protected cr_protected cr_protected_no visits gk_again still_chromium still_gecko outside gk_outside gk_certificate gk_extension held held_lady plain plain_lady back back_lady gk_size gk_size_glass size size_lady gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_lady lady_kept lady_private"
 # Every run ends by quitting: killed with the browser, Gecko aborts, which counts as a crash.
 bye="ctrl 16; gone 8"
 S() { python3 "$K/screen.py" "$@"; }
@@ -257,6 +257,15 @@ size_in() {   # ENGINE DATA [SETTINGS]
   check "$1: pages fill their area${3:+, True glass}: first tab, new tab, other engine, back" "$(grep -aoE '^size [0-9] .*' "$WORK/log" | cut -d' ' -f3 | sort | uniq -c | awk '{print $1}')" 4
   check "$1: and new tabs start in it${3:+, True glass}" "$(grep -aoE '^(start [234]|size 1) .*' "$WORK/log" | cut -d' ' -f3 | sort | uniq -c | awk '{print $1}')" 4
 }
+# Typing the address of another site: its zoom applies at once, and the tab does not keep the last site's icon.
+site_change() {   # [ENGINE]
+  config change "https_only = false\ndefault_engine = \"${1:-Chromium}\"\n[site_zoom]\n\"sub.news.localhost\" = 1.5\n"
+  local red=http://127.0.0.1:$PORT/icon.html?red own=$U/icon.html
+  go a change "until 20 ^icon; wait 900; shot @/red.raw; ctrl 38; wait 300; type ${own#http://}; key 28; until 20 2x ^icon; wait 900; shot @/own.raw; ctrl 38; wait 300; type ${red#http://}; key 28; until 20 3x ^icon; wait 900; shot @/red2.raw; $bye" "$red"
+  check "${1:-Chromium}: a site's own zoom, there only" "$(grep -aoE '^icon [a-z]+' "$WORK/log" | cut -d' ' -f2 | tr '\n' ' ')" "plain zoomed plain "
+  check "${1:-Chromium}: the icon goes with its site" "$(for s in red own red2; do S colour "$WORK/$s.raw" 26 25; done | sed 's/^f[c-f]0[0-3]0[0-3]$/red/; /^red$/!s/.*/none/' | tr '\n' ' ')" "red none red "
+}
+gk_site_change() { site_change Gecko; }
 size() { size_in Chromium a; }
 gk_size() { size_in Gecko a; }; gk_size_glass() { size_in Gecko a "glass = true\n"; }
 size_lady() { local WORK="${XDG_RUNTIME_DIR:-/tmp}/ns-$BASHPID"; mkdir -p "$WORK"; configs; serve; size_in Ladybird q; unserve; rm -rf "${WORK:?}"; }   # a short path, as in `cookies_stay`

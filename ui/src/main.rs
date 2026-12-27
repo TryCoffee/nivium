@@ -345,6 +345,8 @@ pub struct Tab {
     pub cursor: iced::mouse::Interaction,
     pub blocked: u32,
     pub zoom: f32,
+    /// Its view is to be told that once the new page is there: Chromium sets it for the site of the page it shows.
+    zoom_due: bool,
     /// The site's icon.
     pub icon: Option<places::Picture>,
     /// How its page is encrypted.
@@ -365,6 +367,18 @@ impl Tab {
     /// Whether it comes back at the next start: pages do, private ones never.
     fn kept(&self) -> bool {
         self.page == Page::Web && !self.private
+    }
+
+    /// A page at `url` is coming. If its site is another one, nothing stays of the last, and the zoom kept for it applies.
+    /// Whether that is another zoom.
+    fn moves_to(&mut self, url: &str, zooms: &std::collections::BTreeMap<String, f32>) -> bool {
+        let site = address::site(url);
+        if site == address::site(&self.url) {
+            return false;
+        }
+        (self.icon, self.connection, self.declined) = (None, None, None);
+        let zoom = site.and_then(|s| zooms.get(&s).copied()).filter(|_| !self.private).unwrap_or(1.0);
+        std::mem::replace(&mut self.zoom, zoom) != zoom
     }
 
     /// Its page asked for protected media, and its engine said "no": the browser asks what to do about it. Many pages
@@ -1908,6 +1922,7 @@ impl Browser {
             cursor: iced::mouse::Interaction::Idle,
             blocked: 0,
             zoom: 1.0,
+            zoom_due: false,
             icon: None,
             connection: None,
             pinned: false,
@@ -2211,17 +2226,16 @@ impl Browser {
             }
         }
         tab.page = Page::Web;
+        let zooms = tab.moves_to(&url, &app.settings.site_zoom);
         tab.url = url.clone();
         tab.shown = address::display(&url);
         tab.title.clear();
         tab.blocked = 0;
         tab.plain = None;
-        let (view, zoom) = (tab.view.unwrap(), tab.zoom);
+        tab.zoom_due = zooms || tab.zoom != 1.0;
+        let view = tab.view.unwrap();
         if shown {
             app.engines.send(view, Command::Visible(Some(self.id)));
-        }
-        if zoom != 1.0 {
-            app.engines.send(view, Command::Zoom(zoom));
         }
         app.engines.send(view, Command::Navigate(url));
         if !shown {
@@ -2389,14 +2403,9 @@ impl Browser {
                     }
                     EngineEvent::Url(url) => {
                         tab.login_menu = None;
-                        if address::site(&url) != address::site(&tab.url) {
-                            (tab.icon, tab.connection, tab.declined) = (None, None, None);
-                            // The zoom kept for the site, as other browsers do.
-                            let zoom = address::site(&url).and_then(|s| app.settings.site_zoom.get(&s).copied()).filter(|_| !tab.private).unwrap_or(1.0);
-                            if zoom != tab.zoom {
-                                tab.zoom = zoom;
-                                app.engines.send(view, Command::Zoom(zoom));
-                            }
+                        let due = std::mem::take(&mut tab.zoom_due);
+                        if tab.moves_to(&url, &app.settings.site_zoom) || due {
+                            app.engines.send(view, Command::Zoom(tab.zoom));
                         }
                         if !tab.private && url != tab.recorded {
                             places::visited(&url);

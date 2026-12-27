@@ -1,0 +1,4 @@
+<!doctype html><title>icon</title><script>
+// ?red: with an icon. Reports its width: narrower where it is zoomed.
+if(location.search==='?red'){const l=document.createElement('link');l.rel='icon';l.href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64'%3E%3Crect width='64' height='64' fill='red'/%3E%3C/svg%3E";document.head.append(l)}
+onload=()=>setTimeout(()=>navigator.sendBeacon('/log',`icon ${Math.abs(innerWidth-2560/1.5)<40?'zoomed':'plain'} ${location.hostname}${location.search} ${innerWidth}`),600)</script>
