@@ -3,7 +3,7 @@
 # (sleep_after: here three seconds). What must not sleep, and that a page comes back where it was. Page: pages/nap.html.
 # usage: [WORK=dir] [B=browser] [JOBS=n] sleep.sh. Exit code: how many failed.
 . "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"
-sleep_jobs="nap gk_nap nap_not gk_nap_not late gk_late nap_never"
+sleep_jobs="nap gk_nap nap_not gk_nap_not nap_load gk_nap_load late gk_late nap_never"
 bye="ctrl 16; gone 8"
 # nap_tab NAME: a command that loads the page of that name in a new tab.
 nap_tab() { echo "ctrl 20; wait 400; type ${U#http://}/nap.html?$1; key 28; until 15 ^nap $1 there; wait 300"; }
@@ -24,6 +24,12 @@ nap_not_in() {   # what must not sleep: typed text, a page that would ask, sound
   check "$1: asleep: only the page with nothing to lose" "$(for t in Z T O S P N C; do echo -n "$t $(alive $t asleep still) "; done)" "Z no T yes O yes S yes P yes N yes C yes "
 }
 nap_not() { nap_not_in Chromium; }; gk_nap_not() { nap_not_in Gecko; }
+nap_load_in() {   # a download goes on to its end: in Chromium the tab stays awake for it, in Gecko it does not need the tab
+  nap_config "$1"
+  go a nap "until 20 ^nap A there; key 32; until 5 ^nap A key d; wait 500; $(nap_tab C); wait 5500; $(mark asleep); wait 1500; $(mark still); wait 6000; $bye" "$U/nap.html?A"
+  check "$1: a download in a tab nobody looks at arrives whole (the tab awake: $2)" "$(alive A asleep still) $(stat -c %s "$WORK/downloads/"* | paste -sd' ')" "$2 40000000"
+}
+nap_load() { nap_load_in Chromium yes; }; gk_nap_load() { nap_load_in Gecko no; }
 nap_never() {   # switched off
   nap_config Gecko 0
   go a nap "until 20 ^nap A there; $(nap_tab C); wait 8000; $(mark asleep); wait 2000; $(mark still); $bye" "$U/nap.html?A"
