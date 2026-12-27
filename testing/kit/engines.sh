@@ -196,7 +196,7 @@ gk_password() {
 gk_certificate() {
   rm -f "$WORK/port-tls"; python3 "$K/tls.py" "$WORK" "$WORK/log" "$WORK/port-tls" & local tls=$! lock="move 196 66; click; wait 700"
   for _ in $(seq 200); do [ -s "$WORK/port-tls" ] && break; sleep .05; done
-  go a gecko "until 20 ^tls turned away; wait 2500; $lock; shot @/t1.raw; move 1400 1300; click; wait 400; move 1602 876; click; wait 900; move 1532 1198; click; until 10 ^tls page /; wait 1500; $lock; shot @/t2.raw; key 1; ctrl 38; wait 300; type ${U#http://}/links.html; key 28; served 10 /links.html; wait 1200; $lock; shot @/t3.raw; $bye" "https://sub.news.localhost:$(cat "$WORK/port-tls")/"
+  go a gecko "until 20 ^tls turned away; wait 2500; $lock; shot @/t1.raw; move 1400 1300; click; wait 400; move 1602 876; click; wait 2000; move 1532 1198; click; until 10 ^tls page /; wait 1500; $lock; shot @/t2.raw; key 1; ctrl 38; wait 300; type ${U#http://}/links.html; key 28; served 10 /links.html; wait 1200; $lock; shot @/t3.raw; $bye" "https://sub.news.localhost:$(cat "$WORK/port-tls")/"
   kill $tls; for i in 1 2 3; do python3 "$K/screen.py" text "$WORK/t$i.raw" 40 88 330 60 | tr '\n' ' '; echo; done > "$WORK/lock"
   check "Gecko: a certificate that is not in order: warned, then let through" "$(times 'tls page /') $(grep -c "^Not safe: this site's certificate is not in order" "$WORK/lock")" "1 2"
   check "and what is said of it ends with the next page" "$(sed -n 3p "$WORK/lock" | grep -c 'Not safe')" 0
