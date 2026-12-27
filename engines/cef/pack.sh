@@ -19,7 +19,7 @@ if [ "${1:-}" = win ]; then
   sed -e "s/^  platform = get_platform(sys.platform)$/  platform = 'windows'/" -e "s/'Release' + build_dir_suffix/&+ '_win'/" -e "s/v8_context_snapshot.bin/snapshot_blob.bin/" -e "/'bootstrapc.exe'/d" \
     $tools/make_distrib.py > $tools/distrib_win.py
   rm -rf win-dist; (cd $tools && python3 distrib_win.py --output-dir="$OLDPWD/win-dist" --ninja-build --x64-build --minimal --no-symbols --no-docs --no-archive) > distrib-win.log 2>&1
-  strings -n 8 win-dist/*/Release/libcef.dll | grep -m1 cef_set_page_script_source   # ours, not an official one
+  strings -n 8 win-dist/*/Release/libcef.dll | grep cef_set_page_script_source | head -c 200   # ours, not an official one
   echo "$PWD"/win-dist/*; ls -la win-dist/*/Release; exit
 fi
 (cd chromium/src/cef/tools && python3 make_distrib.py --output-dir="$OLDPWD/dist-fp" --ninja-build --x64-build --minimal --no-symbols --no-docs --no-archive) > distrib.log 2>&1

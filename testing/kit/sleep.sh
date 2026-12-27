@@ -15,6 +15,9 @@ nap_in() {   # it sleeps, and comes back where it was
   go a nap "until 20 ^nap A there; key 49; until 10 ^nap B there; move 1200 900; scroll 20; until 5 ^nap B scrolled; $(nap_tab C); wait 6500; $(mark asleep); wait 2500; shot @/asleep.raw; $(mark still); ctrl 15; until 15 2x ^nap B there; wait 700; shot @/woken.raw; $(mark back); move 28 66; click; until 15 2x ^nap A there; wait 300; $(mark end); $bye" "$U/nap.html?A"
   check "$1: a tab nobody looks at sleeps, the one on screen does not" "$(alive B asleep still) $(alive C asleep still)" "no yes"
   check "$1: shown again, it is where it was, with its history and what the site kept for it" "$(between still back | grep -a '^nap B there')" "nap B there, below, 2 pages, kept A, field empty"
+  # Its mark in the tab: still (a page that loads has one that turns), and fainter than that of the tab on screen.
+  local bar dim awake; bar=$(python3 "$K/screen.py" colour "$WORK/asleep.raw" 900 25); dim=$(python3 "$K/screen.py" colour "$WORK/asleep.raw" 25 25); awake=$(python3 "$K/screen.py" colour "$WORK/woken.raw" 25 25)
+  check "$1: asleep, its mark is a faint dot ($dim on $bar, awake $awake)" "$([ "$dim" != "$bar" ] && [ "$dim" != "$awake" ] && echo yes)" yes
   check "$1: and it goes back" "$(between back end | grep -c '^nap A there')" 1
 }
 nap() { nap_in Chromium; }; gk_nap() { nap_in Gecko; }

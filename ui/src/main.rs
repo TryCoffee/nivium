@@ -2569,10 +2569,11 @@ impl Browser {
                         tab.title = title;
                     }
                     // One that closes loads an empty page last.
-                    EngineEvent::Progress(p) => tab.progress = p.filter(|_| !tab.leaving),
+                    // Chromium says that a page loads when it is put to sleep: it does so only once it wakes.
+                    EngineEvent::Progress(p) => tab.progress = p.filter(|_| !tab.leaving && !tab.asleep),
                     EngineEvent::Connection(c) => tab.connection = c,
                     // One that is on screen again meanwhile wakes at once (`settle`).
-                    EngineEvent::Slept => tab.asleep = true,
+                    EngineEvent::Slept => (tab.asleep, tab.progress) = (true, None),
                     EngineEvent::Unused(key) => {
                         return self.handle(app, match key {
                             engine::PageKey::Print => Message::Print,
@@ -3966,8 +3967,10 @@ mod tests {
         assert_eq!((app.windows[&a].active, loaded(&app)), (1, vec![true, true, false]));
         // One that sleeps wakes when it is shown, with the view it had.
         let view = app.windows[&a].tabs[0].view.unwrap();
-        let _ = app.update(Message::Engine(view, EngineEvent::Slept));
-        assert_eq!(loaded(&app), [false, true, false]);
+        for event in [EngineEvent::Progress(Some(0.1)), EngineEvent::Slept, EngineEvent::Progress(Some(0.1))] {
+            let _ = app.update(Message::Engine(view, event));
+        }
+        assert_eq!((loaded(&app), app.windows[&a].tabs[0].progress), (vec![false, true, false], None));
         send(&mut app, a, Message::TabPress(first));
         assert_eq!((app.windows[&a].tab().view, loaded(&app)), (Some(view), vec![true, true, false]));
     }
