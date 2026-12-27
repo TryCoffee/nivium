@@ -898,6 +898,13 @@ pub enum Shortcut {
     Quit,
 }
 
+impl Shortcut {
+    /// Web apps may want these for themselves: see [`engine::PageKey`].
+    pub fn page_first(self) -> bool {
+        matches!(self, Shortcut::Print | Shortcut::Save)
+    }
+}
+
 /// Engine events reach the UI through this channel; the subscription takes the receiving end.
 static EVENTS: Mutex<Option<mpsc::UnboundedReceiver<(ViewId, EngineEvent)>>> = Mutex::new(None);
 
@@ -3471,8 +3478,8 @@ impl Browser {
             Shortcut::ReloadFresh => Some(Message::ReloadFresh),
             Shortcut::DevTools => Some(Message::DevTools),
             Shortcut::FindNext(forward) => Some(if self.find.is_some() { Message::FindNext(forward) } else { Message::FindOpen }),
-            // Web apps may want these: see `engine::PageKey`.
-            Shortcut::Print | Shortcut::Save if self.page_focused => {
+            // Where the keys come from our window, and not from the page's own, which has had it then.
+            shortcut if shortcut.page_first() && self.page_focused && (cfg!(target_os = "linux") || cfg!(target_os = "macos") && self.tab().engine != EngineKind::Chromium) => {
                 let code = if matches!(shortcut, Shortcut::Print) { 25 } else { 31 };
                 self.page_input(app, engine::Input::Key { code, pressed: true });
                 self.page_input(app, engine::Input::Key { code, pressed: false });

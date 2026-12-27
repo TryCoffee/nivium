@@ -305,7 +305,6 @@ pub enum MouseButton {
     Forward,
 }
 
-/// What a view tells the UI.
 /// Keys of ours that web apps may want for themselves (an editor's Ctrl+S): the page gets them first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PageKey {
@@ -313,6 +312,7 @@ pub enum PageKey {
     Save,
 }
 
+/// What a view tells the UI.
 #[derive(Debug, Clone)]
 pub enum Event {
     Url(String),

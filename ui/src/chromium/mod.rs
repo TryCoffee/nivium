@@ -1400,20 +1400,34 @@ wrap_keyboard_handler! {
         fn on_pre_key_event(&self, _browser: Option<&mut Browser>, event: Option<&KeyEvent>, _os_event: Option<&mut cef::sys::MSG>, _is_keyboard_shortcut: Option<&mut ::std::os::raw::c_int>) -> ::std::os::raw::c_int {
             chord(&self.shared, self.view, event)
         }
-        /// A key the page has seen and left alone.
         #[cfg(target_os = "linux")]
         fn on_key_event(&self, _browser: Option<&mut Browser>, event: Option<&KeyEvent>, _os_event: Option<&mut cef::sys::_XEvent>) -> ::std::os::raw::c_int {
-            const CTRL: u32 = 1 << 2;
-            let Some(event) = event.filter(|e| e.type_ == KeyEventType::RAWKEYDOWN && e.modifiers & 0b1110 == CTRL) else { return 0 };
-            let key = match event.windows_key_code as u8 {
-                b'P' => crate::engine::PageKey::Print,
-                b'S' => crate::engine::PageKey::Save,
-                _ => return 0,
-            };
-            self.shared.send(self.view, Event::Unused(key));
-            1
+            unused(&self.shared, self.view, event)
+        }
+        #[cfg(target_os = "macos")]
+        fn on_key_event(&self, _browser: Option<&mut Browser>, event: Option<&KeyEvent>, _os_event: *mut u8) -> ::std::os::raw::c_int {
+            unused(&self.shared, self.view, event)
+        }
+        #[cfg(windows)]
+        fn on_key_event(&self, _browser: Option<&mut Browser>, event: Option<&KeyEvent>, _os_event: Option<&mut cef::sys::MSG>) -> ::std::os::raw::c_int {
+            unused(&self.shared, self.view, event)
         }
     }
+}
+
+/// A key the page has seen and left alone. 1: it was one of ours that pages get first.
+fn unused(shared: &Shared, view: ViewId, event: Option<&KeyEvent>) -> std::os::raw::c_int {
+    // `cef_event_flags_t`: shift, control, alt, command.
+    const HELD: u32 = 0b1000_1110;
+    const ACCEL: u32 = if cfg!(target_os = "macos") { 1 << 7 } else { 1 << 2 };
+    let Some(event) = event.filter(|e| e.type_ == KeyEventType::RAWKEYDOWN && e.modifiers & HELD == ACCEL) else { return 0 };
+    let key = match event.windows_key_code as u8 {
+        b'P' => crate::engine::PageKey::Print,
+        b'S' => crate::engine::PageKey::Save,
+        _ => return 0,
+    };
+    shared.send(view, Event::Unused(key));
+    1
 }
 
 /// Takes the browser's own shortcuts out of what a page's window is given. 1: it was one.
@@ -1460,7 +1474,7 @@ fn chord(shared: &Shared, view: ViewId, event: Option<&KeyEvent>) -> std::os::ra
         (None, Some(sign)) => Key::Character(sign.to_string().into()),
         (None, None) => return 0,
     };
-    if crate::shortcut_for(&key, modifiers).is_none() {
+    if crate::shortcut_for(&key, modifiers).is_none_or(|s| s.page_first()) {
         return 0;
     }
     shared.send(view, Event::Chord(key, modifiers));

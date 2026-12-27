@@ -417,7 +417,7 @@ mod chords {
     pub fn all() -> Vec<Chord> {
         let names = NAMED.iter().map(|(name, _)| name.to_string()).chain(SIGNS.chars().map(String::from));
         let chords = names.flat_map(|key| (0..16).map(move |keys| Chord { key: key.clone(), keys }));
-        chords.filter(|c| { let (key, held) = read(c); crate::shortcut_for(&key, held).is_some() }).collect()
+        chords.filter(|c| { let (key, held) = read(c); crate::shortcut_for(&key, held).is_some_and(|s| !s.page_first()) }).collect()
     }
 }
 
