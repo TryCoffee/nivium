@@ -151,6 +151,12 @@ impl Widget<Message, Theme, Renderer> for Field<'_> {
             };
             self.press(letter, code, tree, layout, renderer, shell, viewport);
         }
+        #[cfg(windows)]
+        if let Event::Mouse(mouse::Event::ButtonPressed(_)) = event
+            && cursor.is_over(layout.bounds())
+        {
+            shell.publish(Message::FieldPressed);
+        }
         if let Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) = event
             && let Some(at) = cursor.position_in(layout.bounds())
         {

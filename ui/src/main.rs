@@ -649,6 +649,9 @@ pub enum Message {
     /// A key press no field took: its evdev code, and its text if it types any.
     Unclaimed { code: Option<u32>, text: Option<String>, repeat: bool },
     FieldMenu(field::Menu, bool),
+    /// A field of ours was pressed.
+    #[cfg(windows)]
+    FieldPressed,
     FieldAct(field::Act),
     CloseFieldMenu,
     PasteAndGo,
@@ -2708,6 +2711,15 @@ impl Browser {
             }
 
             Message::NewTab { private } => return self.new_tab(app, private, None),
+            // The page is a window of its own there, and keeps the keyboard when ours is pressed. Nor may it get the keys
+            // the field leaves alone: with the Ctrl of Ctrl+V the keyboard would be the page's again.
+            #[cfg(windows)]
+            Message::FieldPressed => {
+                self.unfocus_page();
+                if let Some(c) = chromium::get() {
+                    c.keys_to_ui(self.id);
+                }
+            }
             // `fresh`: the field did not have the keyboard.
             Message::FieldMenu(menu, fresh) => {
                 let name = menu.field;
@@ -3474,6 +3486,12 @@ impl Browser {
                         self.page_input(app, engine::Input::Key { code: 1, pressed: true });
                         self.page_input(app, engine::Input::Key { code: 1, pressed: false });
                     }
+                    // Out of a field of ours, back to the page.
+                    #[cfg(windows)]
+                    if !self.page_focused && self.tab().page == Page::Web {
+                        self.enter_page();
+                        self.chorded = true;
+                    }
                     None
                 }
             }
@@ -3684,6 +3702,10 @@ fn shortcut_for(key: &Key, m: keyboard::Modifiers) -> Option<Shortcut> {
             _ => {}
         }
     }
+    // To Windows, AltGr is Ctrl and Alt together. It types: ł with L, or @ with Q.
+    if ctrl && m.alt() && matches!(key, Key::Character(_)) {
+        return None;
+    }
     Some(match key.as_ref() {
         Key::Character(c) if ctrl => match (c.to_lowercase().as_str(), m.shift()) {
             ("t", false) => S::NewTab,
@@ -3754,6 +3776,17 @@ mod tests {
 
     fn send(app: &mut App, window: window::Id, message: Message) {
         let _ = app.update(Message::In(window, Box::new(message)));
+    }
+
+    #[test]
+    fn altgr_types() {
+        use keyboard::Modifiers as M;
+        for c in "abcdefghijklmnopqrstuvwxyz0123456789,=-+[]".chars() {
+            for held in [M::COMMAND | M::ALT, M::COMMAND | M::ALT | M::SHIFT] {
+                assert!(shortcut_for(&Key::Character(c.to_string().into()), held).is_none(), "{c} {held:?}");
+            }
+        }
+        assert!(matches!(shortcut_for(&Key::Character("l".into()), M::COMMAND), Some(Shortcut::FocusAddress)));
     }
 
     #[test]

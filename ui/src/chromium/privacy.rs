@@ -74,6 +74,8 @@ pub fn apply(context: &RequestContext) {
         // 5: a new tab page, not the last session (see `prepare`).
         ("session.restore_on_startup", serde_json::json!(5)),
         ("credentials_enable_autosignin", serde_json::json!(false)),
+        // Even so, Google would be asked after every sign-in whether it knows the name and password from a leak.
+        ("profile.password_manager_leak_detection", serde_json::json!(false)),
         // Our toolbar shows downloads; Chromium's own card about them would lie over the page.
         ("download_bubble.partial_view_enabled", serde_json::json!(false)),
         // Before a downloaded program or archive is there, Google would be told its address, its name and its checksum.

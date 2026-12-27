@@ -213,6 +213,10 @@ const OFF: [&str; 20] = [
     "SpareRendererForSitePerProcess",
 ];
 
+/// A right click connected to Google at once, in case its picture search is chosen next (the menu does not even offer it).
+/// Switched off, the feature would still do it: that is what its setting says when nothing is set.
+const LENS: &str = "LensStandalone:lens-issue-preconnect/false/lens-issue-process-prewarming/false";
+
 /// Switches against what else Chromium does behind the user's back. Without all this a fresh browser
 /// made about 50 requests to Google in 100 seconds; check with `--log-net-log=FILE` after updates of
 /// CEF, for some minutes and with a form on the page. Component updates also brought the list of revoked certificates (it comes with CEF now),
@@ -257,6 +261,9 @@ wrap_app! {
             let off = CefString::from(&cl.switch_value(Some(&"disable-features".into()))).to_string();
             let off = OFF.iter().copied().chain((!off.is_empty()).then_some(off.as_str())).collect::<Vec<_>>().join(",");
             cl.append_switch_with_value(Some(&"disable-features".into()), Some(&off.as_str().into()));
+            let on = CefString::from(&cl.switch_value(Some(&"enable-features".into()))).to_string();
+            let on = [LENS, on.as_str()].into_iter().filter(|f| !f.is_empty()).collect::<Vec<_>>().join(",");
+            cl.append_switch_with_value(Some(&"enable-features".into()), Some(&on.as_str().into()));
         }
 
         fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {

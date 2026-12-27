@@ -167,7 +167,7 @@ job() {
 # at_home JOB: Chromium has spoken to nobody but the kit's server, the hosts of the filter lists (a new profile fetches them),
 # and those that the job's pages are about ($outside: "JOB HOST;").
 lists='easylist\.to|easylist-downloads\.adblockplus\.org|secure\.fanboy\.co\.nz|raw\.githubusercontent\.com|ublockorigin\.github\.io'
-outside='cr_protected storage\.googleapis\.com|cwip-shaka-proxy\.appspot\.com;'   # Google's public test clip for Widevine
+outside='cr_protected storage\.googleapis\.com|cwip-shaka-proxy\.appspot\.com;trackers code\.jquery\.com;sockets code\.jquery\.com|www\.wikipedia\.org;no_https (.*\.)?neverssl\.com;'   # Google's public test clip for Widevine; what the test pages ask for
 at_home() {
   local known; known=$(tr ';' '\n' <<< "$outside" | awk -v j="$1" '$1 == j {printf "|%s", $2}')
   local met; met=$(sort -u "$WORK/outside" 2>/dev/null | grep -vE "^[0-9]+ [A-Z]+ [a-z]+://(127\.0\.0\.1|$lists$known)(:[0-9]+)?/" | cut -c1-150 | paste -sd' '); [ -z "$met" ] || check "Chromium speaks to nobody else" "$met" ""
