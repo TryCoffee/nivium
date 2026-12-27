@@ -110,7 +110,7 @@ still_gecko() { still Gecko; }
 gk_save() {   # with what belongs to it; not if the page wants the key, or the user does not
   local -x BEFORE; portal desk
   go a gecko "until 20 ^save loaded; wait 900; move 300 500; click; wait 300; ctrl 31; exists 10 @/desk/keep_this_files; wait 1200; shot @/gs1.raw; $bye" $U/save.html
-  check "Gecko: a page is saved as it is now, with its picture and style" "$(cd "$WORK/desk"; ls -d *.html; ls *_files | sed 's/_[^_]*\././' | paste -sd,; grep -o 'as it is now</p>\|_files/[a-z]*' *.html | paste -sd,)" $'keep_this.html\npicture.svg,save.css\n_files/save,_files/picture,as it is now</p>'
+  check "Gecko: a page is saved as it is now, with its picture and style" "$(cd "$WORK/desk"; ls -d *.html; ls *_files | sed 's/_.*\././' | paste -sd,; grep -o 'as it is now</p>\|_files/[a-z]*' *.html | paste -sd,)" $'keep_this.html\npicture.svg,save.css\n_files/save,_files/picture,as it is now</p>'
   go a gecko "until 20 ^save loaded; wait 900; move 300 500; click; wait 300; ctrl 31; until 5 its own; wait 1500; $bye" "$U/save.html?own"; portal refused refuse
   go a gecko "until 20 ^save loaded; wait 900; move 300 500; click; wait 300; ctrl 31; wait 2500; $bye" $U/save.html
   check "Gecko: not saved if the page wants the key, or the user does not want to" "$(ls "$WORK/desk" | grep -c html) $(ls "$WORK/refused" | grep -c html) $(ls "$WORK/downloads" | wc -l)" "1 0 0"
