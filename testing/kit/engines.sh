@@ -277,7 +277,7 @@ use_in() {   # ENGINE DATA
   check "$1: typing, scrolling, switching, closing, reopening and reloading with several tabs" "$(grep -aE '^use (1 typed one|2 typed two|3 typed three|1 typed onex|3 typed threey|3 scrolled true|[12] typed (onex|two)z|3 typed again|3 typed .*last)$' "$WORK/log" | sort -u | wc -l)" 9
 }
 gk_use() { use_in Gecko a; }; use() { use_in Chromium a; }
-use_lady() { local WORK="${XDG_RUNTIME_DIR:-/tmp}/nu-$BASHPID"; mkdir -p "$WORK"; configs; serve; use_in Ladybird q; unserve; rm -rf "${WORK:?}"; }   # a short path, as in `cookies_stay`
+use_lady() { local kept=$WORK WORK="${XDG_RUNTIME_DIR:-/tmp}/nu-$BASHPID"; mkdir -p "$WORK"; configs; serve; use_in Ladybird q; unserve; grep -aq "^use 3 typed .*last" "$WORK/log" || cp -r "$WORK" "$kept/left-behind"; rm -rf "${WORK:?}"; }   # a short path, as in `cookies_stay`
 # Many tabs opened, switched and closed in haste while the window changes its size: the page on screen still fills its area,
 # takes typing, and nothing has crashed or been left behind.
 storm_in() {   # ENGINE DATA
