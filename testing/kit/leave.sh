@@ -23,9 +23,10 @@ leave_quit() {
   check "quitting: asked, stayed, asked again" "$(times 'unsaved a objects')" 2
   check "the other tab was not touched meanwhile" "$(times 'unsaved b loaded')" 1; check "quit after that" "$(wc -l < "$WORK/left")" 0
 }
-leave_again() {
-  leave "$there; $write; $X; wait 1500; $ESC; wait 500; $X; wait 1500; shot @/l6.raw; $X; wait 3000; shot @/l7.raw; wait 5000" $U/unsaved.html
-  check "pressing X again does not close it" "$(times 'unsaved a gone')" 0
+leave_again() {   # counted before the end, which closes the page
+  echo "grep -acF 'unsaved a gone' '$WORK/log' > '$WORK/closed'; true" > "$WORK/count"
+  leave "$there; $write; $X; wait 1500; $ESC; wait 500; $X; wait 1500; shot @/l6.raw; $X; wait 3000; shot @/l7.raw; wait 5000; do @/count" $U/unsaved.html
+  check "pressing X again does not close it" "$(cat "$WORK/closed") $(times 'unsaved a objects')" "0 2"
 }
 leave_plain() { leave "$there; $X; gone 7" $U/unsaved.html; check "quits without a question" "$(wc -l < "$WORK/left")" 0; }
 leave_stuck() { leave "served 15 /stuck.html; wait 1500; move 300 160; click; type a; wait 900; $W; wait 1800; shot @/l8.raw" $U/stuck.html; check "a stuck page closes" "$(times 'stuck now')" 1; }
