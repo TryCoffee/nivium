@@ -497,7 +497,8 @@ is: Macs have few, and nothing else fits them.
 Test on the Mac: `testing/mac/buttons.sh APP` (close, minimise and zoom clicks, closing, quitting) and
 `testing/mac/drive.sh APP "steps" ADDRESS` (clicks, keys, wheel and pictures of the window, in any engine; it says what
 it can do). Behind the lock screen a single new frame can show up to two seconds late (the browser has drawn it), and
-pages in Chromium get keys, but no clicks.
+pages in Chromium get keys, but no clicks. On an unlocked Mac they get neither, nor the wheel, as the app is not in front
+and Chromium's page is a window of its own; the address bar and the other engines' pages do.
 
 The Mac has keys of its own (`shortcut_for` in `main.rs`): ⌘[ and ⌘] go back and forward, ⌘⌥← and ⌘⌥→ or ⇧⌘[ and ⇧⌘]
 switch tabs, ⌘Y is the history. ⌘H stays the system's, and Option belongs to text.
