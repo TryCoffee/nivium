@@ -108,10 +108,8 @@ function receive(message) {
       view.navigate(value[1]);
       break;
     case "Back":
-      view.browser?.goBack();
-      break;
     case "Forward":
-      view.browser?.goForward();
+      view.go(kind);
       break;
     case "Reload":
       view.reload();

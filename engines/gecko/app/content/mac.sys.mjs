@@ -205,8 +205,12 @@ export class Input {
   }
 
   #button({ pressed, ...event }) {
+    // The buttons for back and forward are not for the page, as in Firefox.
+    if (event.button > 2) {
+      return pressed && this.#view.go(event.button === 3 ? "Back" : "Forward");
+    }
     // In the order of `buttons`, right comes before middle.
-    const bit = [1, 4, 2, 8, 16][event.button];
+    const bit = [1, 4, 2][event.button];
     this.#held = pressed ? this.#held | bit : this.#held & ~bit;
     this.#mouse(pressed ? "mousedown" : "mouseup", event);
     // Ctrl and a click are a right click here.

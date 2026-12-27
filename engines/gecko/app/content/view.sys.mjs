@@ -284,6 +284,15 @@ export class View {
   }
 
   /** macOS. */
+  /** "Back" or "Forward". */
+  go(where) {
+    if (where === "Back") {
+      this.browser?.goBack();
+    } else if (where === "Forward") {
+      this.browser?.goForward();
+    }
+  }
+
   input(input) {
     this.#input?.take(input);
   }
@@ -336,6 +345,8 @@ export class View {
     for (const type of ["MozDOMFullscreen:Entered", "MozDOMFullscreen:Exited"]) {
       window.addEventListener(type, () => this.#fullscreen(type.endsWith("Entered")), true);
     }
+    // The mouse's buttons for that.
+    window.addEventListener("AppCommand", event => this.go(event.command), true);
     // The page wants to be in front, after a click on its notification for one.
     window.addEventListener("framefocusrequested", () => this.activate());
     // Keys of the browser's that the page has seen and left alone.

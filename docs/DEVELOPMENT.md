@@ -24,6 +24,9 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   desktop layers.
 - `ui/src/chromium/compositor/keyboard.rs`: gives our compositor's keyboard the desktop's layout and lock keys. Pages of
   every engine work out from it what a key means; without it all had a US keyboard with Num Lock off (up to 0.3.1).
+- A mouse's back and forward buttons go to the page as BTN_SIDE and BTN_EXTRA (`BUTTONS` in `chromium/mod.rs`). Chromium and
+  Ladybird do the rest by themselves; Gecko says it as an event of its window (`AppCommand` in `view.sys.mjs`), and on the Mac,
+  where it gets its input from us, `mac.sys.mjs` does it.
 - `ui/src/chromium/compositor/transfer.rs`: the clipboard, the primary selection (middle-click paste) and
   dragging between pages and other programs, in all their types (pictures, HTML, files). Our compositor stands
   in for the pages on the desktop and for the desktop towards the pages, with a seat, keyboard and pointer of

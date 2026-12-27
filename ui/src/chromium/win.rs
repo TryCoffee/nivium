@@ -299,8 +299,8 @@ fn carry_out(s: &mut State, message: ToCompositor) {
                 (0x112, true, false) => (WM_MBUTTONDOWN, 16),
                 (0x112, true, true) => (WM_MBUTTONDBLCLK, 16),
                 (0x112, false, _) => (WM_MBUTTONUP, 0),
-                (b, true, _) => (WM_XBUTTONDOWN, if b == 0x116 { 1 << 16 | 0x20 } else { 2 << 16 | 0x40 }),
-                (b, false, _) => (WM_XBUTTONUP, if b == 0x116 { 1 << 16 } else { 2 << 16 }),
+                (b, true, _) => (WM_XBUTTONDOWN, if b == 0x113 { 1 << 16 | 0x20 } else { 2 << 16 | 0x40 }),
+                (b, false, _) => (WM_XBUTTONUP, if b == 0x113 { 1 << 16 } else { 2 << 16 }),
             };
             pass(s, message, more);
         }

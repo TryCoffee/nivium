@@ -1,5 +1,5 @@
 // Drives a running browser from the inside, as buttons.m does: DRIVE is a list of steps, one per ";".
-//   wait SECONDS | move X Y | click X Y | right X Y | wheel X Y DY | drag X Y X2 Y2 | type TEXT | key CODE [MODIFIERS] [TEXT] | shot FILE | title | pointer | draws | quit
+//   wait SECONDS | move X Y | click X Y | right X Y | back X Y | forward X Y | wheel X Y DY | drag X Y X2 Y2 | type TEXT | key CODE [MODIFIERS] [TEXT] | shot FILE | title | pointer | draws | quit
 // X and Y are points from the window's upper left corner. MODIFIERS: any of s, c, a, m (shift, ctrl, option, command).
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
@@ -31,6 +31,7 @@ static NSUInteger flags(NSString *m) {
   return ([m containsString:@"s"] ? NSEventModifierFlagShift : 0) | ([m containsString:@"c"] ? NSEventModifierFlagControl : 0) |
          ([m containsString:@"a"] ? NSEventModifierFlagOption : 0) | ([m containsString:@"m"] ? NSEventModifierFlagCommand : 0);
 }
+static int64_t side;   // which of a mouse's other buttons
 static void mouse(NSEventType type, double x, double y, NSInteger clicks) {
   onMain(^{
     NSWindow *w = ours();
@@ -39,7 +40,8 @@ static void mouse(NSEventType type, double x, double y, NSInteger clicks) {
     NSEvent *e = [NSEvent mouseEventWithType:type location:at modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:w.windowNumber
                                      context:nil eventNumber:7000 clickCount:clicks pressure:0];
     // Made that way it says "left button", whatever its type.
-    if (right) { CGEventRef c = CGEventCreateCopy(e.CGEvent); CGEventSetIntegerValueField(c, kCGMouseEventButtonNumber, 1); e = [NSEvent eventWithCGEvent:c]; CFRelease(c); }
+    BOOL other = type == NSEventTypeOtherMouseDown || type == NSEventTypeOtherMouseUp;
+    if (right || other) { CGEventRef c = CGEventCreateCopy(e.CGEvent); CGEventSetIntegerValueField(c, kCGMouseEventButtonNumber, right ? 1 : side); e = [NSEvent eventWithCGEvent:c]; CFRelease(c); }
     if (type == NSEventTypeLeftMouseDown || type == NSEventTypeRightMouseDown) input();
     [NSApp postEvent:e atStart:NO];
   });
@@ -116,6 +118,9 @@ static void step(NSString *line) {
     mouse(NSEventTypeMouseMoved, n(1), n(2), 0);
     mouse(right ? NSEventTypeRightMouseDown : NSEventTypeLeftMouseDown, n(1), n(2), 1);
     mouse(right ? NSEventTypeRightMouseUp : NSEventTypeLeftMouseUp, n(1), n(2), 1);
+  } else if ([what isEqual:@"back"] || [what isEqual:@"forward"]) {
+    side = [what isEqual:@"back"] ? 3 : 4;
+    mouse(NSEventTypeMouseMoved, n(1), n(2), 0); mouse(NSEventTypeOtherMouseDown, n(1), n(2), 1); mouse(NSEventTypeOtherMouseUp, n(1), n(2), 1);
   } else if ([what isEqual:@"drag"]) {
     mouse(NSEventTypeMouseMoved, n(1), n(2), 0); mouse(NSEventTypeLeftMouseDown, n(1), n(2), 1);
     for (int i = 1; i <= 8; i++) mouse(NSEventTypeLeftMouseDragged, n(1) + (n(3) - n(1)) * i / 8, n(2) + (n(4) - n(2)) * i / 8, 1);

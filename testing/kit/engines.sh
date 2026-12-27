@@ -241,8 +241,8 @@ keys_lady() { local WORK="${XDG_RUNTIME_DIR:-/tmp}/nn-$BASHPID"; mkdir -p "$WORK
 back_in() {   # ENGINE DATA
   echo "swaymsg -t get_tree | grep -oE '\"name\": \"[^\"]* - Nivium\"' | cut -d'\"' -f4 >> '$WORK/log'" > "$WORK/title"
   config back "https_only = false\ndefault_engine = \"$1\"\n"
-  go "$2" back "served 20 /links.html; wait 1500; move 100 135; click; served 8 /widgets.html; wait 1500; do @/title; move 23 64; click; wait 1500; do @/title; move 54 64; click; wait 1500; do @/title; $bye" $U/links.html
-  check "$1: back and forward" "$(grep -a ' - Nivium$' "$WORK/log" | paste -sd,)" "widgets - Nivium,links - Nivium,widgets - Nivium"
+  go "$2" back "served 20 /links.html; wait 1500; move 100 135; click; served 8 /widgets.html; wait 1500; do @/title; move 23 64; click; wait 1500; do @/title; move 54 64; click; wait 1500; do @/title; move 1200 900; bclick; wait 1500; do @/title; fclick; wait 1500; do @/title; $bye" $U/links.html
+  check "$1: back and forward, in the bar and with the mouse's own buttons" "$(grep -a ' - Nivium$' "$WORK/log" | paste -sd,)" "widgets - Nivium,links - Nivium,widgets - Nivium,links - Nivium,widgets - Nivium"
 }
 back() { back_in Chromium a; back_in Gecko a; }
 back_lady() { local WORK="${XDG_RUNTIME_DIR:-/tmp}/nb-$BASHPID"; mkdir -p "$WORK"; configs; serve; back_in Ladybird q; unserve; rm -rf "${WORK:?}"; }   # a short path, as in `cookies_stay`

@@ -288,7 +288,7 @@ fn carry_out(message: ToCompositor) {
                 }
                 focus(s, view, true);
             }
-            let button = [0x110, 0x112, 0x111, 0x116, 0x115].iter().position(|b| *b == button).unwrap_or(0) as u8;
+            let button = [0x110, 0x112, 0x111, 0x113, 0x114].iter().position(|b| *b == button).unwrap_or(0) as u8;
             tell(view, |view| ToHelper::Input { view, input: Input::Button { x, y, button, pressed, clicks: mac_input::clicks(), keys: mac_input::modifiers() } });
         }
         C::Wheel(dx, dy) => {

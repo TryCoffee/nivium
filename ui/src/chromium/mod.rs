@@ -1592,12 +1592,14 @@ fn create_page(view: ViewId, url: String, private: bool, shared: Arc<Shared>) {
     });
 }
 
+/// The numbers of Linux. The last two as mice send them (BTN_SIDE, BTN_EXTRA): BTN_BACK and BTN_FORWARD would say it better,
+/// but GTK and Qt take those for buttons without a meaning.
 const BUTTONS: [(MouseButton, u32); 5] = [
     (MouseButton::Left, 0x110),
     (MouseButton::Right, 0x111),
     (MouseButton::Middle, 0x112),
-    (MouseButton::Back, 0x116),
-    (MouseButton::Forward, 0x115),
+    (MouseButton::Back, 0x113),
+    (MouseButton::Forward, 0x114),
 ];
 
 impl Chromium {
