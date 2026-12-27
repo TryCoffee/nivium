@@ -223,7 +223,7 @@ held_lady() { local WORK="${XDG_RUNTIME_DIR:-/tmp}/nh-$BASHPID"; mkdir -p "$WORK
 # A page that names no colours is black on white, also in a dark browser, which asks pages for dark colours.
 plain_in() {   # ENGINE DATA
   config dark "theme = \"Dark\"\nhttps_only = false\ndefault_engine = \"$1\"\n"
-  go "$2" dark "until 20 ^plain; wait 700; shot @/plain-$1.raw; $bye" $U/plain.html
+  go "$2" dark "until 20 ^plain; wait $([ "$1" = Ladybird ] && echo 3000 || echo 700); shot @/plain-$1.raw; $bye" $U/plain.html   # its first picture may take a second
   check "$1: a plain page in the dark" "$(grep -a '^plain' "$WORK/log" | tail -1) on $(python3 "$K/screen.py" colour "$WORK/plain-$1.raw" 1200 900)" "plain rgb(0, 0, 0) asked dark on ffffff"
 }
 plain() { plain_in Chromium a; plain_in Gecko a; }
