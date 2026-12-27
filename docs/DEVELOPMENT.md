@@ -335,6 +335,9 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   if the desktop has a proxy; never through Gecko, whose word the browser would have to take for an update. macOS and
   Windows start Chromium at once as before: there it shares the main thread or brings up its own windows. Tests: `gk_alone`,
   `gk_lists` (`windows.sh`), `sync_alone`.
+- The last windows close at once (`App::quit_now`), and only then the engines end: Gecko takes 0.2 s for it on Linux and up to 3 s
+  on Windows. Waiting is done on a thread of its own. Not in a `Task`: iced takes its first step on the main thread, and what blocks
+  there blocks the interface, so work goes to a thread and the task waits for its channel.
 - Quitting (`chromium::shutdown`): cookies are flushed first, every browser is closed and waited for
   (`ALIVE`), Chrome's spare page process is off. It takes 0.7 to 0.8 s. Chrome style ends its message loop
   only when nothing keeps it alive, so `on_before_close` must close the window around each page
@@ -544,6 +547,7 @@ ISCC.exe /DVersion=X nivium.iss                                       # in OUT, 
   are in a job of ours (`windows::Leash`) and end with the browser, however that ends.
   - Its page is a window of its own process, which becomes a child of ours: `Layer` names it, `Put` says where it belongs. The
     layer moves it itself (`win.sys.mjs`, by js-ctypes), so that none of our threads waits for Gecko.
+  - Alt+F4 pressed in a page is ours to handle (`Shortcut::CloseWindow`). Chromium would close its own window with it: one tab.
   - Keys go to the page's window as Windows gives them. So the layer knows our shortcuts (`Chords`), and hands them back
     (`Chord`). Gecko goes by whether its window is the active one, which a child never is: it is told so (`focus`).
   - It speaks over its standard input and output, which it opens itself: the engine has no such pipes on Windows (`pipe.sys.mjs`).

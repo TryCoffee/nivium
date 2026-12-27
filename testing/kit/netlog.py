@@ -2,8 +2,8 @@
 # log cannot be read.
 import json,sys,collections
 raw=open(sys.argv[1],errors='replace').read().rstrip()
-# A browser that was stopped leaves the end off: nothing missing, `}`, `]}`, or half a line more.
-for text in raw, raw+'}', raw.rstrip(',')+']}', raw.rpartition('\n')[0].rstrip().rstrip(',')+']}':
+# A browser that was stopped leaves the end off: nothing missing, `}`, `]}`, or half a line more (of the events, or of what follows them).
+for text in raw, raw+'}', raw.rstrip(',')+'}', raw.rstrip(',')+']}', raw.rpartition('\n')[0].rstrip().rstrip(',')+']}', raw.rpartition('\n')[0].rstrip().rstrip(',')+'}':
     try: d=json.loads(text); break
     except ValueError: pass
 else: print('the log cannot be read'); sys.exit(1)

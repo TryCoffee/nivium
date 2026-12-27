@@ -1516,6 +1516,7 @@ fn chord(shared: &Shared, view: ViewId, event: Option<&KeyEvent>) -> std::os::ra
         0x25 => Some(Named::ArrowLeft),
         0x27 => Some(Named::ArrowRight),
         0x72 => Some(Named::F3),
+        0x73 => Some(Named::F4),
         0x74 => Some(Named::F5),
         0x75 => Some(Named::F6),
         0x7a => Some(Named::F11),

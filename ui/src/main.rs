@@ -512,6 +512,8 @@ struct App {
     used: Option<window::Id>,
     /// Ctrl+Q: all windows close, one after the other.
     quitting: Option<QuitAll>,
+    /// Its windows are closing, for good: nothing counts any more but [`Message::Ended`].
+    ended: bool,
     /// The open tabs as the other computers were last told of them, as a hash.
     told: u64,
     /// The open tabs as they were last kept for the next start, likewise.
@@ -876,6 +878,8 @@ pub enum Message {
     CloseWindow,
     /// All pages of the closing window have let go of it.
     PagesGone,
+    /// The last windows have gone, and the engines in helper processes.
+    Ended,
     /// The user stays with a page that closing would have left.
     Stayed,
     /// All windows close.
@@ -957,6 +961,7 @@ pub enum Shortcut {
     Save,
     DevTools,
     FindNext(bool),
+    CloseWindow,
     Quit,
 }
 
@@ -995,7 +1000,7 @@ impl App {
             windows.push(vec![]);
         }
         shared.update = updates::known().filter(|_| shared.settings.check_updates);
-        let mut app = Self { windows: Default::default(), shared, used: None, quitting: None, told: 0, kept: 0 };
+        let mut app = Self { windows: Default::default(), shared, used: None, quitting: None, ended: false, told: 0, kept: 0 };
         let last = windows.len() - 1;
         let mut tasks: Vec<_> = app.shared.next_backdrop().into_iter().collect();
         for (i, tabs) in windows.into_iter().enumerate() {
@@ -1081,11 +1086,17 @@ impl App {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        if self.ended {
+            return if matches!(message, Message::Ended) { self.end() } else { Task::none() };
+        }
         let key = matches!(&message, Message::In(_, m) if matches!(**m, Message::Unclaimed { .. } | Message::KeyReleased(_) | Message::ModifiersChanged));
         let task = match message {
             Message::In(id, message) => self.in_window(id, *message),
             message => self.handle(message),
         };
+        if self.ended {
+            return task;
+        }
         let settled: Vec<_> = self.windows.values_mut().filter_map(|w| w.settle(&mut self.shared)).collect();
         let task = if settled.is_empty() { task } else { Task::batch(std::iter::once(task).chain(settled)) };
         if key {
@@ -1495,10 +1506,24 @@ impl App {
         if s.restart {
             updating::start_after_this();
         }
-        s.engines.close_all();
-        if let Some(c) = chromium::get() {
-            self.windows.keys().for_each(|id| c.detach(*id));
+        // The windows go at once: the user need not wait for the engines, Gecko above all, to put everything away.
+        self.ended = true;
+        let engines = s.engines.close_all();
+        for id in self.windows.keys() {
+            direct::forget(*id);
+            if let Some(c) = chromium::get() {
+                c.detach(*id);
+            }
         }
+        // (A task begins on this thread: waiting in it would keep the windows there.)
+        let (done, ended) = iced::futures::channel::oneshot::channel();
+        std::thread::spawn(move || done.send(engines()));
+        let ended = Task::perform(ended, |_| Message::Ended);
+        Task::batch(self.windows.keys().map(|id| window::close(*id)).chain([ended]))
+    }
+
+    /// Nothing is on screen any more.
+    fn end(&mut self) -> Task<Message> {
         #[cfg(target_os = "macos")]
         if chromium::get().is_some() {
             chromium::quit(Settings::load().clear_on_exit);
@@ -3541,7 +3566,7 @@ impl Browser {
                 app.save();
             }
             // The App's.
-            Message::In(..) | Message::NewWindow | Message::CloseWindow | Message::PagesGone | Message::Stayed | Message::Quit | Message::LessMotion(_) | Message::SystemDark(_) | Message::Minute | Message::Rest | Message::Scene(..) | Message::ScenePacked(..) | Message::SceneShown | Message::Backdrop(..) | Message::SyncNews(_) | Message::UpdateFound(_) | Message::GetUpdate | Message::Updating(_) | Message::Restart => {}
+            Message::In(..) | Message::NewWindow | Message::CloseWindow | Message::PagesGone | Message::Ended | Message::Stayed | Message::Quit | Message::LessMotion(_) | Message::SystemDark(_) | Message::Minute | Message::Rest | Message::Scene(..) | Message::ScenePacked(..) | Message::SceneShown | Message::Backdrop(..) | Message::SyncNews(_) | Message::UpdateFound(_) | Message::GetUpdate | Message::Updating(_) | Message::Restart => {}
             Message::GripPress => self.grip_held = Some(self.grip_at),
             Message::GripRelease => self.grip_held = None,
             Message::GripMove(at) => {
@@ -3581,6 +3606,7 @@ impl Browser {
             // These may concern other windows: they go through the App.
             Shortcut::NewWindow => return Task::done(Message::NewWindow),
             Shortcut::ReopenTab => return Task::done(Message::ReopenTab),
+            Shortcut::CloseWindow => return Task::done(Message::CloseWindow),
             Shortcut::Quit => return Task::done(Message::Quit),
             Shortcut::NewPrivateTab => Some(Message::NewTab { private: true }),
             Shortcut::CloseTab => Some(Message::CloseTab(self.tab().id)),
@@ -3794,7 +3820,8 @@ fn shortcuts(event: iced::Event, status: iced::event::Status, window: window::Id
             });
         }
         iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers: m, text, physical_key, repeat, .. }) => {
-            if let Some(s) = shortcut_for(&key, m) {
+            // Our own window closes without this: one request is enough.
+            if let Some(s) = shortcut_for(&key, m).filter(|s| !matches!(s, Shortcut::CloseWindow)) {
                 direct::pause();
                 return Some(Message::Shortcut(s));
             }
@@ -3879,6 +3906,9 @@ fn shortcut_for(key: &Key, m: keyboard::Modifiers) -> Option<Shortcut> {
         Key::Named(Named::PageUp) if ctrl => S::PreviousTab,
         Key::Named(Named::ArrowLeft) if m.alt() => S::Back,
         Key::Named(Named::ArrowRight) if m.alt() => S::Forward,
+        // Windows leaves these to the window with the keyboard, which may be a page's.
+        Key::Named(Named::F4) if cfg!(windows) && m.alt() && !ctrl => S::CloseWindow,
+        Key::Named(Named::F4) if cfg!(windows) && ctrl && !m.alt() => S::CloseTab,
         Key::Named(Named::F5) if ctrl => S::ReloadFresh,
         Key::Named(Named::F5) => S::Reload,
         Key::Named(Named::F3) => S::FindNext(!m.shift()),
@@ -3897,7 +3927,7 @@ mod tests {
     /// No engine runs: pages are only numbers here, and closing asks nobody.
     fn browser() -> App {
         let (events, _) = mpsc::unbounded();
-        App { windows: Default::default(), shared: Shared::new(Settings::default(), Engines::start(events)), used: None, quitting: None, told: 0, kept: 0 }
+        App { windows: Default::default(), shared: Shared::new(Settings::default(), Engines::start(events)), used: None, quitting: None, ended: false, told: 0, kept: 0 }
     }
 
     /// A window with private tabs (they leave no history behind) at these addresses, or a new tab.
@@ -3932,6 +3962,11 @@ mod tests {
         assert_eq!((back(M::ALT), back(M::empty()), back(M::ALT | M::COMMAND)), (cfg!(not(target_os = "macos")), false, true));
         assert_eq!(shortcut_for(&Key::Character("[".into()), M::COMMAND).is_some(), cfg!(target_os = "macos"));
         assert!(shortcut_for(&Key::Character("t".into()), M::COMMAND).is_some());
+        // Alt+F4 pressed in a page: on Windows it reaches nobody else.
+        let f4 = |held| shortcut_for(&Key::Named(Named::F4), held);
+        assert_eq!(matches!(f4(M::ALT), Some(Shortcut::CloseWindow)), cfg!(windows));
+        assert_eq!(matches!(f4(M::CTRL), Some(Shortcut::CloseTab)), cfg!(windows));
+        assert!(f4(M::empty()).is_none());
     }
 
     #[test]

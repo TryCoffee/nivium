@@ -393,13 +393,14 @@ mod chords {
     use iced::keyboard::{Key, Modifiers, key::Named};
 
     /// By their names on pages. The rest are single signs.
-    const NAMED: [(&str, Named); 10] = [
+    const NAMED: [(&str, Named); 11] = [
         ("Tab", Named::Tab),
         ("PageUp", Named::PageUp),
         ("PageDown", Named::PageDown),
         ("ArrowLeft", Named::ArrowLeft),
         ("ArrowRight", Named::ArrowRight),
         ("F3", Named::F3),
+        ("F4", Named::F4),
         ("F5", Named::F5),
         ("F6", Named::F6),
         ("F11", Named::F11),
@@ -892,12 +893,11 @@ impl Remotes {
 
     /// Ends the helpers; returns when they are gone: they save cookies and the like as they go, and
     /// their data may be deleted next.
-    pub fn quit(&mut self) {
+    /// What is returned waits until they have ended.
+    pub fn quit(&mut self) -> impl FnOnce() + Send + 'static {
         let mut helpers: Vec<Helper> = self.helpers.drain().map(|(_, h)| h).chain(self.resting.take()).collect();
         helpers.iter().for_each(|h| h.send(&ToHelper::Quit));
         let patience = Instant::now() + Duration::from_secs(3);
-        for helper in &mut helpers {
-            helper.wait(patience);
-        }
+        move || helpers.iter_mut().for_each(|h| h.wait(patience))
     }
 }

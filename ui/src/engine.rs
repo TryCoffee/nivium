@@ -518,12 +518,12 @@ impl Engines {
         self.chromium.is_some()
     }
 
-    /// Closes every view; the engines finish on their own threads.
-    pub fn close_all(&mut self) {
+    /// Closes every view. What is returned waits for the engines in helper processes.
+    pub fn close_all(&mut self) -> impl FnOnce() + Send + 'static {
         for view in self.views.keys().copied().collect::<Vec<_>>() {
             self.send(view, Command::Close);
         }
-        self.remotes.quit();
+        self.remotes.quit()
     }
 
     pub fn cancel_download(&mut self, id: u64) {
