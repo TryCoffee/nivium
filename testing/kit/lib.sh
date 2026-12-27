@@ -194,8 +194,8 @@ password_in() {
   go $2 $1 "served 15 /login.html; wait 2500; move 260 160; click; wait 300; type me@test.pl; move 260 210; click; wait 300; type hunter2!; key 28; wait 2500; shot @/keep.raw; move 352 219; click; wait 2500; ctrl 38; wait 300; type $U/login.html; key 28; wait 3000; move 260 160; click; wait 1200; shot @/offer.raw; move 300 225; click; wait 800; key 28; wait 3000; ctrl 16; gone 8" $U/login.html
   check "$3password saved and filled" "$(count 'form sent me@test.pl / hunter2!')" 2
   check "$3password file sealed" "$(grep -c hunter "$WORK/data-$2/browser/passwords")" 0
-  # A new one made up; then the first page zoomed: the list is under the field all the same.
-  go $2 $1 "served 15 /signup.html; wait 1500; move 260 160; click; wait 300; type new@test.pl; move 260 210; click; wait 900; tap 0 90 1280 400 Use a strong password; wait 700; key 28; wait 2000; ctrl 38; wait 300; type $U/login.html; key 28; wait 2000; ctrl 13; wait 300; ctrl 13; wait 300; ctrl 13; wait 900; move 260 185; click; wait 1000; move 300 228; click; wait 700; key 28; wait 2000; ctrl 16; gone 8" $U/signup.html
+  # A new one made up, not kept; then the first page zoomed: the list is under the field all the same.
+  go $2 $1 "served 15 /signup.html; wait 1500; move 260 160; click; wait 300; type new@test.pl; move 260 210; click; wait 900; tap 0 90 1280 400 Use a strong password; wait 700; key 28; wait 2000; move 367 128; click; wait 300; ctrl 38; wait 300; type $U/login.html; key 28; wait 2000; ctrl 13; wait 300; ctrl 13; wait 300; ctrl 13; wait 900; move 260 185; click; wait 1000; move 300 228; click; wait 700; key 28; wait 2000; ctrl 16; gone 8" $U/signup.html
   check "$3a password made up, the same in both fields" "$(grep -a 'signed up' "$WORK/log")" "signed up new@test.pl, 20 letters, the same again"
   check "$3filled in a zoomed page" "$(count 'form sent me@test.pl / hunter2!')" 1
 }

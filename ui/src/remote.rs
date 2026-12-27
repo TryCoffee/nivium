@@ -227,7 +227,7 @@ fn gecko(program: &Path, private: bool, lists: &Path, temp: &Path) -> std::io::R
     let profile = if private { temp.to_owned() } else { data_dir(EngineKind::Gecko) }.join("profile");
     std::fs::create_dir_all(&profile)?;
     if private {
-        std::fs::write(profile.join("user.js"), "user_pref(\"browser.cache.disk.enable\", false);\n")?;
+        std::fs::write(profile.join("user.js"), "user_pref(\"browser.privatebrowsing.autostart\", true);\n")?;
     }
     let mut command = crate::downloads::program(program);
     command.arg("-app").arg(program.with_file_name("nivium").join("application.ini")).arg("-profile").arg(profile);

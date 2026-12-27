@@ -4,7 +4,7 @@ here=$(cd "$(dirname "$0")" && pwd -P)
 [ $# -ge 4 ] || { echo "This is a part of the browser, which starts it by itself." >&2; exit 2; }
 if [ "$1" = --private ]; then own=$3; else own=$1; fi
 mkdir -p "$own/profile" || exit 3
-if [ "$1" = --private ]; then echo 'user_pref("browser.cache.disk.enable", false);' > "$own/profile/user.js"; fi
+if [ "$1" = --private ]; then echo 'user_pref("browser.privatebrowsing.autostart", true);' > "$own/profile/user.js"; fi
 export NIVIUM_LISTS="$2"
 export MOZ_REMOTE_SETTINGS_DEVTOOLS=1 MOZ_CRASHREPORTER_DISABLE=1 MOZ_LEGACY_PROFILES=1 MOZ_ALLOW_DOWNGRADE=1
 ulimit -c 0

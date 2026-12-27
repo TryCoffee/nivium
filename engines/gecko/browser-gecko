@@ -5,8 +5,8 @@ here=$(dirname "$(readlink -f "$0")")
 [ $# -ge 4 ] || { echo "This is a part of the browser, which starts it by itself." >&2; exit 2; }
 if [ "$1" = --private ]; then own=$3; else own=$1; fi
 mkdir -p "$own/profile" "$own/config" || exit 3
-# Private tabs: all storage is in memory and gone with this process (TEMP_DIR); a cache there would only take it twice.
-[ "$1" != --private ] || echo 'user_pref("browser.cache.disk.enable", false);' > "$own/profile/user.js"
+# Private tabs: Firefox's own private mode keeps cookies and what sites store in memory. The folder goes with the process.
+[ "$1" != --private ] || echo 'user_pref("browser.privatebrowsing.autostart", true);' > "$own/profile/user.js"
 # It would make a folder among the user's settings, which it may not. Of those it needs only how fonts are drawn.
 ln -sfn "${XDG_CONFIG_HOME:-$HOME/.config}/fontconfig" "$own/config/fontconfig"
 export XDG_CONFIG_HOME="$own/config"

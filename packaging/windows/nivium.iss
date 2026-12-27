@@ -28,6 +28,8 @@ UninstallDisplayIcon={app}\Nivium.exe
 UninstallDisplayName=Nivium
 Compression=lzma2/max
 SolidCompression=yes
+LZMAUseSeparateProcess=yes
+LZMANumBlockThreads=4
 WizardStyle=modern
 ShowLanguageDialog=no
 ; An update ends the running browser, which keeps its tabs for the next start. "force" is for its page processes: they
