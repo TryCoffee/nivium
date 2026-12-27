@@ -142,6 +142,8 @@ struct View {
     page: String,
     /// The page wanted to play something protected and was told "no".
     protected: bool,
+    /// It has given its memory back.
+    asleep: bool,
 }
 
 impl Shared {
@@ -262,7 +264,7 @@ wrap_app! {
             let off = OFF.iter().copied().chain((!off.is_empty()).then_some(off.as_str())).collect::<Vec<_>>().join(",");
             cl.append_switch_with_value(Some(&"disable-features".into()), Some(&off.as_str().into()));
             let on = CefString::from(&cl.switch_value(Some(&"enable-features".into()))).to_string();
-            let on = [LENS, on.as_str()].into_iter().filter(|f| !f.is_empty()).collect::<Vec<_>>().join(",");
+            let on = [LENS, "WebContentsDiscard", on.as_str()].into_iter().filter(|f| !f.is_empty()).collect::<Vec<_>>().join(",");
             cl.append_switch_with_value(Some(&"enable-features".into()), Some(&on.as_str().into()));
         }
 
@@ -738,6 +740,11 @@ wrap_task! {
 fn on_ui(f: impl FnOnce() + Send + 'static) {
     let f: Box<dyn FnOnce() + Send> = Box::new(f);
     post_task(ThreadId::UI, Some(&mut Run::new(Arc::new(Mutex::new(Some(f))))));
+}
+
+/// Something that only our own build of CEF can do (`engines/cef/fingerprint.patch`: `SleepPage`); whether it did.
+fn patched(browser: &Browser, what: &str) -> bool {
+    browser.host().is_some_and(|h| h.execute_dev_tools_method(0, Some(&what.into()), None) == -100)
 }
 
 // ---------------------------------------------------------------- requests: tracker blocking
@@ -1789,6 +1796,16 @@ impl Chromium {
 
     pub fn send(&self, view: ViewId, command: Command) {
         let comp = |m| self.compositor.send(m);
+        if let Command::Visible(Some(_)) = &command {
+            let mut views = self.shared.views.lock().unwrap();
+            let asleep = views.get_mut(&view).and_then(|v| std::mem::take(&mut v.asleep).then(|| v.browser.clone())?);
+            drop(views);
+            if let Some(browser) = asleep {
+                on_ui(move || {
+                    patched(&browser, "Nivium.wake");
+                });
+            }
+        }
         if self.compose(view, &command) {
             return;
         }
@@ -1884,6 +1901,18 @@ impl Chromium {
             }),
             Command::ReloadFresh => browser.reload_ignore_cache(),
             Command::Stop => browser.stop_load(),
+            Command::Sleep if self.shared.downloading(view) => {}
+            Command::Sleep => {
+                let shared = self.shared.clone();
+                on_ui(move || {
+                    if patched(&browser, "Nivium.sleep") {
+                        if let Some(v) = shared.views.lock().unwrap().get_mut(&view) {
+                            v.asleep = true;
+                        }
+                        shared.send(view, Event::Slept);
+                    }
+                });
+            }
             Command::Print | Command::Save | Command::DevTools => on_ui(move || {
                 // Chromium's own command (IDC_SAVE_PAGE): it asks where, through `asks.rs`.
                 const SAVE: i32 = 35004;

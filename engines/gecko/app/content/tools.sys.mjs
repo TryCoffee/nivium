@@ -50,6 +50,10 @@ export function toggle(view) {
   (lazy.tools.hasToolboxForTab(tab) ? lazy.tools.closeToolboxForTab(tab) : lazy.tools.showToolboxForTab(tab)).catch(failed);
 }
 
+export function open(view) {
+  return !!view.toolsTab && lazy.tools.hasToolboxForTab(view.toolsTab);
+}
+
 /** Shows an element of the page in them, named by ContentDOMReference. */
 export function inspect(view, element) {
   lazy.tools.inspectNode(tabOf(view), element, ChromeUtils.now()).catch(failed);

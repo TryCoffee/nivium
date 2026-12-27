@@ -130,6 +130,9 @@ function receive(message) {
         tabs.shown(view);
       }
       break;
+    case "Sleep":
+      view.sleep();
+      break;
     case "Window":
       // An extension's own window stays one for it.
       view.group = view.apart ? view.group : value[1];

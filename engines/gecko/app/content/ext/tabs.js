@@ -232,7 +232,9 @@ this.tabs = class extends ExtensionAPIPersistent {
 
         // Nothing to do, and nothing lost.
         async warmup() {},
-        async discard() {},
+        async discard(ids) {
+          await Promise.all([].concat(ids).map(id => tabTracker.getTab(id).sleep()));
+        },
         async move(ids) {
           return [].concat(ids).map(id => tabManager.get(id).convert());
         },

@@ -23,6 +23,9 @@ pub enum ToHelper {
     // What the browser asks only of helpers that can do it (Gecko's): from here ...
     ReloadFresh(u64),
     Stop(u64),
+    /// The page gives its memory back, if nothing is lost by that: a [`FromHelper::Slept`] tells. It comes back as soon as
+    /// it is visible.
+    Sleep(u64),
     Mute(u64, bool),
     ExitFullscreen(u64),
     /// Searches in the page; answered by [`FromHelper::Found`].
@@ -178,6 +181,8 @@ pub enum FromHelper {
     Permissions { view: u64, list: Vec<(Wish, bool)> },
     /// The page uses the camera or the microphone.
     Recording(u64, bool),
+    /// See [`ToHelper::Sleep`].
+    Slept(u64),
     /// A page's or an extension's notification. `site`: where it is from, empty for an extension; `icon`: a PNG,
     /// hexadecimal, or nothing; `stays`: until the user closes it.
     Notify { id: u64, site: String, title: String, text: String, icon: String, silent: bool, stays: bool },

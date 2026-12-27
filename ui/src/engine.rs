@@ -268,6 +268,9 @@ pub enum Command {
     StopFind,
     /// Shown in this window of ours, or hidden: hidden views may throttle or sleep.
     Visible(Option<iced::window::Id>),
+    /// Nobody has looked at the page for long: it gives its memory back, if nothing is lost by that ([`Event::Slept`]).
+    /// It comes back when it is shown, or loaded again.
+    Sleep,
     /// The user clicked outside the page: its dropdowns and menus close.
     DismissPopups,
     /// Stay with the page there is.
@@ -401,6 +404,8 @@ pub enum Event {
     Ended { update: bool },
     /// The page uses the camera, the microphone or the screen right now, or has stopped.
     Recording(bool),
+    /// See [`Command::Sleep`].
+    Slept,
     /// What protected media needs is being downloaded for the page, or no longer.
     Fetching(bool),
     /// What the page's site has been given (`true`) or refused.

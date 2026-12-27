@@ -228,7 +228,7 @@ export function register(tell) {
       esModuleURI: `${HERE}page.sys.mjs`,
       events: {
         DOMContentLoaded: {}, DOMLinkAdded: {}, DOMLinkChanged: {}, pageshow: {},
-        chromelinkclick: { capture: true, ...system }, contextmenu: system,
+        chromelinkclick: { capture: true, ...system }, contextmenu: system, input: { capture: true, ...system },
       },
     },
   });

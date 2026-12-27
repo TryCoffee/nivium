@@ -540,6 +540,7 @@ fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe
         FromHelper::Fetching(v, on) => (v, Event::Fetching(on)),
         FromHelper::Permissions { view, list } => (view, Event::Permissions(list.into_iter().map(|(w, given)| (permission(w), given)).collect())),
         FromHelper::Recording(v, on) => (v, Event::Recording(on)),
+        FromHelper::Slept(v) => (v, Event::Slept),
         #[cfg(target_os = "linux")]
         FromHelper::Notify { id, site, title, text, icon, silent, stays } => {
             let to = to.clone();
@@ -813,6 +814,7 @@ impl Remotes {
             Command::ReloadFresh if gecko => ToHelper::ReloadFresh(v),
             Command::ReloadFresh => ToHelper::Reload(v),
             Command::Stop if gecko => ToHelper::Stop(v),
+            Command::Sleep if gecko => ToHelper::Sleep(v),
             Command::Mute(on) if gecko => ToHelper::Mute(v, on),
             Command::ExitFullscreen if gecko => ToHelper::ExitFullscreen(v),
             Command::Find { query, forward } if gecko => ToHelper::Find { view: v, query, forward },

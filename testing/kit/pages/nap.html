@@ -1,0 +1,11 @@
+<!doctype html><meta charset=utf-8><title>nap</title><style>body{font:24px sans-serif;margin:0;height:9000px;background:linear-gradient(#cfe,#36c)}div{position:sticky;top:0;padding:30px}input{font:inherit}</style>
+<div><b id=n></b> <input id=i size=20></div><script>
+// For sleep.sh: says that it lives, twice a second, and as it comes, whether it is where it was. Keys: n goes to B, s makes
+// a sound, o objects to being closed, t changes its title all the time, i goes into the field.
+const me=location.search.slice(1)||'0',tell=t=>navigator.sendBeacon('/log',`nap ${me} ${t}`);const name={A:'Apple',B:'Banana',C:'Cherry'}[me]||me;document.title=name;n.textContent=me
+sessionStorage.kept??=me;setInterval(()=>tell('beat'),500);let y=0;onscroll=()=>{clearTimeout(y);y=setTimeout(()=>tell('scrolled'),150)};document.onvisibilitychange=()=>tell(document.visibilityState)
+onload=()=>setTimeout(()=>tell(`there, ${scrollY>100?'below':'at the top'}, ${history.length} pages, kept ${sessionStorage.kept}, field ${i.value||'empty'}`),700)
+onkeydown=e=>{if(e.target==i||e.ctrlKey)return;({n:()=>location='?B',i:()=>{e.preventDefault();i.focus()},o:()=>onbeforeunload=e=>e.preventDefault(),t:()=>setInterval(()=>document.title=name+' '+Date.now()%97,700),
+ s:()=>{const n=16000,b=new DataView(new ArrayBuffer(44+n)),w=(p,s)=>[...s].forEach((c,i)=>b.setUint8(p+i,c.charCodeAt()));w(0,'RIFF');b.setUint32(4,36+n,1);w(8,'WAVEfmt ');b.setUint32(16,16,1);b.setUint16(20,1,1);b.setUint16(22,1,1);b.setUint32(24,8000,1);b.setUint32(28,16000,1);b.setUint16(32,2,1);b.setUint16(34,16,1);w(36,'data');b.setUint32(40,n,1);
+  for(let i=0;i<n/2;i++)b.setInt16(44+2*i,9000*Math.sin(i/3),1);const a=new Audio(URL.createObjectURL(new Blob([b],{type:'audio/wav'})));a.loop=true;a.play().then(()=>setTimeout(()=>tell('sound '+(a.currentTime>.2?'plays':'stands')),900),e=>tell('sound '+e))}})[e.key]?.();tell('key '+e.key)}
+</script>

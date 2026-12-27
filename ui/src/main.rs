@@ -40,6 +40,7 @@ mod profile;
 mod remote;
 mod settings;
 mod site;
+mod sleep;
 mod style;
 mod sync;
 mod updates;
@@ -328,6 +329,11 @@ pub struct Tab {
     pub private: bool,
     /// The engine view, once the tab has shown a web page.
     pub view: Option<ViewId>,
+    /// Its page is not loaded: it has given its memory back, or not been loaded since the browser started (then there is
+    /// no view either). It loads when the tab is shown.
+    pub asleep: bool,
+    /// When it was last on screen, or refused to sleep.
+    idle: Instant,
     pub engine: EngineKind,
     pub url: String,
     /// The address as the address bar shows it.
@@ -408,6 +414,13 @@ impl Tab {
     /// What its page wants to know from the user right now.
     pub fn question(&self) -> Option<&engine::Ask> {
         self.asks.iter().find(|a| !a.quiet)
+    }
+
+    /// Whether its page may be unloaded now, as far as the browser knows, after so long without a look.
+    fn may_sleep(&self, after: Duration) -> bool {
+        let still = self.page == Page::Web && self.view.is_some() && !self.asleep && !self.pinned && self.progress.is_none();
+        let quiet = self.dialog.is_none() && self.asks.iter().all(|a| a.quiet) && !self.recording && !self.fetching;
+        still && quiet && !self.leaving && self.crashed.is_none() && self.plain.is_none() && self.idle.elapsed() >= after
     }
 
     /// Just opened: what it shows arrives.
@@ -767,6 +780,8 @@ pub enum Message {
     HideTop(String),
     /// A minute has passed while the start page is shown.
     Minute,
+    /// Time to look for tabs that nobody has looked at for long.
+    Rest,
     ForgetVisit(String),
     ForgetHistory,
     /// A saved login picked under a login field; `None`: a new password.
@@ -860,6 +875,7 @@ pub enum SettingChange {
     ForeignCookies(bool),
     HttpsOnly(bool),
     ResistFingerprinting(bool),
+    SleepAfter(f32),
     Drm(bool),
     ClearOnExit(bool),
     Theme(ThemeChoice),
@@ -1088,8 +1104,8 @@ impl App {
         }
         let mut hash = std::hash::DefaultHasher::new();
         for w in self.windows.values() {
-            for t in w.tabs.iter().filter(|t| t.kept()) {
-                (&t.url, std::mem::discriminant(&t.engine), t.pinned).hash(&mut hash);
+            for (i, t) in w.tabs.iter().enumerate().filter(|(_, t)| t.kept()) {
+                (&t.url, std::mem::discriminant(&t.engine), t.pinned, i == w.active).hash(&mut hash);
             }
             hash.write_u8(0);
         }
@@ -1208,6 +1224,11 @@ impl App {
             Message::SystemDark(dark) => {
                 self.shared.system_dark = dark;
                 self.shared.configure_engines();
+            }
+            Message::Rest => {
+                if let Some(after) = sleep::after(self.shared.settings.sleep_after) {
+                    self.windows.values_mut().for_each(|w| w.rest(&mut self.shared, after));
+                }
             }
             Message::Scene(scene, picture) => {
                 let s = &mut self.shared;
@@ -1448,6 +1469,10 @@ impl App {
         Subscription::batch([
             if clock { Subscription::run(clock::minutes).map(|_| Message::Minute) } else { Subscription::none() },
             Subscription::run(engine_events),
+            match (Duration::try_from_secs_f32(self.shared.settings.sleep_after * 60.0), self.windows.values().any(Browser::has_idle)) {
+                (Ok(after), true) if !after.is_zero() => Subscription::run_with(after.as_secs(), sleep::rounds).map(|()| Message::Rest),
+                _ => Subscription::none(),
+            },
             // Off: not a single request.
             if self.shared.settings.check_updates { Subscription::run(updates::watch).map(Message::UpdateFound) } else { Subscription::none() },
             Subscription::run(less_motion).map(Message::LessMotion),
@@ -1724,13 +1749,55 @@ impl Browser {
     /// Its first tabs: these, kept from before, then a new one (with this address) if there is none or an
     /// address is given.
     fn fill(&mut self, app: &mut Shared, kept: Vec<session::Saved>, url: Option<String>) {
+        // They load when they are shown.
+        let active = kept.iter().position(|t| t.active).or(kept.len().checked_sub(1));
         for saved in kept {
-            let _ = self.new_tab(app, false, None);
-            self.tab_mut().pinned = saved.pinned;
-            self.load(app, self.active, saved.url, saved.engine);
+            let mut tab = self.empty_tab(app, false);
+            tab.moves_to(&saved.url, &app.settings.site_zoom);
+            (tab.title, tab.icon) = places::known(&saved.url);
+            (tab.page, tab.asleep, tab.pinned, tab.engine) = (Page::Web, true, saved.pinned, saved.engine);
+            (tab.shown, tab.url) = (address::display(&saved.url), saved.url);
+            self.tabs.push(tab);
         }
+        // Without loading what a new tab covers at once.
+        self.active = active.unwrap_or(self.active);
         if self.tabs.is_empty() || url.is_some() {
             let _ = self.new_tab(app, false, url);
+        } else if active.is_some() {
+            self.select(app, self.active);
+            self.wake(app);
+        }
+    }
+
+    /// Loads the page of the tab on screen, if it is not loaded.
+    fn wake(&mut self, app: &mut Shared) {
+        let active = self.active;
+        // While a window closes, its tabs are on screen one after the other.
+        let Some(tab) = self.tabs.get_mut(active).filter(|t| t.asleep && self.quitting.is_none()) else { return };
+        tab.asleep = false;
+        if let Some(view) = tab.view {
+            // Its engine has it, and loads it.
+            app.engines.send(view, Command::Visible(Some(self.id)));
+            return;
+        }
+        let (url, engine, title) = (tab.url.clone(), tab.engine, tab.title.clone());
+        self.load_now(app, active, url, engine);
+        self.tabs[active].title = title;
+    }
+
+    /// Whether it has tabs that may sleep some time.
+    fn has_idle(&self) -> bool {
+        self.tabs.iter().enumerate().any(|(i, t)| i != self.active && t.view.is_some() && !t.asleep && !t.pinned)
+    }
+
+    /// Lets the tabs sleep that nobody has looked at for so long.
+    fn rest(&mut self, app: &mut Shared, after: Duration) {
+        for (i, tab) in self.tabs.iter_mut().enumerate() {
+            if i != self.active && let Some(view) = tab.view.filter(|_| tab.may_sleep(after)) {
+                // If its page does not want to: again after the same time.
+                tab.idle = Instant::now();
+                app.engines.send(view, Command::Sleep);
+            }
         }
     }
 
@@ -1913,6 +1980,8 @@ impl Browser {
             page: Page::NewTab,
             private,
             view: None,
+            asleep: false,
+            idle: Instant::now(),
             engine: app.engine_for("", None),
             url: String::new(),
             shown: String::new(),
@@ -2015,6 +2084,9 @@ impl Browser {
             && index != self.active
         {
             app.engines.send(view, Command::Visible(None));
+        }
+        if let Some(left) = self.tabs.get_mut(self.active) {
+            left.idle = Instant::now();
         }
         self.active = index.min(self.tabs.len() - 1);
         if let Some(view) = self.tab().view {
@@ -2172,7 +2244,8 @@ impl Browser {
     }
 
     fn open_tabs(&self) -> Vec<session::Saved> {
-        self.tabs.iter().filter(|t| t.kept()).map(|t| session::Saved { url: t.url.clone(), engine: t.engine, pinned: t.pinned }).collect()
+        let kept = self.tabs.iter().enumerate().filter(|(_, t)| t.kept());
+        kept.map(|(i, t)| session::Saved { url: t.url.clone(), engine: t.engine, pinned: t.pinned, active: i == self.active }).collect()
     }
 
     /// Loads an address in the active tab, in the engine its site asks for.
@@ -2221,6 +2294,9 @@ impl Browser {
             tab.cursor = iced::mouse::Interaction::Idle;
             let view = app.engines.open(engine, tab.private);
             tab.view = Some(view);
+            if tab.muted {
+                app.engines.send(view, Command::Mute(true));
+            }
             if !shown {
                 // A tab on screen tells its size itself.
                 let [width, height] = [self.page_size.0, self.page_size.1].map(|v| (v * self.scale).round() as u32);
@@ -2229,7 +2305,7 @@ impl Browser {
                 }
             }
         }
-        tab.page = Page::Web;
+        (tab.page, tab.asleep) = (Page::Web, false);
         let zooms = tab.moves_to(&url, &app.settings.site_zoom);
         tab.url = url.clone();
         tab.shown = address::display(&url);
@@ -2330,6 +2406,7 @@ impl Browser {
     /// After every message: what this window's page may get directly, and what lies over it. What is left to do
     /// where a page has just got the keyboard.
     fn settle(&mut self, app: &mut Shared) -> Option<Task<Message>> {
+        self.wake(app);
         // Open as long as something is done with them, wherever the pointer goes meanwhile.
         let busy = self.dragging.is_some() || self.tab_menu.is_some() || direct::RESIZING.load(std::sync::atomic::Ordering::Relaxed);
         self.side_open = app.settings.side_tabs && app.settings.side_slim && !self.fullscreen && (self.side_hovered || self.side_open && busy);
@@ -2447,6 +2524,8 @@ impl Browser {
                     // One that closes loads an empty page last.
                     EngineEvent::Progress(p) => tab.progress = p.filter(|_| !tab.leaving),
                     EngineEvent::Connection(c) => tab.connection = c,
+                    // One that is on screen again meanwhile wakes at once (`settle`).
+                    EngineEvent::Slept => tab.asleep = true,
                     EngineEvent::Unused(key) => {
                         return self.handle(app, match key {
                             engine::PageKey::Print => Message::Print,
@@ -2758,7 +2837,11 @@ impl Browser {
                 let Some(i) = self.tabs.iter().position(|t| t.id == id) else { return Task::none() };
                 match action {
                     TabAction::Reload => {
-                        if let Some(view) = self.tabs[i].view {
+                        let tab = &mut self.tabs[i];
+                        if std::mem::take(&mut tab.asleep) && tab.view.is_none() {
+                            let (url, engine) = (tab.url.clone(), tab.engine);
+                            self.load_now(app, i, url, engine);
+                        } else if let Some(view) = tab.view {
                             app.engines.send(view, Command::Reload);
                         }
                     }
@@ -3368,6 +3451,7 @@ impl Browser {
                     SettingChange::SideSlim(on) => s.side_slim = on,
                     SettingChange::SearchSuggestions(on) => s.search_suggestions = on,
                     SettingChange::RestoreTabs(on) => s.restore_tabs = on,
+                    SettingChange::SleepAfter(minutes) => s.sleep_after = minutes,
                     SettingChange::CheckUpdates(on) => {
                         s.check_updates = on;
                         // Off: no word of it any more, either.
@@ -3405,7 +3489,7 @@ impl Browser {
                 app.save();
             }
             // The App's.
-            Message::In(..) | Message::NewWindow | Message::CloseWindow | Message::PagesGone | Message::Stayed | Message::Quit | Message::LessMotion(_) | Message::SystemDark(_) | Message::Minute | Message::Scene(..) | Message::SceneShown | Message::Backdrop(..) | Message::SyncNews(_) | Message::UpdateFound(_) | Message::GetUpdate | Message::Updating(_) | Message::Restart => {}
+            Message::In(..) | Message::NewWindow | Message::CloseWindow | Message::PagesGone | Message::Stayed | Message::Quit | Message::LessMotion(_) | Message::SystemDark(_) | Message::Minute | Message::Rest | Message::Scene(..) | Message::SceneShown | Message::Backdrop(..) | Message::SyncNews(_) | Message::UpdateFound(_) | Message::GetUpdate | Message::Updating(_) | Message::Restart => {}
             Message::GripPress => self.grip_held = Some(self.grip_at),
             Message::GripRelease => self.grip_held = None,
             Message::GripMove(at) => {
@@ -3813,6 +3897,28 @@ mod tests {
         let last = app.windows[&a].tab().id;
         send(&mut app, a, Message::TabAction(last, TabAction::NewWindow));
         assert_eq!((app.windows.len(), app.windows[&a].tabs.len()), (2, 1));
+    }
+
+    #[test]
+    fn kept_tabs_load_when_they_are_shown() {
+        let mut app = browser();
+        let saved = |url: &str, active| session::Saved { url: url.into(), engine: EngineKind::Chromium, pinned: false, active };
+        let kept = vec![saved("https://a.example/", false), saved("https://b.example/", true), saved("https://c.example/", false)];
+        let _ = app.open_window(FIRST_SIZE, move |w, shared| w.fill(shared, kept, None));
+        let a = app.used.unwrap();
+        let loaded = |app: &App| app.windows[&a].tabs.iter().map(|t| t.view.is_some() && !t.asleep).collect::<Vec<_>>();
+        assert_eq!((app.windows[&a].active, loaded(&app)), (1, vec![false, true, false]));
+        assert_eq!(app.windows[&a].open_tabs().iter().map(|t| t.active).collect::<Vec<_>>(), [false, true, false]);
+        // Reloaded from its menu: without being shown.
+        let first = app.windows[&a].tabs[0].id;
+        send(&mut app, a, Message::TabAction(first, TabAction::Reload));
+        assert_eq!((app.windows[&a].active, loaded(&app)), (1, vec![true, true, false]));
+        // One that sleeps wakes when it is shown, with the view it had.
+        let view = app.windows[&a].tabs[0].view.unwrap();
+        let _ = app.update(Message::Engine(view, EngineEvent::Slept));
+        assert_eq!(loaded(&app), [false, true, false]);
+        send(&mut app, a, Message::TabPress(first));
+        assert_eq!((app.windows[&a].tab().view, loaded(&app)), (Some(view), vec![true, true, false]));
     }
 
     #[test]

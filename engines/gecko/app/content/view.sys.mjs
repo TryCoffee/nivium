@@ -6,6 +6,7 @@ import * as fullscreen from "chrome://nivium/content/fullscreen.sys.mjs";
 import * as media from "chrome://nivium/content/media.sys.mjs";
 import { copyOf } from "chrome://nivium/content/print.sys.mjs";
 import * as rules from "chrome://nivium/content/rules.sys.mjs";
+import * as sleep from "chrome://nivium/content/sleep.sys.mjs";
 import * as tools from "chrome://nivium/content/tools.sys.mjs";
 
 const { STATE_START, STATE_STOP, STATE_IS_NETWORK, STATE_BLOCKED_TRACKING_CONTENT, LOCATION_CHANGE_ERROR_PAGE } = Ci.nsIWebProgressListener;
@@ -64,6 +65,11 @@ export class View {
   #touched = -Infinity;
   #recording = new Set();
   #closed = false;
+  /// When the page came; its title or icon has changed since, while nobody saw it.
+  #since = 0;
+  #lively = false;
+  /// While its page sleeps: what brings it back.
+  #rest = null;
   #input = null;
   #lent = null;
   #place = null;
@@ -86,6 +92,9 @@ export class View {
   navigate(url) {
     this.#wanted = url;
     [this.#going, this.#told] = [true, url];
+    if (this.#rest) {
+      this.wake(false);
+    }
     if (this.browser) {
       this.#load();
     } else if (!this.window) {
@@ -155,8 +164,61 @@ export class View {
     this.browser.fixupAndLoadURIString(url, { triggeringPrincipal: system });
   }
 
+  get asleep() {
+    return !!this.#rest;
+  }
+
+  /** Something here would be lost, or missed, if the page went. */
+  get #busy() {
+    const { browser } = this;
+    if (!browser?.isRemoteBrowser || browser.crashed || this.#visible || this.#going || this.reloading || this.#progress !== null) {
+      return true;
+    }
+    if (this.audible || this.#recording.size || this.#waiting.size || this.#lively || this.popup || tools.open(this)) {
+      return true;
+    }
+    const page = browser.browsingContext.currentWindowGlobal;
+    return !/^(https?|file):/.test(this.url) || !page || page.hasActivePeerConnections?.() || browser.documentContentType === "application/pdf"
+      // The user has used it, and it would ask them whether to leave.
+      || (browser.hasBeforeUnload && this.#touched > this.#since)
+      || Services.perms.testExactPermissionFromPrincipal(browser.contentPrincipal, "desktop-notification") === Services.perms.ALLOW_ACTION;
+  }
+
+  /** Nobody has looked at it for long: the page gives its memory back, if nothing is lost by that. */
+  async sleep() {
+    const { browser } = this;
+    const kept = this.asleep || this.#busy ? null : await sleep.keep(browser).catch(e => console.error("gecko: sleep:", e));
+    if (kept && this.browser === browser && !this.#busy) {
+      const { currentURI, documentURI, contentTitle, contentPrincipal } = browser;
+      this.#rest = kept;
+      browser.remove();
+      // Extensions still ask it for these.
+      for (const [name, value] of Object.entries({ currentURI, documentURI, contentTitle, contentPrincipal, isRemoteBrowser: false, webProgress: null })) {
+        Object.defineProperty(browser, name, { value, configurable: true });
+      }
+      tabs.emit("changed", this, "discarded");
+      tell("Slept", this.id);
+    }
+  }
+
+  /** It is there again, where it was. `load`: not if it goes elsewhere at once. */
+  wake(load = true) {
+    const kept = this.#rest;
+    if (!kept) {
+      return;
+    }
+    this.#rest = null;
+    this.#renew(true);
+    sleep.bring(this.browser, kept, load);
+    tabs.emit("changed", this, "discarded");
+  }
+
   /** `fresh`: nothing kept from before is used. */
   reload(fresh) {
+    if (this.#rest) {
+      this.wake();
+      return;
+    }
     // Until the page has answered whether it may go.
     this.reloading = true;
     this.window?.setTimeout(() => (this.reloading = false), 1000);
@@ -184,7 +246,7 @@ export class View {
   }
 
   get mayObject() {
-    return !!this.browser && !this.browser.crashed && this.browser.hasBeforeUnload;
+    return !!this.browser && !this.#rest && !this.browser.crashed && this.browser.hasBeforeUnload;
   }
 
   /** Tells when the page may go: at once, or once the user agrees to leave what is not saved. */
@@ -245,7 +307,7 @@ export class View {
 
   zoom(zoom) {
     this.#zoom = zoom;
-    if (this.browser?.browsingContext) {
+    if (this.browser?.browsingContext && !this.#rest) {
       this.browser.fullZoom = zoom;
     }
   }
@@ -264,6 +326,8 @@ export class View {
     this.#visible = on;
     if (on) {
       this.seen = Date.now();
+      this.#lively = false;
+      this.wake();
     }
     if (!on) {
       this.popup?.close();
@@ -428,7 +492,8 @@ export class View {
     }
   }
 
-  #renew() {
+  /** `bare`: without the empty page it begins with, which would become part of a history given to it. */
+  #renew(bare = false) {
     const { document } = this.window;
     tools.gone(this);
     this.browser?.remove();
@@ -440,6 +505,7 @@ export class View {
     for (const [name, value] of Object.entries(attributes)) {
       browser.setAttribute(name, value);
     }
+    browser.toggleAttribute("nodefaultsrc", bare);
     if (this.userContextId) {
       browser.setAttribute("usercontextid", this.userContextId);
     }
@@ -454,6 +520,7 @@ export class View {
     this.browser = browser;
     document.getElementById("page").append(browser);
     browser.addEventListener("pagetitlechanged", () => {
+      this.#lively ||= !this.#visible && this.#progress === null;
       this.#tellTitle();
       tabs.emit("changed", this, "title");
     });
@@ -481,8 +548,8 @@ export class View {
   }
 
   #settle() {
-    // Late, of one that is closed already.
-    if (!this.browser) {
+    // Late, of one that is closed already, or sleeps.
+    if (!this.browser || this.#rest) {
       return;
     }
     this.browser.docShellIsActive = this.#visible;
@@ -563,6 +630,7 @@ export class View {
     }
     if (!(flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT)) {
       this.#blocked = 0;
+      [this.#since, this.#lively] = [ChromeUtils.now(), false];
       this.#icon = this.iconUrl = "";
       this.popup?.close();
       tell("Blocked", [this.id, 0]);

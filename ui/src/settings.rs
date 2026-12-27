@@ -43,6 +43,8 @@ pub struct Settings {
     pub glass: bool,
     /// The tabs of the last session come back at the start.
     pub restore_tabs: bool,
+    /// Tabs not looked at for so many minutes are unloaded until they are shown again (`sleep.rs`); 0: never.
+    pub sleep_after: f32,
     /// Once a day, GitHub is asked whether a newer version is out (`updates.rs`).
     pub check_updates: bool,
     /// Zoom per site, where it is not 100 %.
@@ -92,6 +94,7 @@ impl Default for Settings {
             animations: true,
             glass: false,
             restore_tabs: false,
+            sleep_after: 30.0,
             check_updates: true,
             site_zoom: BTreeMap::new(),
             side_tabs: false,
@@ -121,7 +124,7 @@ pub fn open_width(width: f32) -> f32 {
 }
 
 /// What belongs to one computer, its screen and who sits there, and is not synced.
-const OWN: [&str; 12] = ["clear_on_exit", "compact", "animations", "glass", "check_updates", "site_zoom", "side_width", "start_picture", "start_own", "start_next", "unpinned", "synced"];
+const OWN: [&str; 13] = ["clear_on_exit", "sleep_after", "compact", "animations", "glass", "check_updates", "site_zoom", "side_width", "start_picture", "start_own", "start_next", "unpinned", "synced"];
 
 /// The side tab bar with marks only.
 pub const NARROW: f32 = 52.0;

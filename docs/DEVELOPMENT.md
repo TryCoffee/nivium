@@ -308,9 +308,19 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   beneath our window, else the desktop stops giving our window frames), zoom kept per site and Ctrl+wheel,
   page source (Ctrl+U), windows and tabs back after a restart (`session.rs`, off by default; written every few
   seconds while they change, so also after a crash, with Ctrl+Shift+T if the setting is off; not by themselves after
-  two crashes in a row within 30 s of the start), making it the default browser (`desktop_file.rs`: the
+  two crashes in a row within 30 s of the start; only the tab that was on screen loads, the others when they are
+  shown: `Browser::fill`, `wake`), making it the default browser (`desktop_file.rs`: the
   installed entry if a package put one there, else it writes its own into `~/.local/share/applications`; for
   an AppImage, with the AppImage file as the program).
+- Tabs that sleep (`ui/src/sleep.rs`, `Settings::sleep_after`: 30 minutes, 0 is never; after 5 minutes when less than a
+  tenth of the memory is left): the page is unloaded and loads again when its tab is shown (`Tab::asleep`). `Tab::may_sleep`
+  holds what the browser itself knows (pinned, a question open, recording ...); the engine then decides, as only it knows
+  whether something would be lost, and answers `Event::Slept` only if the page is gone; else it is asked again after the
+  same time. Chromium: `SleepPage` in our CEF patch discards the page with the checks of Chromium's own Memory Saver, which
+  cannot be used itself (it knows 2, 4 and 6 hours, and never touches a window's active tab: every tab of ours is one).
+  An engine without the patch leaves the pages awake. Gecko: `sleep.sys.mjs` keeps history, scroll position, fields and
+  session storage as Firefox's session restore does, `View.#busy` and `NiviumPageChild.#rest` say what must stay awake.
+  Ladybird's tabs never sleep: its helper has no way to give a history back. Tests: `testing/kit/sleep.sh`.
 - Quitting (`chromium::shutdown`): cookies are flushed first, every browser is closed and waited for
   (`ALIVE`), Chrome's spare page process is off. It takes 0.7 to 0.8 s. Chrome style ends its message loop
   only when nothing keeps it alive, so `on_before_close` must close the window around each page

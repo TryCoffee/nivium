@@ -131,7 +131,7 @@ class Tab extends TabBase {
   }
 
   get discarded() {
-    return false;
+    return this.nativeTab.asleep;
   }
 
   get cookieStoreId() {

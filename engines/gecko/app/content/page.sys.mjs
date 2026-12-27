@@ -8,6 +8,8 @@ ChromeUtils.defineESModuleGetters(lazy, {
 });
 
 const MAC = Services.appinfo.OS === "Darwin";
+/** Fields for searching: what is in them is nothing to lose. */
+const SEARCH = "[type=search], [role=search] *, [role=searchbox], [name=q], [name=query], [name=search], [name=search_query]";
 
 export class NiviumPageChild extends JSWindowActorChild {
   handleEvent(event) {
@@ -31,16 +33,49 @@ export class NiviumPageChild extends JSWindowActorChild {
       case "contextmenu":
         this.#menu(event);
         break;
+      case "input":
+        if (event.isTrusted && !this.#typed.has(event.composedTarget)) {
+          this.#typed = new Set([...this.#typed].filter(field => field.isConnected)).add(event.composedTarget);
+        }
+        break;
     }
   }
 
+  /** The fields the user has typed something into. */
+  #typed = new Set();
+
+  /** Before the page gives its memory back (sleep.sys.mjs): what to keep of it, or that something would be lost. */
+  #rest() {
+    const { contentWindow: window } = this;
+    for (const field of this.#typed) {
+      if (field.isConnected && (field.value ?? field.textContent)?.trim() && !field.matches?.(SEARCH)) {
+        return { typed: true };
+      }
+    }
+    let storage = null;
+    try {
+      const all = window.sessionStorage;
+      for (let i = 0; i < all.length; i++) {
+        storage ??= {};
+        storage[all.key(i)] = all.getItem(all.key(i));
+      }
+    } catch {
+      // The page may keep nothing.
+    }
+    return { form: SessionStoreUtils.collectFormData(window), scroll: SessionStoreUtils.collectScrollPosition(window), storage };
+  }
+
   receiveMessage({ name, data }) {
+    if (name === "Rest") {
+      return this.#rest();
+    }
     if (name === "Command") {
       this.docShell?.doCommand(data);
     } else if (name === "CopyImage") {
       const viewer = this.docShell?.docViewer?.QueryInterface(Ci.nsIDocumentViewerEdit);
       viewer?.copyImage(Ci.nsIDocumentViewerEdit.COPY_IMAGE_ALL);
     }
+    return undefined;
   }
 
   #due = false;

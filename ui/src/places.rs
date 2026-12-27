@@ -632,6 +632,16 @@ pub fn mark(url: &str, pixels: f32) -> Option<(Handle, f32)> {
     s.marks.get_or_insert_default().entry(host.to_owned()).or_insert_with(read).as_ref().map(|m| (m.picture.at(pixels), m.bright))
 }
 
+/// The title of a page, and its site's picture, as last seen.
+pub fn known(url: &str) -> (String, Option<Picture>) {
+    let title = STATE.lock().unwrap().places.history.iter().find(|v| v.url == url).map(|v| v.title.clone()).unwrap_or_default();
+    // Reads the mark if that has not been done yet.
+    mark(url, 16.0);
+    let s = STATE.lock().unwrap();
+    let mark = host(url).and_then(|host| s.marks.as_ref()?.get(host)?.as_ref());
+    (title, mark.map(|m| m.picture.clone()))
+}
+
 pub fn blocked_more(n: u32) {
     let mut s = STATE.lock().unwrap();
     s.places.blocked += n as u64;

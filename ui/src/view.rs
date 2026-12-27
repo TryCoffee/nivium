@@ -6,6 +6,7 @@ use crate::engine::{Answer, Ask, DialogKind, EngineKind, ExtensionIcon, Instead,
 use crate::field::field;
 use crate::glass::{self, Glass, Opening};
 use crate::icons::Icon;
+use crate::sleep::Sleep;
 use crate::settings::{self, Drm, SearchEngine, StartPicture, ThemeChoice, WebsiteTheme};
 use crate::style::Look;
 use crate::updates::{INSTALL, Installed, Release, installed};
@@ -219,14 +220,15 @@ impl Browser {
         } else if tab.private {
             icon(Icon::Mask, look.private, 14.0)
         } else if let (Some(icon), None) = (&tab.icon, tab.progress) {
-            image(icon.at(16.0 * self.scale)).width(16).height(16).boxed()
+            // Fainter while its page is not loaded.
+            image(icon.at(16.0 * self.scale)).width(16).height(16).opacity(if tab.asleep { 0.5f32 } else { 1.0 }).boxed()
         } else if tab.page == Page::Web && tab.progress.is_some() && motion::on() {
             motion::spinner(look.engine(tab.engine)).boxed()
         } else if tab.page == Page::Web {
             // The engine's colour, dimmed while loading.
             let c = look.engine(tab.engine);
             container(space().width(8).height(8))
-                .style(Look::dot(if tab.progress.is_some() { c.scale_alpha(0.35) } else { c }))
+                .style(Look::dot(if tab.progress.is_some() || tab.asleep { c.scale_alpha(0.35) } else { c }))
                 .boxed()
         } else {
             icon(if matches!(tab.page, Page::Settings(_)) { Icon::Settings } else { Icon::Search }, look.muted, 14.0)
@@ -1452,6 +1454,8 @@ impl Browser {
                     setting(look, "Default browser", note, button(text("Make default").size(13)).padding(Padding::from([6, 12])).style(look.row(false)).on_press(Message::MakeDefault).boxed()),
                     setting(look, "Bring tabs back", "The tabs open when the browser closed, or crashed, come back when it starts. Never private tabs, and not with \"Clear data on exit\".",
                         motion::switch(look, s.restore_tabs).on_toggle(|on| Message::Set(SettingChange::RestoreTabs(on))).boxed()),
+                    setting(look, "Put unused tabs to sleep", "Tabs you have not looked at for this long give their memory back, sooner when the computer runs short of it. They load again when you open them. Pinned tabs, Ladybird tabs, and pages that play sound, use the camera or hold something you typed, stay awake.",
+                        pick_list(Some(Sleep(s.sleep_after)), Sleep::choices(s.sleep_after), Sleep::to_string).on_select(|c| Message::Set(SettingChange::SleepAfter(c.0))).text_size(13).boxed()),
                 ];
                 let mut groups = vec![(None, start)];
                 groups.push((Some("Updates"), self.update_lines(app, look)));

@@ -16,6 +16,9 @@ pub struct Saved {
     pub url: String,
     pub engine: EngineKind,
     pub pinned: bool,
+    /// The one on screen in its window.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub active: bool,
 }
 
 /// What the file holds: the tabs of each window. Before there were windows, the tabs alone.
@@ -173,7 +176,7 @@ mod tests {
     use super::*;
 
     fn tab(url: &str) -> Saved {
-        Saved { url: url.into(), engine: EngineKind::Chromium, pinned: false }
+        Saved { url: url.into(), engine: EngineKind::Chromium, pinned: false, active: false }
     }
 
     #[test]
@@ -188,7 +191,7 @@ mod tests {
         assert_eq!(was(&data, true), Kept { windows: vec![], closed: many[2..].to_vec() });
         // Written by a version with one window, and with an engine that is gone.
         let old = br#"[{"url":"https://a.example/","engine":"Servo","pinned":true}]"#;
-        assert_eq!(was(old, true).windows, vec![vec![Saved { url: "https://a.example/".into(), engine: EngineKind::Chromium, pinned: true }]]);
+        assert_eq!(was(old, true).windows, vec![vec![Saved { url: "https://a.example/".into(), engine: EngineKind::Chromium, pinned: true, active: false }]]);
         assert_eq!(was(b"[]", true), Kept::default());
         assert_eq!(was(br#"{"windows":[[],[]]}"#, true), Kept::default());
         assert_eq!(was(b"nonsense", true), Kept::default());

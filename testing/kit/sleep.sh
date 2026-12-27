@@ -1,0 +1,46 @@
+#!/bin/bash
+# Tabs that are not loaded: those of the last session until they are looked at, and those nobody has looked at for long
+# (sleep_after: here three seconds). What must not sleep, and that a page comes back where it was. Page: pages/nap.html.
+# usage: [WORK=dir] [B=browser] [JOBS=n] sleep.sh. Exit code: how many failed.
+. "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"
+sleep_jobs="nap gk_nap nap_not gk_nap_not late gk_late nap_never"
+bye="ctrl 16; gone 8"
+# nap_tab NAME: a command that loads the page of that name in a new tab.
+nap_tab() { echo "ctrl 20; wait 400; type ${U#http://}/nap.html?$1; key 28; until 15 ^nap $1 there; wait 300"; }
+# alive NAME A B: whether that page still said something between two marks.
+alive() { [ "$(between "$2" "$3" | grep -c "^nap $1 beat")" -gt 0 ] && echo yes || echo no; }
+nap_config() { config nap "https_only = false\ndefault_engine = \"$1\"\nsleep_after = ${2:-0.05}\n$3"; }
+nap_in() {   # it sleeps, and comes back where it was
+  nap_config "$1"
+  go a nap "until 20 ^nap A there; key 49; until 10 ^nap B there; move 1200 900; scroll 20; until 5 ^nap B scrolled; $(nap_tab C); wait 6500; $(mark asleep); wait 2500; shot @/asleep.raw; $(mark still); ctrl 15; until 15 2x ^nap B there; wait 700; shot @/woken.raw; $(mark back); move 28 66; click; until 15 2x ^nap A there; wait 300; $(mark end); $bye" "$U/nap.html?A"
+  check "$1: a tab nobody looks at sleeps, the one on screen does not" "$(alive B asleep still) $(alive C asleep still)" "no yes"
+  check "$1: shown again, it is where it was, with its history and what the site kept for it" "$(between still back | grep -a '^nap B there')" "nap B there, below, 2 pages, kept A, field empty"
+  check "$1: and it goes back" "$(between back end | grep -c '^nap A there')" 1
+}
+nap() { nap_in Chromium; }; gk_nap() { nap_in Gecko; }
+nap_not_in() {   # what must not sleep: typed text, a page that would ask, sound, a pinned tab, a page that has news
+  nap_config "$1"
+  go a nap "wait 800; do $K/silence.sh; ctrl 38; wait 300; type ${U#http://}/nap.html?Z; key 28; until 20 ^nap Z there; $(nap_tab T); key 23; wait 200; type hello; $(nap_tab O); key 24; $(nap_tab S); key 31; until 5 ^nap S sound plays; $(nap_tab P); move 1000 24; rclick; wait 600; tap 0 0 2560 700 Pin; wait 500; $(nap_tab N); key 20; $(nap_tab C); wait 8000; $(mark asleep); wait 2500; shot @/awake.raw; $(mark still); ctrl 16; wait 1200; key 28; gone 8"
+  check "$1: asleep: only the page with nothing to lose" "$(for t in Z T O S P N C; do echo -n "$t $(alive $t asleep still) "; done)" "Z no T yes O yes S yes P yes N yes C yes "
+}
+nap_not() { nap_not_in Chromium; }; gk_nap_not() { nap_not_in Gecko; }
+nap_never() {   # switched off
+  nap_config Gecko 0
+  go a nap "until 20 ^nap A there; $(nap_tab C); wait 8000; $(mark asleep); wait 2000; $(mark still); $bye" "$U/nap.html?A"
+  check "Sleep switched off: no tab does" "$(alive A asleep still)" yes
+}
+late_in() {   # after a restart only the tab on screen loads, the same one as before; the others when they are looked at
+  nap_config "$1" 30 'restore_tabs = true\n'
+  go a nap "until 20 ^nap A there; $(nap_tab B); $(nap_tab C); ctrlshift 15; wait 600; $bye" "$U/nap.html?A"
+  go a nap "until 20 ^nap B there; wait 3000; shot @/late.raw; $(mark one); ctrl 15; until 15 ^nap C there; $(mark two); $bye"
+  check "$1: after a restart only the tab used last loads" "$(sed '/^mark one$/,$d' "$WORK/log" | grep -a there | cut -d' ' -f2 | paste -sd' ')" B
+  check "$1: the others have their titles" "$(python3 "$K/screen.py" tabs "$WORK/late.raw" 0 2560 | tr -d ' ')" "Apple|Banana|Cherry"
+  check "$1: another one loads when it is shown" "$(between one two | grep -a there | cut -d' ' -f2 | paste -sd' ')" C
+  go a nap "until 20 ^nap C there; wait 1500; $(mark one); ctrl 17; until 15 ^nap [AB] there; wait 1500; $(mark two); $bye"
+  check "$1: closing it loads the next one, no more; all three were kept" "$(between one two | grep -ac there) $(times there)" "1 2"
+}
+late() { late_in Chromium; }; gk_late() { late_in Gecko; }
+sleep_sheet() { sheet 1100 nap/asleep nap/woken gk_nap/asleep gk_nap/woken nap_not/awake late/late; mv "$WORK/sheet.png" "$WORK/sleep.png"; echo "Look at $WORK/sleep.png: Chromium: a tab asleep (fainter mark), awake; Gecko: the same; pages that stay awake; after a restart."; }
+long="nap_not gk_nap_not late gk_late $long"
+[ "${BASH_SOURCE[0]}" = "$0" ] || return 0
+together $sleep_jobs; sleep_sheet; echo "$fails failed."; exit "$fails"

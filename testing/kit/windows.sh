@@ -66,17 +66,17 @@ win_quit() {   # Ctrl+Q with unsaved text in both windows: one question after th
 win_restore() {   # restore_tabs: both windows come back with their tabs
   config r 'https_only = false\nrestore_tabs = true\n'
   go a r "until 15 win A loaded; wait 500; ctrl 20; wait 500; $(win_open B); $NEWWIN; $(win_open C); wait 500; ctrl 16; gone 8" "$(W A)"
-  go a r "until 15 3x win [ABC] loaded; wait 2500; $(windows back); shot @/back.raw"
+  go a r "until 15 2x win [BC] loaded; wait 2500; $(windows back); shot @/back.raw"
   check "restoring: both windows, with their tabs (in any order)" "$(count_wins back) $(printf '%s\n' "$(tabs back 0 1280)" "$(tabs back 1280 1100)" | sort | tr '\n' ' ')" "2 TabA|TabB TabC "
 }
 win_closed() {   # restore_tabs: a window closed by its X is kept, does not open by itself, Ctrl+Shift+T brings it back once
   config r 'https_only = false\nrestore_tabs = true\n'
   go a r "until 15 win A loaded; wait 500; ctrl 20; wait 500; $(win_open B); $NEWWIN; $(windows both); $X1; wait 1500; $(windows one); move 2534 24; click; gone 8" "$(W A)"
   check "two windows; the one with pages closed by its X first, then the empty one" "$(count_wins both) $(count_wins one)" "2 1"
-  go a r "wait 4000; $(windows start); shot @/start.raw; $(mark key); ctrlshift 20; until 10 2x win [AB] loaded; wait 1500; $(windows reopened); shot @/reopened.raw; ctrl 16; gone 8"
+  go a r "wait 4000; $(windows start); shot @/start.raw; $(mark key); ctrlshift 20; until 10 win B loaded; wait 1500; $(windows reopened); shot @/reopened.raw; ctrl 16; gone 8"
   check "started again: one empty window, nothing opened by itself" "$(count_wins start) $(sed '/^mark key$/,$d' "$WORK/log" | grep -c loaded)" "1 0"
   check "Ctrl+Shift+T: the closed window, with both pages" "$(count_wins reopened) $(printf '%s\n' "$(tabs reopened 0 1280)" "$(tabs reopened 1280 1100)" | grep -c 'TabA|TabB')" "2 1"
-  go a r "until 15 2x win [AB] loaded; wait 2000; $(windows again); shot @/again.raw; $(mark key); ctrlshift 20; wait 3000; $(windows after)"
+  go a r "until 15 win B loaded; wait 2000; $(windows again); shot @/again.raw; $(mark key); ctrlshift 20; wait 3000; $(windows after)"
   check "after quitting with it open: restored as usual" "$(count_wins again) $(tabs again 0 2560 | grep -c 'TabA|TabB')" "1 1"
   check "and Ctrl+Shift+T does not open it a second time" "$(count_wins after) $(between key end | grep -c 'loaded')" "1 0"
 }
@@ -93,19 +93,19 @@ win_crash() {   # restore_tabs: killed while in use, what was open comes back
   config r 'https_only = false\nrestore_tabs = true\n'
   go a r "until 15 win A loaded; wait 500; ctrl 20; wait 500; $(win_open B); $NEWWIN; $(win_open C); ctrl 20; wait 500; $(win_open D); wait 4000; ctrl 17; wait 4500; $(crash)" "$(W A)"
   check "killed while in use: the open tabs were kept, without the one closed just before" "$(kept)" "A,B;C/"
-  go a r "until 15 3x win [ABC] loaded; wait 2500; $(windows back); shot @/back.raw; $(crash)"
-  check "started again: both windows, with their tabs" "$(count_wins back) $(printf '%s\n' "$(tabs back 0 1280)" "$(tabs back 1280 1100)" | sort | tr '\n' ' ')$(times loaded)" "2 TabA|TabB TabC 3"
+  go a r "until 15 2x win [BC] loaded; wait 2500; $(windows back); shot @/back.raw; $(crash)"
+  check "started again: both windows, with their tabs" "$(count_wins back) $(printf '%s\n' "$(tabs back 0 1280)" "$(tabs back 1280 1100)" | sort | tr '\n' ' ')$(times loaded)" "2 TabA|TabB TabC 2"
   # As if it had crashed soon after the start twice in a row.
   sed -i -E 's/"running":[0-9]+/"running":2/' "$WORK/$KEPT"
-  go a r "wait 4000; $(windows start); $(mark key); ctrlshift 20; until 10 win C loaded; ctrlshift 20; until 10 2x win [AB] loaded; wait 1500; $(windows reopened)"
+  go a r "wait 4000; $(windows start); $(mark key); ctrlshift 20; until 10 win C loaded; ctrlshift 20; until 10 win B loaded; wait 1500; $(windows reopened)"
   check "crashed soon after the start again and again: nothing opens by itself" "$(count_wins start) $(sed '/^mark key$/,$d' "$WORK/log" | grep -c loaded)" "1 0"
-  check "Ctrl+Shift+T brings the windows back, one after the other" "$(count_wins reopened) $(between key end | grep -c loaded)" "3 3"
+  check "Ctrl+Shift+T brings the windows back, one after the other" "$(count_wins reopened) $(between key end | grep -c loaded)" "3 2"
 }
 win_crash_off() {   # without restore_tabs, and with clear_on_exit
   go a http "until 15 win A loaded; wait 500; ctrl 20; wait 500; $(win_open B); wait 4500; $(crash)" "$(W A)"
-  go a http "wait 4000; $(windows start); $(mark key); ctrlshift 20; until 10 2x win [AB] loaded; wait 1500; $(windows reopened); ctrl 16; gone 8"
+  go a http "wait 4000; $(windows start); $(mark key); ctrlshift 20; until 10 win B loaded; wait 1500; $(windows reopened); ctrl 16; gone 8"
   check "tabs not to come back: none do after a crash" "$(count_wins start) $(sed '/^mark key$/,$d' "$WORK/log" | grep -c loaded)" "1 0"
-  check "but Ctrl+Shift+T brings them" "$(count_wins reopened) $(between key end | grep -c loaded)" "2 2"
+  check "but Ctrl+Shift+T brings them" "$(count_wins reopened) $(between key end | grep -c loaded)" "2 1"
   check "quit as usual: nothing is kept" "$(kept)" "no file"
   config c 'https_only = false\nrestore_tabs = true\nclear_on_exit = true\n'; echo '{"windows":[[{"url":"'"$(W Z)"'","engine":"Chromium","pinned":false}]],"closed":[],"running":0}' > "$WORK/$KEPT"
   echo "[ -e '$WORK/$KEPT' ] && echo there > '$WORK/looked' || echo none > '$WORK/looked'" > "$WORK/look"
