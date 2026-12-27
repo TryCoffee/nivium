@@ -24,6 +24,8 @@
   your back. Other sites' cookies are refused and pages load over HTTPS only (not in Ladybird tabs yet).
 - **A different fingerprint for every site,** in tabs of all three engines, so sites cannot match you up by your computer.
 - **Made to feel instant.** Pages go straight to your desktop, without a copy in between.
+- **Easy on memory.** Tabs you have not looked at for half an hour go to sleep and wake where you left them. On
+  Linux, if Gecko is your engine, Chromium does not even start until a site needs it.
 - **Sync over a server of your own.** Bookmarks, settings and open tabs on all your computers, encrypted, without an
   account. [Run one](docs/SYNC.md) in a few minutes.
 - **Extensions from both stores.** Chrome's in Chromium tabs, Firefox's in Gecko tabs, the full uBlock Origin among them.

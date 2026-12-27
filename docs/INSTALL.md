@@ -50,6 +50,7 @@ Windows 11 only.
    commonly downloaded: keep it.
 2. Start it. Windows says that it protected your PC, as the installer is not signed. Press **More info**, then
    **Run anyway**. If Smart App Control is on, there is no such button: Windows then runs no program it does not know.
+   You may also be asked whether to run a program from an unknown publisher: press **Run**.
 3. It installs for you alone and needs no administrator. To remove it: Settings > Apps > Installed apps.
 
 `SHA256SUMS` in the release has the checksum: `certutil -hashfile nivium-VERSION-windows-x86_64-setup.exe SHA256`.
