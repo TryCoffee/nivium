@@ -3250,6 +3250,8 @@ impl Browser {
             }
             Message::OpenRelease(url) => {
                 self.popup = None;
+                // Its file: the list of downloads goes on from here.
+                self.update_open &= app.update.as_ref().is_none_or(|u| u.file.as_ref() != Some(&url));
                 return self.open_like(app, url, false, None);
             }
             Message::PutOffUpdate => {

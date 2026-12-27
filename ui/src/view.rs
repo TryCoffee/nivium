@@ -226,11 +226,7 @@ impl Browser {
             // The engine's colour, dimmed while loading.
             let c = look.engine(tab.engine);
             container(space().width(8).height(8))
-                .style(move |_| container::Style {
-                    background: Some(if tab.progress.is_some() { c.scale_alpha(0.35) } else { c }.into()),
-                    border: iced::Border::default().rounded(4),
-                    ..Default::default()
-                })
+                .style(Look::dot(if tab.progress.is_some() { c.scale_alpha(0.35) } else { c }))
                 .boxed()
         } else {
             icon(if matches!(tab.page, Page::Settings(_)) { Icon::Settings } else { Icon::Search }, look.muted, 14.0)
@@ -256,7 +252,7 @@ impl Browser {
             stack![
                 icon_button(look, Icon::Menu, 18.0).on_press(Message::Toggle(Popup::Menu)),
                 // A newer version is out.
-                app.update.as_ref().map(|_| container(container(space().width(7).height(7)).style(look.bar(look.accent))).align_right(30).padding(Padding { top: 4.0, right: 4.0, ..Padding::ZERO })),
+                app.update.as_ref().map(|_| container(container(space().width(7).height(7)).style(Look::dot(look.accent))).align_right(30).padding(Padding { top: 4.0, right: 4.0, ..Padding::ZERO })),
             ],
             (self.popup == Some(Popup::Menu)).then(|| self.menu(app, look)),
         )

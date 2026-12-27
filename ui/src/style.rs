@@ -331,6 +331,11 @@ impl Look {
         move |_| container::Style { background: Some(color.into()), ..Default::default() }
     }
 
+    /// For something as wide as it is high.
+    pub fn dot(color: Color) -> impl Fn(&Theme) -> container::Style {
+        move |_| container::background(color).border(Border::default().rounded(99))
+    }
+
     pub fn icon(color: Color) -> impl Fn(&Theme, svg::Status) -> svg::Style {
         move |_, _| svg::Style { color: Some(color) }
     }

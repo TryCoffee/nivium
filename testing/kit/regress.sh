@@ -44,18 +44,24 @@ extension() {
   popup() { [ "$(python3 "$K/screen.py" colour "$WORK/$1.raw" 2400 250)" = ffddee ] && echo open || echo shut; }
   check "extension popup each time; its button closes it" "$(for i in 1 2 3 4 5 6; do popup e$i; done | tr '\n' ' ')" "open open open shut open open "
 }
+# Programs: Chromium would have Google judge them (address, name and checksum of the file), and keep them back meanwhile.
+programs() {
+  mkdir -p "$WORK/release"; (cd "$WORK/release" && for f in setup.exe tool.deb run.sh app.dmg one.jar; do { printf 'MZ'; head -c 300000 /dev/urandom; } > $f; done; mkdir in; cp setup.exe in/; bsdtar -caf all.zip in/setup.exe)
+  go a plain "served 15 /programs.html; wait 1200; $(y=150; for f in setup.exe tool.deb run.sh app.dmg one.jar all.zip; do echo -n "move 60 $y; click; exists 5 @/downloads/$f; wait 200; "; y=$((y + 100)); done) wait 6000; ctrl 16; gone 8" $U/programs.html
+  check "programs are saved at once" "$(ls "$WORK/downloads" | paste -sd' ')" "all.zip app.dmg one.jar run.sh setup.exe tool.deb"
+}
 traffic() {
   mkdir -p "$WORK/data-g/browser"; cp -r "$WORK/data-a/browser/filters" "$WORK/data-g/browser/"
   go g plain "wait 4500; move 260 160; click; type a@b.pl; wait 3000; ctrl 38; wait 300; type example.com; key 28; wait 115000" $U/login.html --log-net-log="$WORK/net.json"
   local out; out=$(python3 "$K/netlog.py" "$WORK/net.json"); grep -q example.com <<< "$out" || out+=" the visit to example.com is not in the log"
   check "background traffic" "$(grep -v '^[0-9]* GET https\?://example.com/' <<< "$out" | tr '\n' ' ')" ""
 }
-typing() { local -x SETTLE=4;   # measures time: only when nothing else runs
+typing() { local -x SETTLE=4 NO_NETLOG=1;   # measures time: only when nothing else runs
   local T; T=$({ echo "wait 5000; move 300 392; click; wait 500"; for i in $(seq 44); do echo "time click click 290 382 16 16"; done; echo "move 800 392; click; wait 300"; for i in $(seq 22); do echo "time key 45 600 250 200 280; time key 14 600 250 200 280"; done; } | tr '\n' ';')
   for i in 1 2 3; do go a http "$T" $U/test.html; cp "$WORK/run.txt" "$WORK/kit-lat-$i.txt"; done; python3 "$K/latency.py" "$WORK/kit-lat-"
 }
 new="$new password quitting extension"; long="$long traffic password rules extension no_https unsaved"
-regress_jobs="trackers sockets rules boxes third download no_https menu fullscreen quitting password unsaved dark light extension"
+regress_jobs="trackers sockets rules boxes third download programs no_https menu fullscreen quitting password unsaved dark light extension"
 no_crashes() { check "no crashes" "$(coredumpctl list --since "$since" --no-pager 2>/dev/null | grep -cF -e "$B" -e gecko/engine -e browser-ladybird)" 0; }
 regress_sheet() { sheet 1100 no_https/s1 menu/s2 extension/s3 extension/s4; mv "$WORK/sheet.png" "$WORK/regress.png"; echo "Look at $WORK/regress.png: no-https question, context menu, popup, opened tab."; }
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0

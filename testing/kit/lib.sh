@@ -97,6 +97,8 @@ go() {
   local lock; exec {lock}> "$RAW/../desktops.lock"; flock "$lock"
   if [ "$(desktops)" -ge "$JOBS" ]; then while [ "$(desktops)" -ge "$JOBS" ]; do sleep 1; done; guard; fi
   local start; start=$(date +%s); rm -f "$WORK/pid" "$WORK/pid.desktop" "$WORK/hung" "$WORK/black" "$WORK/first.raw"
+  # NO_NETLOG: a run that measures time.
+  local net="$WORK/net-$me.json"; [ -n "$NO_NETLOG" ] || [[ "$*" = *--log-net-log=* ]] || set -- "$@" --log-net-log="$net"
   "$BENCH" "$run" "script:$WORK/script" env XDG_DATA_HOME="$WORK/data-$d" XDG_CONFIG_HOME="$WORK/cfg-$c" PIDFILE="$WORK/pid" "$K/privatebus.sh" "$B" "$@" > "$WORK/bench.out" 2>&1 {lock}>&- & local bench=$!
   for _ in $(seq 200); do { [ -f "$WORK/pid.desktop" ] || ! kill -0 $bench 2>/dev/null; } && break; sleep .1; done; exec {lock}>&-
   # The script must begin within 40 s: a desktop whose Xwayland died hangs before that.
@@ -108,6 +110,7 @@ go() {
   # The bench's folder: it cannot delete it while the document portal's mount is still there.
   local desk; desk=$(cat "$WORK/pid.desktop" 2>/dev/null); [[ "$desk" = /tmp/latency.* ]] && for _ in $(seq 30); do rmdir "$desk/doc" "$desk" 2>/dev/null; [ -d "$desk" ] || break; sleep .1; done
   desktop_failed "$start" && stop_all "the desktop failed in a run of '$d' ($WORK): $(tail -1 "$WORK/desktop")"
+  [ -f "$net" ] && { python3 "$K/netlog.py" "$net" >> "$WORK/outside"; rm -f "$net"; }
   # A run that did not go as its script expects says nothing, whatever its checks find.
   if [ -s "$WORK/late" ]; then echo "FAIL  a run of '$d', not in time: $(tr '\n' ';' < "$WORK/late")"; fails=$((fails + 1)); fi
 }
@@ -157,9 +160,14 @@ job() {
   (
     trap - INT TERM; export SETTLE=.5
     if [[ " $new " != *" $1 "* ]]; then until [ -f "$WORK/seeded" ]; do sleep .1; done; cp -r --reflink=auto "$WORK/data-a" "$WORK/$1/"; fi
-    WORK=$WORK/$1; fails=0; configs; serve; trap unserve EXIT; s=$SECONDS; "$1"; echo $fails > "$WORK/fails"; echo $((SECONDS - s)) > "$WORK/seconds"
+    WORK=$WORK/$1; fails=0; configs; serve; trap unserve EXIT; s=$SECONDS; "$1"; at_home "$1"; echo $fails > "$WORK/fails"; echo $((SECONDS - s)) > "$WORK/seconds"
     [ "$fails" = 0 ] && tidy
   ) > "$WORK/$1.txt" 2>&1
+}
+# at_home JOB: Chromium has spoken to nobody but the kit's server and those that the job's pages are about ($outside: "JOB HOST;").
+at_home() {
+  local known; known=$(tr ';' '\n' <<< "$outside" | awk -v j="$1" '$1 == j {printf "|%s", $2}')
+  local met; met=$(sort -u "$WORK/outside" 2>/dev/null | grep -vE "^[0-9]+ [A-Z]+ [a-z]+://(127\.0\.0\.1$known)[:/]" | cut -c1-150 | paste -sd' '); [ -z "$met" ] || check "Chromium speaks to nobody else" "$met" ""
 }
 # tidy: what a job that passed leaves: its pictures as small PNGs (for the contact sheets), its reports and checks' files;
 # no raw pictures, profiles, configurations or logs of the browser (a failed job keeps all of it, as evidence).

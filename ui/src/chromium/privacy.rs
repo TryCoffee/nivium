@@ -76,6 +76,8 @@ pub fn apply(context: &RequestContext) {
         ("credentials_enable_autosignin", serde_json::json!(false)),
         // Our toolbar shows downloads; Chromium's own card about them would lie over the page.
         ("download_bubble.partial_view_enabled", serde_json::json!(false)),
+        // Before a downloaded program or archive is there, Google would be told its address, its name and its checksum.
+        ("safebrowsing.enabled", serde_json::json!(false)),
         // Chrome would keep what is typed into forms, addresses and cards, to offer them again.
         ("autofill.enabled", serde_json::json!(false)),
         ("autofill.profile_enabled", serde_json::json!(false)),
