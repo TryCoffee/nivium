@@ -97,6 +97,9 @@ function receive(message) {
     case "Open":
       tabs.add(value);
       return;
+    case "Chords":
+      tabs.chords = new Set(value.map(({ key, keys }) => `${keys} ${key}`));
+      return;
     case "Manage":
       extensions.manage(value.id, value.what);
       return;
@@ -178,6 +181,9 @@ function receive(message) {
       break;
     case "Place":
       view.place(value);
+      break;
+    case "Put":
+      view.put(value);
       break;
     case "Input":
       view.input(value.input);

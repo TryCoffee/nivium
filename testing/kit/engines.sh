@@ -2,7 +2,7 @@
 # Gecko and Ladybird, the engines that run as helpers: what each can do, in normal and private tabs.
 # usage: [WORK=dir] [B=browser] [JOBS=n] engines.sh. Exit code: how many failed.
 . "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"
-engines_jobs="gk_trackers gk_boxes gk_foreign gk_rules gk_address gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find gk_signin gk_password gk_media gk_media_frame gk_notify gk_login gk_print gk_save gk_tools gk_protected cr_protected cr_protected_no visits gk_again still_chromium still_gecko outside gk_outside gk_certificate gk_extension held held_lady plain plain_lady back back_lady gk_size gk_size_glass size size_lady gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_lady lady_kept lady_private"
+engines_jobs="ask_click gk_trackers gk_boxes gk_foreign gk_rules gk_address gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find gk_signin gk_password gk_media gk_media_frame gk_notify gk_login gk_print gk_save gk_tools gk_protected cr_protected cr_protected_no visits gk_again still_chromium still_gecko outside gk_outside gk_certificate gk_extension held held_lady plain plain_lady back back_lady gk_size gk_size_glass size size_lady gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_lady lady_kept lady_private"
 # Every run ends by quitting: killed with the browser, Gecko aborts, which counts as a crash.
 bye="ctrl 16; gone 8"
 S() { python3 "$K/screen.py" "$@"; }
@@ -315,7 +315,7 @@ cr_protected() {
   go a plain "served 20 /plain.html; wait 1200; ctrlshift 49; wait 1500; type ${U#http://}/protected.html?own; key 28; until 20 ^ready; wait 900; move 150 140; click; until 5 ^refused; wait 1300; move 309 234; click; until 10 2x ^ready; wait 900; move 150 140; click; until 20 ^plays; wait 300; $bye" $U/plain.html
   check "Chromium: private tabs ask again" "$(sed 's/usable.*/usable/' "$WORK/log" | grep -v ^plain | paste -sd'|')" "ready|refused NotSupportedError at once|ready|access|key usable|plays"
   go a plain "until 20 ^plain: true; wait 300; $bye" "$U/protected.html?look"
-  check "Chromium: what a page can tell of the browser's functions" "$(grep -v ^ready "$WORK/log" | cut -c1-85 | paste -sd'|')" "requestMediaKeySystemAccess(2) length+name+prototype, constructor|decodingInfo(1) length+name+prototype, constructor|open: org.w3.clearkey|none: TypeError: Failed to execute 'requestMediaKeySystemAccess' on 'Navigator': 2 ar|wrong: TypeError: Failed to execute 'requestMediaKeySystemAccess' on 'Navigator': Ill|empty: TypeError: Failed to execute 'requestMediaKeySystemAccess' on 'Navigator': The|plain: true"
+  check "Chromium: what a page can tell of the browser's functions" "$(grep -v ^ready "$WORK/log" | cut -c1-85 | LC_ALL=C sort | paste -sd'|')" "decodingInfo(1) length+name+prototype, constructor|empty: TypeError: Failed to execute 'requestMediaKeySystemAccess' on 'Navigator': The|none: TypeError: Failed to execute 'requestMediaKeySystemAccess' on 'Navigator': 2 ar|open: org.w3.clearkey|plain: true|requestMediaKeySystemAccess(2) length+name+prototype, constructor|wrong: TypeError: Failed to execute 'requestMediaKeySystemAccess' on 'Navigator': Ill"
   config never 'drm = "Never"\n'; go a never "until 20 ^refused; wait 1500; shot @/off.raw; $bye" "$U/protected.html?load"
   check "Chromium: switched off: no button, Widevine deleted" "$(python3 "$K/screen.py" near "$WORK/off.raw" 2424 60 button:DBDFEC none:ECEEF1) $(ls -d "$w" 2>/dev/null | wc -l)" "none 0"
 }
@@ -327,6 +327,10 @@ cr_protected_no() {
   go a plain "until 20 ^refused; wait 1200; move 2369 65; click; wait 1300; move 240 274; click; wait 600; key 63; until 10 2x ^refused; wait 1200; shot @/blocked.raw; move 223 66; click; wait 700; shot @/lock.raw; tap 100 90 420 200 Ask again; wait 500; key 1; wait 300; key 63; until 10 3x ^refused; wait 1200; $ALLOW; exists 40 @/data-a/browser/chromium/WidevineCdm/latest-component-updated-widevine-cdm; wait 1500; tap 90 212 130 36 Switch to Gecko; until 30 ^plays; wait 300; shot @/gecko.raw; $bye" "$U/protected.html?load"
   check "Chromium: blocked: no button, said under the lock" "$(python3 "$K/screen.py" near "$WORK/blocked.raw" 2424 60 button:DBDFEC none:ECEEF1) $(S many "$WORK/lock.raw" 'Protected media' 70 130 120 34)" "none 1"
   check "Chromium: to Gecko instead of a restart: plays there without another question" "$(count ^plays) $(S many "$WORK/gecko.raw" Gecko 100 50 100 40)" "1 1"
+}
+ask_click() {   # the page's own button lies beneath the question
+  go a plain "until 20 ^ready; wait 900; move 150 140; click; until 5 ^refused; wait 1300; move 100 180; click; wait 900; shot @/asked.raw; $bye" "$U/protected.html"
+  check "a click on a question's background is not one on the page" "$(count ^refused) $(S many "$WORK/asked.raw" 'play protected' 12 100 340 220)" "1 1"
 }
 gk_finger() { finger gecko Gecko; }; lady_finger() { local WORK="${XDG_RUNTIME_DIR:-/tmp}/nf-$BASHPID"; mkdir -p "$WORK"; configs; serve; finger lady Ladybird q; unserve; rm -rf "${WORK:?}"; }   # a short path, as in `cookies_stay`
 engines_sheet() { sheet 1100 gk_download/g1 gk_dialogs/g2 gk_dialogs/g3 gk_find/g4; mv "$WORK/sheet.png" "$WORK/engines.png"; echo "Look at $WORK/engines.png: finished download, question, open dropdown, found words marked."; }

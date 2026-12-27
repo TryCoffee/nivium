@@ -349,8 +349,8 @@ pub enum Event {
     /// The page opened a dropdown or a menu (the engine shows those itself, too).
     PopupOpened(u64),
     PopupClosed(u64),
-    /// The layer (CoreAnimation context) a helper process draws the page on; 0: none now.
-    #[cfg(target_os = "macos")]
+    /// The layer (CoreAnimation context) a helper process draws the page on; 0: none now. On Windows: its window.
+    #[cfg(not(target_os = "linux"))]
     Layer(u32),
     /// The mouse cursor the page wants while the pointer is over it.
     Cursor(iced::mouse::Interaction),

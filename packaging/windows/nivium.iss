@@ -46,6 +46,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [InstallDelete]
 Type: filesandordirs; Name: "{app}\locales"
+Type: filesandordirs; Name: "{app}\gecko"
+Type: files; Name: "{app}\*snapshot*.bin"
 
 [Files]
 Source: "Nivium\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
@@ -79,12 +81,10 @@ Filename: "{app}\Nivium.exe"; Description: "{cm:LaunchProgram,Nivium}"; Flags: n
 [Code]
 { Windows does not delete the files of a running program. The browser is asked to close; what is
   left of it after five seconds is ended. }
-procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+procedure CloseBrowser;
 var
   Code, Tries: Integer;
 begin
-  if CurUninstallStep <> usUninstall then
-    exit;
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/im Nivium.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
   for Tries := 1 to 20 do
   begin
@@ -95,4 +95,34 @@ begin
   end;
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im Nivium.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Sleep(1000);
+end;
+
+{ Gecko's programs are Mozilla's, and note in the registry how they started, each under its own path. }
+procedure ForgetEngine(Notes: String);
+var
+  Names: TArrayOfString;
+  I: Integer;
+  Ours: String;
+begin
+  Ours := Lowercase(ExpandConstant('{app}\gecko'));
+  if RegGetValueNames(HKCU, Notes, Names) then
+    for I := 0 to GetArrayLength(Names) - 1 do
+      if Pos(Ours, Lowercase(Names[I])) = 1 then
+        RegDeleteValue(HKCU, Notes, Names[I]);
+  RegDeleteKeyIfEmpty(HKCU, Notes);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+    CloseBrowser;
+  if CurUninstallStep = usPostUninstall then
+  begin
+    ForgetEngine('Software\Mozilla\Firefox\Launcher');
+    ForgetEngine('Software\Mozilla\Firefox\Default Browser Agent');
+    ForgetEngine('Software\Mozilla\Firefox\DllPrefetchExperiment');
+    ForgetEngine('Software\Mozilla\Firefox\PreXULSkeletonUISettings');
+    RegDeleteKeyIfEmpty(HKCU, 'Software\Mozilla\Firefox');
+    RegDeleteKeyIfEmpty(HKCU, 'Software\Mozilla');
+  end;
 end;

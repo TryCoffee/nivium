@@ -1,0 +1,30 @@
+diff --git a/build/config/win/BUILD.gn b/build/config/win/BUILD.gn
+index 1edf10346d..6ae0fa5a24 100644
+--- a/build/config/win/BUILD.gn
++++ b/build/config/win/BUILD.gn
+@@ -176,6 +176,11 @@ config("compiler") {
+ 
+     # Enable /prefetch-inputs to improve linking performance.
+     ldflags += [ "/prefetch-inputs" ]
++
++    # Microsoft's debug files for its libraries are not there on other systems.
++    if (host_os != "win") {
++      ldflags += [ "/ignore:4099" ]
++    }
+   }
+ 
+   # Some binaries create PDBs larger than 4 GiB. Increasing the PDB page size to
+diff --git a/build/toolchain/win/BUILD.gn b/build/toolchain/win/BUILD.gn
+index 860b6af807..49434ba126 100644
+--- a/build/toolchain/win/BUILD.gn
++++ b/build/toolchain/win/BUILD.gn
+@@ -15,7 +15,8 @@ assert(is_win, "Should only be running on Windows")
+ 
+ # Copy the VS runtime DLL for the default toolchain to the root build directory
+ # so things will run.
+-if (current_toolchain == default_toolchain) {
++# (Only there: nothing runs in it when built on another system.)
++if (current_toolchain == default_toolchain && host_os == "win") {
+   if (is_debug) {
+     configuration_name = "Debug"
+   } else {

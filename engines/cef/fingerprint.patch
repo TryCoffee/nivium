@@ -1411,7 +1411,7 @@ diff -urN a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/ren
 diff -urN a/third_party/blink/renderer/platform/fingerprint.cc b/third_party/blink/renderer/platform/fingerprint.cc
 --- a/third_party/blink/renderer/platform/fingerprint.cc
 +++ b/third_party/blink/renderer/platform/fingerprint.cc
-@@ -0,0 +1,315 @@
+@@ -0,0 +1,480 @@
 +// Copyright 2026 The browser's authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1663,6 +1663,54 @@ diff -urN a/third_party/blink/renderer/platform/fingerprint.cc b/third_party/bli
 +                   kIntel[random % kIntel.size()], ", ",
 +                   embedded ? "OpenGL ES 3.2)" : "OpenGL 4.6)"});
 +  }
++#elif BUILDFLAG(IS_WIN)
++  // Names as in the drivers, numbers as on the cards.
++  static constexpr auto kNvidia = std::to_array<const char*>({
++      "GTX 1050 Ti (0x00001C82)",
++      "GTX 1060 6GB (0x00001C03)",
++      "GTX 1070 (0x00001B81)",
++      "GTX 1080 (0x00001B80)",
++      "GTX 1650 (0x00001F82)",
++      "GTX 1660 SUPER (0x000021C4)",
++      "RTX 2060 (0x00001F08)",
++      "RTX 2070 SUPER (0x00001E84)",
++      "RTX 3060 (0x00002504)",
++      "RTX 3060 Ti (0x00002489)",
++      "RTX 3070 (0x00002484)",
++      "RTX 3080 (0x00002206)",
++      "RTX 4060 (0x00002882)",
++      "RTX 4070 (0x00002786)",
++  });
++  static constexpr auto kAmd = std::to_array<const char*>({
++      "RX 580 Series (0x000067DF)",
++      "RX 5700 XT (0x0000731F)",
++      "RX 6600 (0x000073FF)",
++      "RX 6700 XT (0x000073DF)",
++      "RX 6800 XT (0x000073BF)",
++      "RX 7800 XT (0x0000747E)",
++  });
++  static constexpr auto kIntel = std::to_array<const char*>({
++      "HD Graphics 520 (0x00001916)",
++      "HD Graphics 530 (0x00001912)",
++      "HD Graphics 620 (0x00005916)",
++      "UHD Graphics 620 (0x00005917)",
++      "UHD Graphics 630 (0x00003E92)",
++      "Iris(R) Xe Graphics (0x00009A49)",
++  });
++  const uint64_t random = Mix(token, 1);
++  constexpr char kApi[] = " Direct3D11 vs_5_0 ps_5_0, D3D11)";
++  if (renderer.contains("NVIDIA")) {
++    return StrCat({"ANGLE (NVIDIA, NVIDIA GeForce ",
++                   kNvidia[random % kNvidia.size()], kApi});
++  }
++  if (renderer.contains("AMD") || renderer.contains("Radeon")) {
++    return StrCat(
++        {"ANGLE (AMD, AMD Radeon ", kAmd[random % kAmd.size()], kApi});
++  }
++  if (renderer.contains("Intel")) {
++    return StrCat(
++        {"ANGLE (Intel, Intel(R) ", kIntel[random % kIntel.size()], kApi});
++  }
 +#endif
 +  return renderer;
 +}
@@ -1721,6 +1769,123 @@ diff -urN a/third_party/blink/renderer/platform/fingerprint.cc b/third_party/bli
 +    known->clear();
 +  }
 +  return known->emplace(name, IsFromSystem(name)).first->second;
++#elif BUILDFLAG(IS_WIN)
++  // What every Windows 10 and 11 has, whatever its language, and the old names
++  // Blink maps to those. More come with the languages in use, or with Office.
++  static constexpr auto kCommon = std::to_array<const char*>({
++      "Arial",
++      "Arial Black",
++      "Bahnschrift",
++      "Calibri",
++      "Cambria",
++      "Cambria Math",
++      "Candara",
++      "Cascadia Code",
++      "Cascadia Mono",
++      "Comic Sans MS",
++      "Consolas",
++      "Constantia",
++      "Corbel",
++      "Courier",
++      "Courier New",
++      "Ebrima",
++      "Franklin Gothic Medium",
++      "Gabriola",
++      "Gadugi",
++      "Georgia",
++      "Helvetica",
++      "Impact",
++      "Ink Free",
++      "Javanese Text",
++      "Leelawadee UI",
++      "Lucida Console",
++      "Lucida Sans Unicode",
++      "Malgun Gothic",
++      "Microsoft Himalaya",
++      "Microsoft JhengHei",
++      "Microsoft JhengHei UI",
++      "Microsoft New Tai Lue",
++      "Microsoft PhagsPa",
++      "Microsoft Sans Serif",
++      "Microsoft Tai Le",
++      "Microsoft YaHei",
++      "Microsoft YaHei UI",
++      "Microsoft Yi Baiti",
++      "MingLiU-ExtB",
++      "MingLiU_HKSCS-ExtB",
++      "Mongolian Baiti",
++      "MS Gothic",
++      "MS PGothic",
++      "MS Sans Serif",
++      "MS Serif",
++      "MS UI Gothic",
++      "MV Boli",
++      "Myanmar Text",
++      "Nirmala UI",
++      "NSimSun",
++      "Palatino Linotype",
++      "PMingLiU-ExtB",
++      "Segoe Fluent Icons",
++      "Segoe MDL2 Assets",
++      "Segoe Print",
++      "Segoe Script",
++      "Segoe UI",
++      "Segoe UI Emoji",
++      "Segoe UI Historic",
++      "Segoe UI Symbol",
++      "Segoe UI Variable",
++      "Segoe UI Variable Display",
++      "Segoe UI Variable Small",
++      "Segoe UI Variable Text",
++      "SimSun",
++      "SimSun-ExtB",
++      "Sitka",
++      "Sitka Banner",
++      "Sitka Display",
++      "Sitka Heading",
++      "Sitka Small",
++      "Sitka Subheading",
++      "Sitka Text",
++      "Sylfaen",
++      "Symbol",
++      "Tahoma",
++      "Times",
++      "Times New Roman",
++      "Trebuchet MS",
++      "Verdana",
++      "Webdings",
++      "Wingdings",
++      "Yu Gothic",
++      "Yu Gothic UI",
++  });
++  static constexpr auto kStyles = std::to_array<const char*>({
++      " Black",
++      " Bold",
++      " Italic",
++      " Light",
++      " Regular",
++      " Semibold",
++      " Semilight",
++  });
++  // The name may end with a style: "Segoe UI Light", or with local() "Arial
++  // Bold Italic".
++  for (StringView name = family;;) {
++    if (std::ranges::any_of(kCommon, [&](const char* common) {
++          return EqualIgnoringAsciiCase(name, StringView(common));
++        })) {
++      return true;
++    }
++    const auto style = std::ranges::find_if(kStyles, [&](const char* ending) {
++      const StringView end(ending);
++      return name.length() > end.length() &&
++             EqualIgnoringAsciiCase(
++                 StringView(name, name.length() - end.length()), end);
++    });
++    if (style == kStyles.end()) {
++      return false;
++    }
++    name = StringView(name, 0, name.length() - StringView(*style).length());
++  }
 +#else
 +  return true;
 +#endif

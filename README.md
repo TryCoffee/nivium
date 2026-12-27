@@ -46,9 +46,13 @@ and installs the AppImage anywhere else. To remove it, end the command with `| s
 [latest release](https://github.com/TryCoffee/nivium/releases/latest). Apple has not checked it, so the first start
 takes [one more step](docs/INSTALL.md#macos).
 
+**Windows** (experimental; Windows 10 or 11, 64-bit): the `-setup.exe` of the
+[latest release](https://github.com/TryCoffee/nivium/releases/latest). It is not signed, so Windows
+[warns before it runs](docs/INSTALL.md#windows). Chromium and Gecko, no Ladybird.
+
 > [!IMPORTANT]
-> **This is early software.** Gecko (the engine of Firefox) and Ladybird are experimental, as is the macOS
-> version. A Windows version is being tested.
+> **This is early software.** Gecko (the engine of Firefox) and Ladybird are experimental, as are the
+> macOS and Windows versions.
 
 > [!NOTE]
 > **Made with a lot of help from an AI.** One human decided what it should do and said "no, again" a lot; an AI wrote

@@ -6,12 +6,14 @@ use iced::futures::Stream;
 use iced::futures::channel::mpsc;
 use iced::window::Position;
 use iced::{Point, Size};
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use windows::Win32::Foundation::{CloseHandle, HLOCAL, HWND, LocalFree, POINT, RECT, STILL_ACTIVE};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, HWND, LocalFree, POINT, RECT, STILL_ACTIVE};
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
 use windows::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize};
+use windows::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject};
 use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, KEY_NOTIFY, KEY_READ, REG_NOTIFY_CHANGE_LAST_SET, RRF_RT_REG_DWORD, RegGetValueW, RegNotifyChangeKeyValue, RegOpenKeyExW};
 use windows::Win32::System::Threading::{GetCurrentProcessId, GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -212,6 +214,32 @@ pub fn alive(process: u32) -> bool {
         let asked = GetExitCodeProcess(open, &mut code).is_ok();
         let _ = CloseHandle(open);
         asked && code == STILL_ACTIVE.0 as u32
+    }
+}
+
+/// Holds a process and all that it starts: they end when this is dropped, and with the browser, however that ends.
+pub struct Leash(HANDLE);
+// SAFETY: a handle is a number, good on every thread.
+unsafe impl Send for Leash {}
+
+impl Leash {
+    pub fn on(child: &std::process::Child) -> windows::core::Result<Self> {
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: a new object without a name, told of a structure that lives through the call, and a running process.
+        unsafe {
+            let leash = Self(CreateJobObjectW(None, None)?);
+            SetInformationJobObject(leash.0, JobObjectExtendedLimitInformation, (&raw const limits).cast(), size_of_val(&limits) as u32)?;
+            AssignProcessToJobObject(leash.0, HANDLE(child.as_raw_handle()))?;
+            Ok(leash)
+        }
+    }
+}
+
+impl Drop for Leash {
+    fn drop(&mut self) {
+        // SAFETY: ours, and used no more.
+        let _ = unsafe { CloseHandle(self.0) };
     }
 }
 

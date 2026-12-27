@@ -4,10 +4,15 @@
 //! window is switched off, the system gives us what is meant for it, and what falls on the page goes on from here.
 //! Takes the same orders as the Linux compositor (`compositor.rs`).
 //!
+//! A helper's page (`remote.rs`) is a window of its process: that one is told where it belongs and whether it has the
+//! keyboard, and does it itself (`win.sys.mjs` in `engines/gecko`), so that nothing here ever waits for a helper.
+//!
 //! All of it happens on CEF's UI thread, to which the pages' windows belong. Our own windows belong to another, which
 //! must never wait for this one: the system carries messages between a window and its child.
 
 use crate::engine::{Event, ViewId};
+use crate::remote;
+use crate::remote::protocol::{Input, ToHelper};
 use cef::ImplWindow;
 use iced::window::Id as WindowId;
 use std::cell::RefCell;
@@ -18,7 +23,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::MapWindowPoints;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, GetKeyState, IsWindowEnabled, MAPVK_VSC_TO_VK_EX, MapVirtualKeyW, SetFocus, VK_CONTROL, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_SHIFT};
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, GetKeyState, MAPVK_VSC_TO_VK_EX, MapVirtualKeyW, SetFocus, VK_CONTROL, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_SHIFT};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
@@ -55,6 +61,12 @@ pub enum ToCompositor {
     Quit,
     /// The UI wants the keyboard (its address bar, a field of a menu).
     KeysToUi(WindowId),
+    /// It does no longer.
+    KeysToPage(WindowId),
+    /// The window of a helper's page.
+    Layer(ViewId, u32),
+    /// The user has pressed a mouse button there.
+    Pressed(ViewId),
 }
 
 /// A window of the UI's. What it shows and where may be told before the window itself is there.
@@ -72,6 +84,10 @@ struct Screen {
 #[derive(Default)]
 struct Page {
     window: Option<cef::Window>,
+    /// Instead of that: a helper's window.
+    theirs: Option<HWND>,
+    /// The helper has been told that it has the keyboard.
+    keyboard: bool,
     /// Of the page area, in pixels.
     size: (u32, u32),
     /// Which of our windows it is in.
@@ -82,7 +98,7 @@ struct Page {
 
 impl Page {
     fn handle(&self) -> Option<HWND> {
-        self.window.as_ref().map(|w| HWND(w.window_handle().0.cast()))
+        self.theirs.or_else(|| self.window.as_ref().map(|w| HWND(w.window_handle().0.cast())))
     }
 }
 
@@ -125,6 +141,8 @@ pub fn start(events: super::Events) -> Handle {
         let _ = unsafe { SetWindowsHookExW(WH_CBT, Some(made), None, GetCurrentThreadId()) };
         // SAFETY: a window of this thread, and a function as above.
         let _ = unsafe { SetWindowSubclass(park(), Some(ending), 0, 0) };
+        // SAFETY: a function as above, called on this thread as it looks for messages.
+        let _ = unsafe { SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(in_front), 0, 0, WINEVENT_OUTOFCONTEXT) };
     });
     Handle { socket: String::new() }
 }
@@ -234,13 +252,22 @@ fn carry_out(s: &mut State, message: ToCompositor) {
             }
             if before != Some(view) {
                 s.screens.entry(id).or_default().typing = false;
-                if let Some(page) = before.and_then(|b| s.pages.get_mut(&b)) {
-                    detach(page);
+                if let Some((view, page)) = before.and_then(|b| Some((b, s.pages.get_mut(&b)?))) {
+                    detach(view, page);
                 }
             }
             arrange(s, id);
             keyboard(s, id);
         }
+        C::Layer(view, window) => {
+            let page = s.pages.entry(view).or_default();
+            (page.theirs, page.on, page.painted, page.keyboard) = (Some(HWND(window as usize as *mut _)), None, (0, 0), false);
+            if let Some(id) = showing(s, view) {
+                arrange(s, id);
+                keyboard(s, id);
+            }
+        }
+        C::Pressed(view) => clicked(s, view),
         C::Size(view, width, height) => {
             s.pages.entry(view).or_default().size = (width, height);
             if let Some(id) = showing(s, view) {
@@ -258,6 +285,10 @@ fn carry_out(s: &mut State, message: ToCompositor) {
         }
         C::KeysToUi(id) => {
             s.screens.entry(id).or_default().typing = true;
+            keyboard(s, id);
+        }
+        C::KeysToPage(id) => {
+            s.screens.entry(id).or_default().typing = false;
             keyboard(s, id);
         }
         // Our window has the keyboard again: the page, if it was the page that had it.
@@ -280,7 +311,9 @@ fn carry_out(s: &mut State, message: ToCompositor) {
             // A click on the page gives it the keyboard.
             if pressed && let Some(id) = showing(s, view) {
                 s.screens.entry(id).or_default().typing = false;
-                if let Some(page) = s.pages.get(&view).and_then(Page::handle) {
+                if s.pages.get(&view).is_some_and(|p| p.theirs.is_some()) {
+                    keyboard(s, id);
+                } else if let Some(page) = s.pages.get(&view).and_then(Page::handle) {
                     // SAFETY: a window of this thread.
                     let _ = unsafe { SetFocus(Some(page)) };
                 }
@@ -337,23 +370,28 @@ fn carry_out(s: &mut State, message: ToCompositor) {
         }
         C::Detach(id, done) => {
             if let Some(screen) = s.screens.remove(&id)
-                && let Some(page) = screen.view.and_then(|v| s.pages.get_mut(&v))
+                && let Some((view, page)) = screen.view.and_then(|v| Some((v, s.pages.get_mut(&v)?)))
             {
-                detach(page);
+                // Our window is about to be gone, and what is in it goes with it: this cannot wait for the helper to do it.
+                if let Some(theirs) = page.theirs.filter(|_| page.on.is_some()) {
+                    // SAFETY: a window of a helper's, or none any more, and one of this thread.
+                    let _ = unsafe { SetParent(theirs, Some(park())) };
+                }
+                detach(view, page);
             }
             let _ = done.send(());
         }
         C::Forget(view) => {
             EXTENSION_POPUPS.lock().unwrap().retain(|v| *v != view);
             if let Some(mut page) = s.pages.remove(&view) {
-                detach(&mut page);
+                detach(view, &mut page);
             }
             for screen in s.screens.values_mut().filter(|screen| screen.view == Some(view)) {
                 screen.view = None;
             }
         }
         C::Quit => {
-            s.pages.values_mut().for_each(detach);
+            s.pages.iter_mut().for_each(|(view, page)| detach(*view, page));
             s.pages.clear();
             s.screens.clear();
         }
@@ -396,15 +434,28 @@ fn pass(s: &State, message: u32, more: usize) {
 }
 
 /// The keyboard to the page or to the UI, if our window is the one in use.
-fn keyboard(s: &State, id: WindowId) {
+fn keyboard(s: &mut State, id: WindowId) {
     let Some(screen) = s.screens.get(&id).filter(|s| !s.window.is_invalid()) else { return };
+    // SAFETY: a question about a window.
+    let used = unsafe { GetForegroundWindow() } == screen.window;
+    let ours = screen.typing || screen.beneath;
+    if let Some((view, page)) = screen.view.and_then(|v| Some((v, s.pages.get_mut(&v)?))).filter(|(_, p)| p.theirs.is_some() && p.on == Some(id)) {
+        let in_use = used && !screen.typing;
+        // While something of ours is over the page, we get the keys (it knows: `Put`), but it is still the page in use: a
+        // dropdown would close, and scripts would hear that the user has left. Also if it has them already: the system may
+        // have given them to our window since.
+        if in_use != page.keyboard || in_use && !screen.beneath {
+            remote::tell(view, |view| ToHelper::Input { view, input: Input::Focus(in_use) });
+        }
+        page.keyboard = in_use;
+        return;
+    }
     let page = screen.view.and_then(|v| s.pages.get(&v)).filter(|p| p.on == Some(id)).and_then(Page::handle);
     // SAFETY: windows of ours, or none.
     unsafe {
-        if GetForegroundWindow() != screen.window {
+        if !used {
             return;
         }
-        let ours = screen.typing || !IsWindowEnabled(page.unwrap_or_default()).as_bool();
         let to = page.filter(|_| !ours).unwrap_or(screen.window);
         let now = GetFocus();
         // Within the page is fine, too.
@@ -414,7 +465,14 @@ fn keyboard(s: &State, id: WindowId) {
     }
 }
 
-fn detach(page: &mut Page) {
+fn detach(view: ViewId, page: &mut Page) {
+    if page.theirs.is_some() {
+        page.keyboard = false;
+        if page.on.take().is_some() {
+            remote::tell(view, |view| ToHelper::Put { view, on: None, at: [0; 4], under: false });
+        }
+        return;
+    }
     let (Some(handle), Some(window)) = (page.handle(), &mut page.window) else { return };
     if page.on.take().is_some() {
         // SAFETY: a window of this thread.
@@ -432,15 +490,21 @@ fn arrange(s: &mut State, id: WindowId) {
     let Some(page) = s.pages.get_mut(&view) else { return };
     let ((x, y), (w, h)) = (screen.place, page.size);
     let Some(handle) = page.handle().filter(|_| w > 0 && h > 0) else { return };
-    // SAFETY: two live windows, one of them of this thread.
-    unsafe {
-        if page.on != Some(id) {
-            let _ = SetParent(handle, Some(screen.window));
-        }
-        let _ = SetWindowPos(handle, Some(HWND_TOP), x, y, w as i32, h as i32, SWP_NOACTIVATE);
-        let _ = EnableWindow(handle, !screen.beneath);
-        if page.on.replace(id) != Some(id) {
-            page.window.as_mut().unwrap().show();
+    if page.theirs.is_some() {
+        page.on = Some(id);
+        let (on, under) = (Some(screen.window.0 as usize as u64), screen.beneath);
+        remote::tell(view, |view| ToHelper::Put { view, on, at: [x, y, w as i32, h as i32], under });
+    } else {
+        // SAFETY: two live windows, one of them of this thread.
+        unsafe {
+            if page.on != Some(id) {
+                let _ = SetParent(handle, Some(screen.window));
+            }
+            let _ = SetWindowPos(handle, Some(HWND_TOP), x, y, w as i32, h as i32, SWP_NOACTIVATE);
+            let _ = EnableWindow(handle, !screen.beneath);
+            if page.on.replace(id) != Some(id) {
+                page.window.as_mut().unwrap().show();
+            }
         }
     }
     // The UI leaves a hole for the page from here on.
@@ -482,17 +546,29 @@ fn pressed(on: HWND) {
     STATE.with(|s| {
         let Ok(mut s) = s.try_borrow_mut() else { return };
         // SAFETY: a question about two windows.
-        let page = s.pages.iter().find(|(_, p)| p.handle().is_some_and(|h| h == on || unsafe { IsChild(h, on) }.as_bool())).map(|(v, p)| (*v, p.on));
-        let Some((view, Some(id))) = page else { return };
-        if s.screens.get(&id).is_none_or(|screen| screen.beneath) {
-            // It came from the UI, which knows.
-            return;
+        let page = s.pages.iter().find(|(_, p)| p.handle().is_some_and(|h| h == on || unsafe { IsChild(h, on) }.as_bool())).map(|(v, _)| *v);
+        if let Some(view) = page {
+            clicked(&mut s, view);
         }
-        if let Some(screen) = s.screens.get_mut(&id) {
-            screen.typing = false;
-        }
-        tell(&s.events, view, Event::Pressed);
     });
+}
+
+fn clicked(s: &mut State, view: ViewId) {
+    let Some(page) = s.pages.get(&view) else { return };
+    let (Some(id), theirs) = (page.on, page.theirs.is_some()) else { return };
+    // If something of ours is over the page, it came from the UI, which knows.
+    let Some(screen) = s.screens.get_mut(&id).filter(|screen| !screen.beneath) else { return };
+    screen.typing = false;
+    tell(&s.events, view, Event::Pressed);
+    if theirs {
+        keyboard(s, id);
+    }
+}
+
+/// Another window is in front now, of any program: a helper's page does not notice by itself.
+unsafe extern "system" fn in_front(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
+    let screens = STATE.with(|s| s.try_borrow().map(|s| s.screens.keys().copied().collect::<Vec<_>>()).unwrap_or_default());
+    screens.into_iter().for_each(|id| on_main(ToCompositor::Focus(id)));
 }
 
 /// Every window of a program hears that it has to end; one that is always there passes it on.

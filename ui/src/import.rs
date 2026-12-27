@@ -363,10 +363,16 @@ use crate::windows::alive;
 
 /// Deletes copies left by a browser that ended in the middle of reading them.
 fn clean_up() {
-    let Some(folder) = temporary() else { return };
+    if let Some(folder) = temporary() {
+        remove_left(&folder, &copies());
+    }
+}
+
+/// Deletes the folders of browsers that did not get to it, named after `prefix` with their process's number.
+pub fn remove_left(folder: &Path, prefix: &str) {
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let name = entry.file_name();
-        let Some(process) = name.to_str().and_then(|n| n.strip_prefix(&copies())?.split('-').next()?.parse().ok()) else { continue };
+        let Some(process) = name.to_str().and_then(|n| n.strip_prefix(prefix)?.split('-').next()?.parse().ok()) else { continue };
         if !alive(process) {
             let _ = std::fs::remove_dir_all(entry.path());
         }

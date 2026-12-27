@@ -11,6 +11,8 @@ const number = () => 2 ** 45 + Math.floor(Math.random() * 2 ** 45);
 export const tabs = new (class extends EventEmitter {
   views = new Map();
   dark = false;
+  /** Windows: the browser's own shortcuts, as "2 t". */
+  chords = new Set();
   /** The page on screen in the window used last. */
   active = null;
 

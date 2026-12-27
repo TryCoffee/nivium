@@ -1373,7 +1373,7 @@ impl Browser {
         ]
         .spacing(4)
         .align_y(Alignment::Center);
-        motion::drop_in(look, container(bar).padding(8).style(look.popup()).boxed(), look.popup_radius()).boxed()
+        opaque(motion::drop_in(look, container(bar).padding(8).style(look.popup()).boxed(), look.popup_radius())).boxed()
     }
 
     /// The settings: a column of categories, and the chosen one's content, or what the search found.
@@ -1816,7 +1816,8 @@ fn window_button<'a>(look: Look, which: Icon, message: Message, close: bool) -> 
 }
 
 fn popup_box<'a>(look: Look, content: impl Widget<Message> + 'a, width: f32) -> Element<'a, Message> {
-    motion::drop_in(look, container(content).padding(12).width(width).style(look.popup()).boxed(), look.popup_radius()).boxed()
+    // A click on its background is not one on the page beneath.
+    opaque(motion::drop_in(look, container(content).padding(12).width(width).style(look.popup()).boxed(), look.popup_radius())).boxed()
 }
 
 /// Room at the top left for the window buttons macOS draws itself.

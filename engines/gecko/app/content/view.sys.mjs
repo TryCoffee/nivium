@@ -16,6 +16,8 @@ const system = Services.scriptSecurityManager.getSystemPrincipal();
 let count = 0;
 /** On macOS: what stands in for a window of the browser's compositor. */
 let mac = null;
+/** On Windows: what makes a page's window a part of the browser's. */
+let win = null;
 let numbers = 0;
 
 export const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
@@ -65,12 +67,17 @@ export class View {
   #input = null;
   #lent = null;
   #place = null;
+  /** Windows: the page's window, and where it belongs. */
+  #native = 0;
+  #put = null;
 
   constructor(id, dark) {
     this.id = id;
     this.#dark = dark;
     if (Services.appinfo.OS === "Darwin") {
       mac ??= ChromeUtils.importESModule("chrome://nivium/content/mac.sys.mjs");
+    } else if (Services.appinfo.OS === "WINNT") {
+      win ??= ChromeUtils.importESModule("chrome://nivium/content/win.sys.mjs");
     }
   }
 
@@ -283,7 +290,14 @@ export class View {
     }
   }
 
-  /** macOS. */
+  /** Windows: the same. */
+  put(put) {
+    this.#put = put;
+    if (this.#native) {
+      win.put(this.#native, put);
+    }
+  }
+
   /** "Back" or "Forward". */
   go(where) {
     if (where === "Back") {
@@ -293,8 +307,31 @@ export class View {
     }
   }
 
+  /** macOS; on Windows only who has the keyboard. */
   input(input) {
+    if (this.#native) {
+      win.focus(this.#native, input.Focus);
+    }
     this.#input?.take(input);
+  }
+
+  /** Windows: the user pressed a mouse button or a key here, not over it in the browser. True: it was not for the page. */
+  #taken(event) {
+    if (event.type === "mousedown") {
+      if (this.#put && !this.#put.under) {
+        win.focus(this.#native, true);
+      }
+      tell("Pressed", this.id);
+      return false;
+    }
+    const chord = win.chord(event);
+    if (!tabs.chords.has(`${chord.keys} ${chord.key}`)) {
+      return false;
+    }
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    tell("Chord", [this.id, chord]);
+    return true;
   }
 
   #lend() {
@@ -320,6 +357,8 @@ export class View {
     }
     this.#waiting.clear();
     tools.gone(this);
+    win?.gone(this.#native);
+    this.#native = 0;
     this.window?.close();
     this.window = this.browser = null;
   }
@@ -363,7 +402,7 @@ export class View {
       }
     }, { mozSystemGroup: true });
     for (const type of ["mousedown", "keydown"]) {
-      window.addEventListener(type, () => (this.#touched = ChromeUtils.now()), true);
+      window.addEventListener(type, event => (win && this.#taken(event)) || (this.#touched = ChromeUtils.now()), true);
     }
     this.#renew();
     tabs.emit("created", this);
@@ -374,11 +413,19 @@ export class View {
       // Once it is there: then the engine has made what it draws on.
       window.requestAnimationFrame(() => window.setTimeout(() => this.window && this.#lend(), 0));
     }
+    if (win) {
+      // The engine gives a new window a place and size of its own as it shows it.
+      window.requestAnimationFrame(() => this.#put && this.put(this.#put));
+    }
   }
 
   /** Before the window appears (view.js). */
   opening(window) {
     mac?.hide(window);
+    if (win) {
+      this.#native = win.take(window);
+      tell("Layer", [this.id, this.#native]);
+    }
   }
 
   #renew() {
@@ -629,7 +676,7 @@ export class View {
 
   /** `entries`: { label, enabled, chosen, run }, { heading } or null for a line. With `below` instead of `run`: opens those. */
   menu(at, entries, dismissed = () => {}) {
-    if (this.#lent) {
+    if (this.#lent || win) {
       // Counted from the screen's corner; on Linux a page's window is always there.
       const { mozInnerScreenX: x, mozInnerScreenY: y, devicePixelRatio: scale } = this.window;
       at = [at[0] - x * scale, at[1] - y * scale, at[2], at[3]];

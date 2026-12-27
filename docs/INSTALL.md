@@ -39,3 +39,25 @@ has been tried on few computers.
 The browser tells you when there is a new version; replace the app in Applications with it. Your tabs, bookmarks and
 settings stay: they are in `~/Library/Application Support`. When you save the first password, macOS asks whether Nivium
 may use its key in the Keychain.
+
+## Windows
+
+For 64-bit Windows 11 and 10 (version 1809 and newer). Experimental: it is the newest version, and has been tried on
+Windows 11 only.
+
+1. Download `nivium-VERSION-windows-x86_64-setup.exe` from the
+   [latest release](https://github.com/TryCoffee/nivium/releases/latest). Your browser may say that the file is not
+   commonly downloaded: keep it.
+2. Start it. Windows says that it protected your PC, as the installer is not signed. Press **More info**, then
+   **Run anyway**. If Smart App Control is on, there is no such button: Windows then runs no program it does not know.
+3. It installs for you alone and needs no administrator. To remove it: Settings > Apps > Installed apps.
+
+`SHA256SUMS` in the release has the checksum: `certutil -hashfile nivium-VERSION-windows-x86_64-setup.exe SHA256`.
+
+The browser tells you when there is a new version; its installer updates the one you have. Your tabs, bookmarks and
+settings stay: they are in `%LOCALAPPDATA%\Nivium`, also after you remove the program. Saved passwords are locked with
+your Windows account.
+
+Rather not install it? Unpack `nivium-VERSION-windows-x86_64.zip` anywhere and start `Nivium.exe`.
+
+There is no Ladybird on Windows. Protected video and music, as on Netflix, need a Gecko tab; Nivium offers to switch.

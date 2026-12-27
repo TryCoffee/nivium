@@ -23,6 +23,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// The helper program of an engine, if it is installed next to the browser.
+#[cfg(windows)]
+pub fn program(engine: EngineKind) -> Option<PathBuf> {
+    // Firefox's own program, which starts the engine: what makes it our helper is said as it is started (`gecko`).
+    let path = std::env::current_exe().ok()?.with_file_name("gecko").join("firefox.exe");
+    (engine == EngineKind::Gecko && path.is_file()).then_some(path)
+}
+
+/// The helper program of an engine, if it is installed next to the browser.
+#[cfg(not(windows))]
 pub fn program(engine: EngineKind) -> Option<PathBuf> {
     let name = match engine {
         EngineKind::Ladybird => "browser-ladybird",
@@ -88,7 +97,7 @@ pub const WIDEVINE: &str = "NIVIUM_WIDEVINE";
 
 /// The newest that Gecko has downloaded.
 pub fn widevine(engine: EngineKind) -> Option<PathBuf> {
-    let versions = std::fs::read_dir(data_dir(engine).join("profile/gmp-widevinecdm")).ok()?;
+    let versions = std::fs::read_dir(data_dir(engine).join("profile").join("gmp-widevinecdm")).ok()?;
     let whole = versions.flatten().map(|v| v.path()).filter(|v| v.join("manifest.json").is_file());
     whole.max_by_key(|v| v.metadata().and_then(|m| m.modified()).ok())
 }
@@ -109,6 +118,9 @@ struct Desk {
 
 struct Helper {
     child: Child,
+    /// First of what goes with it: nothing may use the folders any more.
+    #[cfg(windows)]
+    _leash: Option<crate::windows::Leash>,
     to: Pipe,
     /// Its open views; told if it dies.
     views: Arc<Mutex<HashSet<ViewId>>>,
@@ -137,6 +149,9 @@ impl Folders {
         let folders = Self { temp: runtime.join(&name), uploads: crate::chromium::data_dir().with_file_name("uploads").join(&name) };
         let make = |path: &PathBuf| {
             std::fs::create_dir_all(path.parent().unwrap())?;
+            if n == 0 {
+                crate::import::remove_left(path.parent().unwrap(), "nivium-");
+            }
             crate::import::private_folder(path)
         };
         make(&folders.temp)?;
@@ -147,6 +162,14 @@ impl Folders {
 
 impl Drop for Folders {
     fn drop(&mut self) {
+        // Processes that have been ended may hold on to their files for a moment.
+        #[cfg(windows)]
+        for _ in 0..40 {
+            if std::fs::remove_dir_all(&self.temp).is_ok() || !self.temp.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
         let _ = std::fs::remove_dir_all(&self.temp);
         let _ = std::fs::remove_dir_all(&self.uploads);
     }
@@ -196,6 +219,29 @@ fn hand_over(paths: Vec<PathBuf>, uploads: &Path, id: u64) -> Vec<PathBuf> {
     })
 }
 
+/// Windows: what `engines/gecko/browser-gecko` does elsewhere: starts Firefox's engine with our own layer in place of its
+/// interface.
+#[cfg(windows)]
+fn gecko(program: &Path, private: bool, lists: &Path, temp: &Path) -> std::io::Result<std::process::Command> {
+    use std::os::windows::io::AsRawHandle;
+    let profile = if private { temp.to_owned() } else { data_dir(EngineKind::Gecko) }.join("profile");
+    std::fs::create_dir_all(&profile)?;
+    if private {
+        std::fs::write(profile.join("user.js"), "user_pref(\"browser.cache.disk.enable\", false);\n")?;
+    }
+    let mut command = crate::downloads::program(program);
+    command.arg("-app").arg(program.with_file_name("nivium").join("application.ini")).arg("-profile").arg(profile);
+    // Its first process starts the real one, and is to stay as long as that does.
+    command.args(["-no-remote", "-new-instance", "-wait-for-browser"]);
+    command.envs(["MOZ_REMOTE_SETTINGS_DEVTOOLS", "MOZ_CRASHREPORTER_DISABLE", "MOZ_LEGACY_PROFILES", "MOZ_ALLOW_DOWNGRADE"].map(|v| (v, "1")));
+    command.env("NIVIUM_LISTS", lists).env("TEMP", temp).env("TMP", temp);
+    // Where it writes what is not for us; it must lead somewhere (`pipe.sys.mjs`).
+    if std::io::stderr().as_raw_handle().is_null() {
+        command.stderr(Stdio::null());
+    }
+    Ok(command)
+}
+
 impl Helper {
     fn start(engine: EngineKind, private: bool, rules: &Rules, events: mpsc::UnboundedSender<(ViewId, Event)>) -> Result<Self, String> {
         let program = program(engine).ok_or_else(|| format!("{} is not installed", engine.name()))?;
@@ -209,25 +255,29 @@ impl Helper {
             own.arg(crate::confined::FLAG).arg(program);
             own
         };
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
         let mut command = crate::downloads::program(program);
+        #[cfg(windows)]
+        let mut command = gecko(&program, private, &lists, &folders.temp).map_err(|e| e.to_string())?;
+        #[cfg(not(windows))]
         if private {
             command.arg("--private");
-            // What the other tabs have for protected media, instead of a download for each time.
-            if let Some(module) = widevine(engine) {
-                command.env(WIDEVINE, module);
-            }
         } else {
             let data = data_dir(engine);
             std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
             command.arg(data);
         }
+        if private {
+            // What the other tabs have for protected media, instead of a download for each time.
+            if let Some(module) = widevine(engine) {
+                command.env(WIDEVINE, module);
+            }
+        }
         #[cfg(target_os = "macos")]
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        #[cfg(not(windows))]
+        command.arg(lists).arg(&folders.temp).arg(&folders.uploads);
         let mut child = command
-            .arg(lists)
-            .arg(&folders.temp)
-            .arg(&folders.uploads)
             .env("TMPDIR", &folders.temp)
             .env("XDG_CACHE_HOME", folders.temp.join("cache"))
             .env("NIVIUM_DOWNLOADS", crate::downloads::folder())
@@ -239,6 +289,8 @@ impl Helper {
             .stdout(Stdio::piped())
             .spawn()
             .map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        let leash = crate::windows::Leash::on(&child).inspect_err(|e| eprintln!("{} is on no leash: {e}", engine.name())).ok();
         let to = pipe(child.stdin.take().unwrap(), engine).map_err(|e| e.to_string())?;
         let views: Arc<Mutex<HashSet<ViewId>>> = Arc::default();
         let logins = LoginFields::default();
@@ -284,8 +336,20 @@ impl Helper {
                 }
             })
             .map_err(|e| e.to_string())?;
-        let helper = Self { child, to, views, logins, objections, fetching, _folders: folders };
+        let helper = Self {
+            child,
+            #[cfg(windows)]
+            _leash: leash,
+            to,
+            views,
+            logins,
+            objections,
+            fetching,
+            _folders: folders,
+        };
         helper.configure(rules);
+        #[cfg(windows)]
+        helper.send(&ToHelper::Chords(chords::all()));
         Ok(helper)
     }
 
@@ -322,12 +386,47 @@ fn send(to: &Pipe, message: &ToHelper) {
     }
 }
 
-/// macOS: which helper each view is in, for what goes there without the UI (`chromium/mac.rs`).
-#[cfg(target_os = "macos")]
+/// Windows: the browser's own shortcuts, for pages that get their keys from the system.
+#[cfg(windows)]
+mod chords {
+    use super::protocol::Chord;
+    use iced::keyboard::{Key, Modifiers, key::Named};
+
+    /// By their names on pages. The rest are single signs.
+    const NAMED: [(&str, Named); 10] = [
+        ("Tab", Named::Tab),
+        ("PageUp", Named::PageUp),
+        ("PageDown", Named::PageDown),
+        ("ArrowLeft", Named::ArrowLeft),
+        ("ArrowRight", Named::ArrowRight),
+        ("F3", Named::F3),
+        ("F5", Named::F5),
+        ("F6", Named::F6),
+        ("F11", Named::F11),
+        ("F12", Named::F12),
+    ];
+    const SIGNS: &str = "0123456789abcdefghijklmnopqrstuvwxyz=-,";
+    const MODIFIERS: [Modifiers; 4] = [Modifiers::SHIFT, Modifiers::CTRL, Modifiers::ALT, Modifiers::LOGO];
+
+    pub fn read(Chord { key, keys }: &Chord) -> (Key, Modifiers) {
+        let named = NAMED.iter().find(|(name, _)| name == key).map(|(_, named)| Key::Named(*named));
+        let held = MODIFIERS.iter().enumerate().filter(|(bit, _)| keys & 1 << bit != 0).map(|(_, m)| *m).collect();
+        (named.unwrap_or_else(|| Key::Character(key.as_str().into())), held)
+    }
+
+    pub fn all() -> Vec<Chord> {
+        let names = NAMED.iter().map(|(name, _)| name.to_string()).chain(SIGNS.chars().map(String::from));
+        let chords = names.flat_map(|key| (0..16).map(move |keys| Chord { key: key.clone(), keys }));
+        chords.filter(|c| { let (key, held) = read(c); crate::shortcut_for(&key, held).is_some() }).collect()
+    }
+}
+
+/// Which helper each view is in, for what goes there without the UI (`chromium/mac.rs`, `chromium/win.rs`).
+#[cfg(not(target_os = "linux"))]
 static PIPES: std::sync::LazyLock<Mutex<HashMap<ViewId, Pipe>>> = std::sync::LazyLock::new(Mutex::default);
 
 /// Tells the helper that has this view something; `false` if none has.
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "linux"))]
 pub fn tell(view: ViewId, message: impl FnOnce(u64) -> ToHelper) -> bool {
     let pipes = PIPES.lock().unwrap();
     let Some(to) = pipes.get(&view) else { return false };
@@ -584,12 +683,23 @@ fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe
         }
         FromHelper::Popup(v, true) => (v, Event::PopupOpened(EXTENSION_POPUP)),
         FromHelper::Popup(v, false) => (v, Event::PopupClosed(EXTENSION_POPUP)),
-        #[cfg(target_os = "macos")]
+        #[cfg(not(target_os = "linux"))]
         FromHelper::Layer(v, context) => (v, Event::Layer(context)),
         #[cfg(target_os = "macos")]
         FromHelper::Cursor(v, name) => (v, Event::Cursor(cursor(&name))),
+        #[cfg(windows)]
+        FromHelper::Pressed(v) => return crate::chromium::get().into_iter().for_each(|c| c.pressed(ViewId(v))),
+        #[cfg(windows)]
+        FromHelper::Chord(v, chord) => {
+            let (key, held) = chords::read(&chord);
+            (v, Event::Chord(key, held))
+        }
+        #[cfg(target_os = "linux")]
+        FromHelper::Layer(..) => return,
         #[cfg(not(target_os = "macos"))]
-        FromHelper::Layer(..) | FromHelper::Cursor(..) => return,
+        FromHelper::Cursor(..) => return,
+        #[cfg(not(windows))]
+        FromHelper::Pressed(_) | FromHelper::Chord(..) => return,
         FromHelper::Crashed(v, why) => (v, Event::Crashed(why)),
         FromHelper::Closed(v) => (v, Event::Closed),
     };
@@ -653,7 +763,7 @@ impl Remotes {
         self.views.insert(view, key);
         if let Some(helper) = self.helpers.get(&key) {
             helper.views.lock().unwrap().insert(view);
-            #[cfg(target_os = "macos")]
+            #[cfg(not(target_os = "linux"))]
             PIPES.lock().unwrap().insert(view, helper.to.clone());
         }
     }
@@ -750,7 +860,7 @@ impl Remotes {
             Command::Close => {
                 helper.views.lock().unwrap().remove(&view);
                 helper.logins.lock().unwrap().remove(&v);
-                #[cfg(target_os = "macos")]
+                #[cfg(not(target_os = "linux"))]
                 PIPES.lock().unwrap().remove(&view);
                 if let Some(chromium) = crate::chromium::get() {
                     chromium.forget(view);

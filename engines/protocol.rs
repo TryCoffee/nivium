@@ -3,7 +3,8 @@
 //
 // Pages themselves do not go this way. A helper is a Wayland client of the browser's own compositor:
 // one window per view, with the app id "browser-view-N". Input comes to it there, too. On macOS there is no such
-// thing: the helper says which layer (CoreAnimation context) its page is drawn on, and input goes this way.
+// thing: the helper says which layer (CoreAnimation context) its page is drawn on, and input goes this way. On Windows
+// the helper's window becomes a child of the browser's, and gets its input from the system.
 
 use serde::{Deserialize, Serialize};
 
@@ -91,8 +92,20 @@ pub enum ToHelper {
     /// macOS: the page area's size in pixels, how many pixels a point has, and where its top left corner is on
     /// the screen, in points.
     Place { view: u64, width: u32, height: u32, scale: f64, at: [f64; 2] },
-    /// macOS.
+    /// macOS. On Windows only [`Input::Focus`].
     Input { view: u64, input: Input },
+    /// Windows: the page belongs into this window of the browser's, there (x, y, width, height; pixels); none: into none.
+    /// `under`: something of the browser's is over it, so that the system must give it no input.
+    Put { view: u64, on: Option<u64>, at: [i32; 4], under: bool },
+    /// Windows: the browser's own shortcuts, which are not for the page: a [`FromHelper::Chord`] tells of each.
+    Chords(Vec<Chord>),
+}
+
+/// A key, as pages call it, or its letter; `keys`: as for [`Input`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Chord {
+    pub key: String,
+    pub keys: u8,
 }
 
 /// What the user does with an extension.
@@ -203,8 +216,11 @@ pub enum FromHelper {
     Page { ask: u64, page: String, url: String, classes: String, ids: String },
     /// Before a page, or a frame in one, is asked for: are there tracking codes in its address? `source`: who leads there.
     Address { ask: u64, page: String, url: String, source: String, frame: bool },
-    /// macOS: the CoreAnimation context the page is drawn in; 0: none now.
+    /// macOS: the CoreAnimation context the page is drawn in; 0: none now. Windows: the page's window.
     Layer(u64, u32),
+    /// Windows: a mouse button was pressed on the page.
+    Pressed(u64),
+    Chord(u64, Chord),
     /// macOS: the pointer the page wants, by its name in CSS.
     Cursor(u64, String),
     /// The helper has made the page `new` itself, for one that keeps hold of the window it opens, or for an extension: it

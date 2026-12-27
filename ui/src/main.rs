@@ -528,6 +528,9 @@ pub struct Browser {
     /// A field was being edited when last looked.
     #[cfg(not(target_os = "linux"))]
     editing_was: bool,
+    /// A shortcut came from the page's own window, and the keys with it.
+    #[cfg(windows)]
+    chorded: bool,
     /// Its widgets are inside this: operations on them must not reach those of other windows.
     root: iced::widget::Id,
     /// Tabs opened behind the one on screen since it was selected.
@@ -1151,7 +1154,7 @@ impl App {
                     return self.open_window(size, move |w, shared| drop(w.open_like(shared, url, private, picked)));
                 }
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(not(target_os = "linux"))]
             Message::Engine(view, EngineEvent::Layer(context)) => {
                 if let Some(c) = chromium::get() {
                     c.layer(view, context);
@@ -1682,6 +1685,8 @@ impl Browser {
             entered: false,
             #[cfg(not(target_os = "linux"))]
             editing_was: false,
+            #[cfg(windows)]
+            chorded: false,
             address_pending: None,
             size,
             covered: true,
@@ -2308,6 +2313,10 @@ impl Browser {
         let ours = drawn || self.popup.is_some() || self.tab_menu.is_some() || self.field_menu.is_some() || self.editing.is_some() || self.address_pending.is_some();
         let offering = self.editing.is_some() && !self.offers.is_empty() && tab.page == Page::Web;
         direct::aim(self.id, page.filter(|_| !drawn), page.filter(|_| self.page_focused && !ours));
+        #[cfg(windows)]
+        if std::mem::take(&mut self.chorded) && page.is_some() && self.page_focused && !ours && let Some(c) = chromium::get() {
+            c.keys_to_page(self.id);
+        }
         // The page's window has the keyboard by itself; ours takes it when a field of ours wants it.
         #[cfg(not(target_os = "linux"))]
         if std::mem::replace(&mut self.editing_was, self.editing.is_some()) != self.editing.is_some()
@@ -2513,7 +2522,9 @@ impl Browser {
                     EngineEvent::Permissions(list) => tab.permissions = list,
                     EngineEvent::Widevine(_) | EngineEvent::Download(_) | EngineEvent::OpenedAgain(_) | EngineEvent::Extensions(..) | EngineEvent::Opened { .. } | EngineEvent::Rules | EngineEvent::WouldAsk(_) | EngineEvent::NewWindow(_) => {}
                     #[cfg(target_os = "macos")]
-                    EngineEvent::Quit | EngineEvent::Layer(_) => {}
+                    EngineEvent::Quit => {}
+                    #[cfg(not(target_os = "linux"))]
+                    EngineEvent::Layer(_) => {}
                     #[cfg(windows)]
                     EngineEvent::Ended { .. } => {}
                     EngineEvent::NothingToShow => {
@@ -2576,6 +2587,8 @@ impl Browser {
                             if let Some(c) = chromium::get() {
                                 c.keys_to_ui(self.id);
                             }
+                            #[cfg(windows)]
+                            (self.chorded = true);
                             return self.handle(app, Message::Shortcut(shortcut));
                         }
                     }

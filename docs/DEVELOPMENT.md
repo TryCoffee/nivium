@@ -450,7 +450,7 @@ command from `ninja -t commands`, compile it alone, and link `libcef.so` with it
 
 The patch also takes out CEF's `SetBackgroundVisible(false)`: pages that name no background were see-through, so black text
 stood on our dark window. Now they are white, or dark if they ask for that (`color-scheme`), as in Chrome. Where the official
-CEF is used (Windows), `background.js` stands in.
+CEF is used, `background.js` stands in.
 
 For macOS (Apple's chips), also on Linux: the macOS SDK from Xcode first (into `mac-sdk/` in the build folder: `build.sh`
 copies it to its place, as every update of the source clears that; Apple does not allow passing it on), then
@@ -488,22 +488,38 @@ packaging/macos/dmg.sh OUT/Nivium.app Nivium.dmg
 The helpers draw into IOSurfaces, which the browser shows in a layer beneath its own picture. Not signed by a developer
 account: whoever downloads it has to allow it once in System Settings (docs/INSTALL.md).
 
-### Windows (being tested)
+### Windows
 
-Built on Linux with `cargo-xwin`, against the official CEF: Chromium only, without our engine patches (no H.264, no
-protection from fingerprinting, no script for YouTube's ads).
+Built on Linux, engine and browser. Microsoft's headers and libraries come from Microsoft (`engines/cef/win-sdk.sh`, and
+`cargo-xwin` for the browser); neither may be passed on.
 
 ```
+engines/cef/start.sh fetch-win && engines/cef/start.sh compile-win    # after `fetch`; "compile for Windows exit 0" in progress.log
+engines/cef/pack.sh win                                               # win-dist/..., the CEF_DIR
+engines/gecko/layout-win.sh GECKO_DIR                                 # Mozilla's own build for Windows, our layer; needs 7z
 RUSTFLAGS="-C target-feature=+crt-static" cargo xwin build --release --target x86_64-pc-windows-msvc \
     -p browser --features library --example nivium
-packaging/windows/package.sh nivium.dll CEF_DIR OUT       # the program's folder and a zip
-ISCC.exe /DVersion=X nivium.iss                           # in OUT, on Windows: the installer (Inno Setup)
+packaging/windows/package.sh nivium.dll CEF_DIR GECKO_DIR OUT         # the program's folder and a zip
+ISCC.exe /DVersion=X nivium.iss                                       # in OUT, on Windows: the installer (Inno Setup)
 ```
 
+- What `win-cross.patch` and `win-sdk.sh` are for: Chromium's build files expect Windows as the host, and its sources write the
+  names of Microsoft's files with other capitals than Microsoft does (links in the SDK's folder stand in).
+- The V8 snapshot is the plain one, as on the Mac. No RLZ (Google's count of who brought it a user), which CEF's own build has.
 - The program is a library: Chromium's sandbox needs the browser and page processes to be the same starter, so CEF's
   `bootstrap.exe` is our `Nivium.exe` (`brand.mjs` gives it our icon and name) and loads `Nivium.dll` (`RunWinMain`).
 - Pages are child windows of ours (`chromium/win.rs`); our picture lies above them by DirectComposition. Extension popups are
   Chromium's own windows, caught as they are made and kept under our button.
+- **Gecko** is started by the browser itself (`gecko` in `remote.rs`; no script): Mozilla's `firefox.exe`, unchanged, with
+  our layer as its application. Widevine only trusts programs with Mozilla's signature files beside them. Its processes
+  are in a job of ours (`windows::Leash`) and end with the browser, however that ends.
+  - Its page is a window of its own process, which becomes a child of ours: `Layer` names it, `Put` says where it belongs. The
+    layer moves it itself (`win.sys.mjs`, by js-ctypes), so that none of our threads waits for Gecko.
+  - Keys go to the page's window as Windows gives them. So the layer knows our shortcuts (`Chords`), and hands them back
+    (`Chord`). Gecko goes by whether its window is the active one, which a child never is: it is told so (`focus`).
+  - It speaks over its standard input and output, which it opens itself: the engine has no such pipes on Windows (`pipe.sys.mjs`).
+  - Mozilla's programs note in the registry how they started (`HKCU\Software\Mozilla\Firefox`, by path); the uninstaller
+    removes that. An empty `C:\ProgramData\Mozilla-...` stays.
 - Windows locks files for reading, too: what a second start reads lies in `lock.note`, beside the lock.
 - Data: `%LOCALAPPDATA%\Nivium`. The key of saved passwords is sealed by Windows for the user (DPAPI).
 
@@ -600,5 +616,6 @@ In a real page, after that fix, runs interleaved:
 - Gecko: location and sharing the screen are refused; no
   extensions in private tabs. Which camera or microphone is used, the engine decides.
 - Ladybird: links for other programs do nothing, except `mailto:`, which is opened without asking.
-- macOS: input methods and dead keys in the helper engines. Windows: every engine but Chromium, our own CEF.
+- macOS: input methods and dead keys in the helper engines. Windows: Ladybird, notifications of
+  pages in Gecko tabs, a test on Windows 10.
 - Linux: Wayland only. Data: `$XDG_DATA_HOME/browser/chromium` (macOS: `~/Library/Application Support/browser`).

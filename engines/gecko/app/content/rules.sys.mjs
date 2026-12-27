@@ -31,7 +31,7 @@ export const ready = () => reading;
 /** Reads the lists again if they have changed. */
 export function refresh() {
   const file = Cc["@mozilla.org/file/local;1"].createInstance(Ci.nsIFile);
-  file.initWithPath(`${Services.env.get("NIVIUM_LISTS")}/combined.txt`);
+  file.initWithPath(PathUtils.join(Services.env.get("NIVIUM_LISTS"), "combined.txt"));
   const now = file.exists() ? file.lastModifiedTime : 0;
   if (!on || now === written) {
     return;

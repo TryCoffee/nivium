@@ -1643,10 +1643,22 @@ impl Chromium {
         self.compositor.send(ToCompositor::KeysToUi(id));
     }
 
-    /// The layer a helper process draws this page on.
-    #[cfg(target_os = "macos")]
+    /// A shortcut pressed on the page has been carried out, and the page is still the one in use.
+    #[cfg(windows)]
+    pub fn keys_to_page(&self, id: iced::window::Id) {
+        self.compositor.send(ToCompositor::KeysToPage(id));
+    }
+
+    /// The layer a helper process draws this page on, or its window there.
+    #[cfg(not(target_os = "linux"))]
     pub fn layer(&self, view: ViewId, context: u32) {
         self.compositor.send(ToCompositor::Layer(view, context));
+    }
+
+    /// A page of a helper's was pressed, in its own window.
+    #[cfg(windows)]
+    pub fn pressed(&self, view: ViewId) {
+        self.compositor.send(ToCompositor::Pressed(view));
     }
 
     /// Where the page area begins in the window, in pixels.

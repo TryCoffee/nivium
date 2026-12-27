@@ -1,6 +1,6 @@
 #!/bin/bash
 # Starts (or, after a stop or reboot, continues) the CEF build in the background at the lowest
-# priority. usage: start.sh [all|fetch|compile|fetch-mac|compile-mac]
+# priority. usage: start.sh [all|fetch|compile|fetch-mac|compile-mac|fetch-win|compile-win]
 # JOBS=18: so many compilers at once, not one for every thread; 36 of them take about 18 GB of memory.
 # Look: tail -f progress.log compile.log   Stop: systemctl --user stop cef-build   Pause: ... kill -s STOP / CONT
 set -e
