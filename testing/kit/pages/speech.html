@@ -1,0 +1,10 @@
+<!doctype html><meta charset=utf-8><title>speech</title><body style="font:30px sans-serif;margin:40px">
+<button id=mic style="font:30px sans-serif;width:400px;height:60px">microphone</button> <button id=talk style="font:30px sans-serif;width:400px;height:60px">speak to the page</button>
+<script>
+// What a page gets that wants to understand speech: Chromium's own way is to send the sound to Google.
+const rep=s=>fetch('/log',{method:'POST',body:s,keepalive:true});
+mic.onclick=()=>navigator.mediaDevices.getUserMedia({audio:true}).then(()=>rep('mic: got'),e=>rep('mic: '+e.name));
+talk.onclick=()=>{const R=window.SpeechRecognition||window.webkitSpeechRecognition;if(!R)return rep('speech: not there');
+  const r=new R;r.continuous=true;r.onstart=()=>rep('speech: started');r.onerror=e=>rep('speech: error '+e.error);r.onend=()=>rep('speech: ended');r.start()};
+addEventListener('load',()=>rep('speech page; reading aloud '+('speechSynthesis' in window?'there':'gone')));
+</script>

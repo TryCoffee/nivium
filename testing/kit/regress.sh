@@ -50,6 +50,11 @@ programs() {
   go a plain "served 15 /programs.html; wait 1200; $(y=150; for f in setup.exe tool.deb run.sh app.dmg one.jar all.zip; do echo -n "move 60 $y; click; exists 5 @/downloads/$f; wait 200; "; y=$((y + 100)); done) wait 6000; ctrl 16; gone 8" $U/programs.html
   check "programs are saved at once" "$(ls "$WORK/downloads" | paste -sd' ')" "all.zip app.dmg one.jar run.sh setup.exe tool.deb"
 }
+# A page that has the microphone: what is said to it stays between the two of them. (The names lead nowhere: nothing leaves this computer.)
+speech() {
+  go a plain "until 20 ^speech; wait 700; move 240 160; click; wait 1200; move 309 234; click; until 8 ^mic; wait 300; move 650 160; click; until 8 ^speech:; wait 4000; $bye" $U/speech.html --use-fake-device-for-media-stream "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE *.localhost, EXCLUDE 127.0.0.1"
+  check "speech recognition is not there, the rest is" "$(grep -E '^(speech|mic)' "$WORK/log" | paste -sd'|')" "speech page; reading aloud there|mic: got|speech: not there"
+}
 traffic() {
   mkdir -p "$WORK/data-g/browser"; cp -r "$WORK/data-a/browser/filters" "$WORK/data-g/browser/"
   go g plain "wait 4500; move 260 160; click; type a@b.pl; wait 3000; ctrl 38; wait 300; type example.com; key 28; wait 115000" $U/login.html --log-net-log="$WORK/net.json"
@@ -61,7 +66,7 @@ typing() { local -x SETTLE=4 NO_NETLOG=1;   # measures time: only when nothing e
   for i in 1 2 3; do go a http "$T" $U/test.html; cp "$WORK/run.txt" "$WORK/kit-lat-$i.txt"; done; python3 "$K/latency.py" "$WORK/kit-lat-"
 }
 new="$new password quitting extension"; long="$long traffic password rules extension no_https unsaved"
-regress_jobs="trackers sockets rules boxes third download programs no_https menu fullscreen quitting password unsaved dark light extension"
+regress_jobs="trackers sockets rules boxes third download programs speech no_https menu fullscreen quitting password unsaved dark light extension"
 no_crashes() { check "no crashes" "$(coredumpctl list --since "$since" --no-pager 2>/dev/null | grep -cF -e "$B" -e gecko/engine -e browser-ladybird)" 0; }
 regress_sheet() { sheet 1100 no_https/s1 menu/s2 extension/s3 extension/s4; mv "$WORK/sheet.png" "$WORK/regress.png"; echo "Look at $WORK/regress.png: no-https question, context menu, popup, opened tab."; }
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
