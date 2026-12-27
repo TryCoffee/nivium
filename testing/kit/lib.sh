@@ -164,10 +164,13 @@ job() {
     [ "$fails" = 0 ] && tidy
   ) > "$WORK/$1.txt" 2>&1
 }
-# at_home JOB: Chromium has spoken to nobody but the kit's server and those that the job's pages are about ($outside: "JOB HOST;").
+# at_home JOB: Chromium has spoken to nobody but the kit's server, the hosts of the filter lists (a new profile fetches them),
+# and those that the job's pages are about ($outside: "JOB HOST;").
+lists='easylist\.to|easylist-downloads\.adblockplus\.org|secure\.fanboy\.co\.nz|raw\.githubusercontent\.com|ublockorigin\.github\.io'
+outside='cr_protected storage\.googleapis\.com|cwip-shaka-proxy\.appspot\.com;'   # Google's public test clip for Widevine
 at_home() {
   local known; known=$(tr ';' '\n' <<< "$outside" | awk -v j="$1" '$1 == j {printf "|%s", $2}')
-  local met; met=$(sort -u "$WORK/outside" 2>/dev/null | grep -vE "^[0-9]+ [A-Z]+ [a-z]+://(127\.0\.0\.1$known)[:/]" | cut -c1-150 | paste -sd' '); [ -z "$met" ] || check "Chromium speaks to nobody else" "$met" ""
+  local met; met=$(sort -u "$WORK/outside" 2>/dev/null | grep -vE "^[0-9]+ [A-Z]+ [a-z]+://(127\.0\.0\.1|$lists$known)(:[0-9]+)?/" | cut -c1-150 | paste -sd' '); [ -z "$met" ] || check "Chromium speaks to nobody else" "$met" ""
 }
 # tidy: what a job that passed leaves: its pictures as small PNGs (for the contact sheets), its reports and checks' files;
 # no raw pictures, profiles, configurations or logs of the browser (a failed job keeps all of it, as evidence).
