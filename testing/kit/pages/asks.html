@@ -1,0 +1,26 @@
+<!doctype html><html lang=de><meta charset=utf-8><title>asks</title><body style="font:20px sans-serif;margin:20px">
+<button id=go style="font:30px sans-serif;width:500px;height:60px">los</button><br>
+<img id=pic src=/picture.svg width=200 height=100 alt="">
+<textarea id=t rows=2 cols=40 spellcheck=true>Thiss sentense has mistaiks</textarea>
+<form><input name=name autocomplete=name placeholder=Name> <input name=email autocomplete=email placeholder=E-Mail> <input name=cc autocomplete=cc-number placeholder=Karte> <input type=password autocomplete=new-password placeholder=Kennwort></form>
+<p>Der Winter kam in diesem Jahr früh in das Tal, und schon im Oktober lag auf den Dächern der erste Schnee. Die Bewohner hatten das Holz rechtzeitig aus dem Wald geholt, und in den Häusern brannten die Öfen vom Morgen bis in die Nacht. Wer nicht musste, ging nicht vor die Tür, denn der Wind trieb die Flocken so dicht über die Wiesen, dass man die Hand vor den Augen kaum sah. Nur die Kinder freuten sich, zogen ihre Schlitten den Hang hinauf und fuhren lachend wieder hinunter, bis die Mütter sie zum Essen riefen.
+<p>Am Abend saßen alle zusammen in der großen Stube, erzählten von früheren Wintern und tranken heißen Tee. Der Großvater erinnerte sich an ein Jahr, in dem der Schnee bis zu den Fenstern im ersten Stock gereicht hatte.
+<script>
+// Everything in Chromium that might turn to Google when a page or a user does something ordinary. The kit sees whom it speaks to.
+const rep=s=>fetch('/log',{method:'POST',body:s,keepalive:true});
+const ask=async(name,f)=>{let r;try{r=await Promise.race([f(),new Promise(r=>setTimeout(r,3000,'no answer'))])}catch(e){r=e.name}rep('asks '+name+': '+(typeof r=='object'?'got':r))};
+const there=(o,n)=>o&&n in o;
+go.onclick=async()=>{
+  for(const n of ['LanguageDetector','Translator','LanguageModel','Summarizer','Writer','Proofreader']){
+    if(!there(window,n)){rep('asks '+n+': not there');continue}
+    const o={sourceLanguage:'de',targetLanguage:'en'};
+    await ask(n+' available',()=>window[n].availability(o));await ask(n,()=>window[n].create(o))}
+  for(const n of ['browsingTopics'])there(document,n)?await ask(n,()=>document[n]()):rep('asks '+n+': not there');
+  for(const n of ['joinAdInterestGroup','getInterestGroupAdAuctionData','runAdAuction'])rep('asks '+n+': '+(there(navigator,n)?'there':'not there'));
+  await ask('passkey',()=>navigator.credentials.get({mediation:'conditional',publicKey:{challenge:new Uint8Array(16),timeout:2000}}));
+  await ask('place',()=>new Promise((a,b)=>navigator.geolocation.getCurrentPosition(()=>a('got'),e=>a('refused '+e.code))));
+  await ask('speech',()=>new Promise(a=>{const u=new SpeechSynthesisUtterance('eins');u.onend=()=>a('said');u.onerror=e=>a(e.error);speechSynthesis.speak(u)}));
+  await ask('push',async()=>{const r=await navigator.serviceWorker.register('/notify.js');await navigator.serviceWorker.ready;return r.pushManager.permissionState({userVisibleOnly:true})});
+  rep('asks done')};
+addEventListener('load',()=>setTimeout(()=>rep('asks page'),500));
+</script>
