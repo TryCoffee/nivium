@@ -609,6 +609,8 @@ pub struct Browser {
     pub settings_switched: Option<Instant>,
     /// The history, bookmarks and filter lists: their search.
     pub places_query: String,
+    /// "Clear all history" was pressed, and asks once more.
+    pub history_sure: bool,
     pub sync: sync::page::Form,
     /// Slim side tabs: the pointer is on them; they are open, or about to be; they lie over the page
     /// (also while they close).
@@ -987,7 +989,7 @@ impl App {
         passwords::open(|| {});
         places::load();
         if shared.settings.clear_on_exit {
-            places::forget_history();
+            places::forget_history(false);
         }
         // Chromium's switches may stand among them, as when it is started again.
         let mut url = given().map(|a| address::resolve(&a, shared.settings.search));
@@ -1499,7 +1501,7 @@ impl App {
         let keep = (s.settings.restore_tabs || again) && !s.settings.clear_on_exit;
         session::end(keep.then_some((&windows, &s.closed_windows(), again)));
         if s.settings.clear_on_exit {
-            places::forget_history();
+            places::forget_history(false);
             places::flush();
         }
         updating::tidy();
@@ -1772,6 +1774,7 @@ impl Browser {
             settings_query: String::new(),
             settings_switched: None,
             places_query: String::new(),
+            history_sure: false,
             sync: Default::default(),
             side_hovered: false,
             side_open: false,
@@ -3054,7 +3057,7 @@ impl Browser {
                 return self.handle(app, Message::AddressSubmitted);
             }
             Message::Bookmarks(act) => return self.bookmark(app, act),
-            Message::PlacesQuery(q) => self.places_query = q,
+            Message::PlacesQuery(q) => (self.places_query, self.history_sure) = (q, false),
             Message::ChooseList(id, on) => {
                 app.settings.filter_lists.insert(id.to_owned(), on);
                 app.save();
@@ -3087,7 +3090,12 @@ impl Browser {
                 app.save();
             }
             Message::ForgetVisit(url) => places::forget(&url),
-            Message::ForgetHistory => places::forget_history(),
+            // On all computers there is no way back.
+            Message::ForgetHistory if !self.history_sure && sync::shares_history() => self.history_sure = true,
+            Message::ForgetHistory => {
+                self.history_sure = false;
+                places::forget_history(true);
+            }
             Message::AddressSubmitted => {
                 self.address_pending = None;
                 let offer = self.offer.and_then(|i| self.offers.get(i).cloned());
@@ -3464,7 +3472,7 @@ impl Browser {
                 }
                 self.popup = None;
                 // Each category starts without a search, and with no password shown.
-                (self.places_query, self.passwords_query, self.password_shown) = (String::new(), String::new(), None);
+                (self.places_query, self.history_sure, self.passwords_query, self.password_shown) = (String::new(), false, String::new(), None);
                 self.removing = None;
                 // Only the engine knows which it has.
                 if category == Category::Extensions && EngineKind::Gecko.available() {

@@ -1,6 +1,7 @@
 //! History and bookmarks: where the user has been, and what they keep. Files of our own, in the
 //! browser's data folder, for every engine alike. Private tabs leave nothing here.
 
+use crate::sync::history::Kept;
 use crate::sync::merge::{self, Marks};
 use crate::sync::{self, code};
 use iced::widget::image::Handle;
@@ -17,6 +18,9 @@ pub struct Visit {
     pub visits: u32,
     /// Seconds since 1970.
     pub last: u64,
+    /// Not in the months on the sync server yet (`sync/history.rs`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub new: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -106,6 +110,9 @@ pub struct Places {
     /// The version on the sync server that the bookmarks were last the same as.
     #[serde(default)]
     synced: String,
+    /// While the history is synced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shared: Option<Kept>,
 }
 
 /// A site on the start page.
@@ -123,17 +130,18 @@ impl Places {
 
     /// Adds another browser's visits to ours, up to this time of its own.
     pub fn add_history(&mut self, profile: &str, visits: Vec<Visit>, until: i64) {
+        let shared = self.shared.is_some();
         let mut known: HashMap<String, usize> = self.history.iter().enumerate().map(|(i, v)| (v.url.clone(), i)).collect();
         for new in visits {
             if let Some(i) = known.get(&new.url) {
                 let v = &mut self.history[*i];
-                (v.visits, v.last) = (v.visits.saturating_add(new.visits), v.last.max(new.last));
+                (v.visits, v.last, v.new) = (v.visits.saturating_add(new.visits), v.last.max(new.last), shared);
                 if v.title.is_empty() {
                     v.title = new.title;
                 }
             } else {
                 known.insert(new.url.clone(), self.history.len());
-                self.history.push(new);
+                self.history.push(Visit { new: shared, ..new });
             }
         }
         self.imported.insert(profile.to_owned(), until);
@@ -468,7 +476,7 @@ struct State {
     dirty: bool,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { places: Places { history: vec![], bookmarks: vec![], folders: vec![], last_folder: BAR, blocked: 0, hidden: vec![], imported: BTreeMap::new(), synced: String::new() }, top: vec![], marks: None, loaded: false, dirty: false });
+static STATE: Mutex<State> = Mutex::new(State { places: Places { history: vec![], bookmarks: vec![], folders: vec![], last_folder: BAR, blocked: 0, hidden: vec![], imported: BTreeMap::new(), synced: String::new(), shared: None }, top: vec![], marks: None, loaded: false, dirty: false });
 
 /// The most kept; the least visited, longest ago go first.
 const MOST: usize = 50_000;
@@ -663,13 +671,55 @@ pub fn visited(url: &str) {
         return;
     }
     let mut s = STATE.lock().unwrap();
-    let t = now();
+    let (t, new) = (now(), s.places.shared.is_some());
     match s.places.history.iter_mut().find(|v| v.url == url) {
-        Some(v) => (v.visits, v.last) = (v.visits + 1, t),
-        None => s.places.history.push(Visit { url: url.to_owned(), title: String::new(), visits: 1, last: t }),
+        Some(v) => (v.visits, v.last, v.new) = (v.visits + 1, t, new),
+        None => s.places.history.push(Visit { url: url.to_owned(), title: String::new(), visits: 1, last: t, new }),
     }
     s.places.trim();
     s.dirty = true;
+    drop(s);
+    if new {
+        sync::visited(false);
+    }
+}
+
+/// The history is synced from now on. (Whoever holds the lock here never waits for the one in `sync`: that takes this one.)
+pub fn share() {
+    let mut s = STATE.lock().unwrap();
+    let Places { history, shared, .. } = &mut s.places;
+    if shared.is_none() {
+        *shared = Some(Kept::begin(history));
+        s.dirty = true;
+    }
+}
+
+/// For `sync/round.rs`: the history, and what is known there of its other copies.
+pub fn shared<T>(act: impl FnOnce(&mut Vec<Visit>, &mut Kept) -> T) -> T {
+    let mut s = STATE.lock().unwrap();
+    let Places { history, shared, .. } = &mut s.places;
+    // Sync was switched off while the server was being asked.
+    let Some(kept) = shared else { return act(&mut vec![], &mut Kept::default()) };
+    let result = act(history, kept);
+    let (changed, dropped) = (std::mem::take(&mut kept.changed), std::mem::take(&mut kept.dropped));
+    if changed {
+        s.places.trim();
+        s.dirty = true;
+    }
+    if dropped {
+        s.rank();
+        s.forget_marks();
+    }
+    result
+}
+
+/// The history is not synced, or no more.
+pub fn unshare() {
+    let mut s = STATE.lock().unwrap();
+    if s.places.shared.take().is_some() {
+        s.places.history.iter_mut().for_each(|v| v.new = false);
+        s.dirty = true;
+    }
 }
 
 pub fn imported_until(profile: &str) -> i64 {
@@ -684,12 +734,16 @@ pub fn import(profile: &str, bookmarks: Vec<Foreign>, visits: Vec<Visit>, until:
     let came = s.places.add_bookmarks(bookmarks);
     drop(s);
     sync::changed();
+    sync::visited(false);
     came
 }
 
 pub fn titled(url: &str, title: &str) {
     let mut s = STATE.lock().unwrap();
+    let shared = s.places.shared.is_some();
     if let Some(v) = s.places.history.iter_mut().find(|v| v.url == url && v.title != title) {
+        // Some pages change theirs all the time: no news for the other computers.
+        v.new |= shared && v.title.is_empty();
         v.title = title.to_owned();
         s.dirty = true;
     }
@@ -718,15 +772,29 @@ pub fn history(query: &str) -> Vec<Visit> {
 
 pub fn forget(url: &str) {
     let mut s = STATE.lock().unwrap();
+    // (Another computer's clock may be ahead.)
+    let until = s.places.history.iter().filter(|v| v.url == url).map(|v| v.last).max().unwrap_or_default().max(now());
     s.places.history.retain(|v| v.url != url);
+    if let Some(kept) = &mut s.places.shared {
+        kept.forget(Some(url), until);
+    }
     s.dirty = true;
     s.rank();
     s.forget_marks();
+    drop(s);
+    sync::visited(true);
 }
 
-pub fn forget_history() {
+/// `everywhere`: the user's wish, on all computers in sync. Not if this one keeps nothing when the browser closes.
+pub fn forget_history(everywhere: bool) {
     let mut s = STATE.lock().unwrap();
+    let until = s.places.history.iter().map(|v| v.last).max().unwrap_or_default().max(now());
     s.places.history.clear();
+    if !everywhere {
+        s.places.shared = None;
+    } else if let Some(kept) = &mut s.places.shared {
+        kept.forget(None, until);
+    }
     s.places.hidden.clear();
     // Whoever imports again wants it back.
     s.places.imported.clear();
@@ -734,6 +802,8 @@ pub fn forget_history() {
     s.dirty = true;
     s.rank();
     s.forget_marks();
+    drop(s);
+    sync::visited(true);
 }
 
 /// The bookmarks with all the query's words, the latest first.
@@ -874,7 +944,7 @@ mod tests {
     #[test]
     fn ranks_sites() {
         let t = now();
-        let visit = |url: &str, visits| Visit { url: url.into(), title: String::new(), visits, last: t };
+        let visit = |url: &str, visits| Visit { url: url.into(), title: String::new(), visits, last: t, new: false };
         let mut s = State { places: Places::default(), top: vec![], marks: None, loaded: false, dirty: false };
         s.places.history = vec![
             visit("https://www.a.com/deep", 9),
@@ -975,9 +1045,9 @@ mod tests {
             let mut s = STATE.lock().unwrap();
             let t = now();
             s.places.history = vec![
-                Visit { url: "https://www.example.com/".into(), title: "Example".into(), visits: 3, last: t },
-                Visit { url: "https://example.com/deep/page".into(), title: "Deep".into(), visits: 9, last: t },
-                Visit { url: "https://other.org/".into(), title: "An example too".into(), visits: 1, last: t - 400 * 86_400 },
+                Visit { url: "https://www.example.com/".into(), title: "Example".into(), visits: 3, last: t, new: false },
+                Visit { url: "https://example.com/deep/page".into(), title: "Deep".into(), visits: 9, last: t, new: false },
+                Visit { url: "https://other.org/".into(), title: "An example too".into(), visits: 1, last: t - 400 * 86_400, new: false },
             ];
             s.places.bookmarks = vec![];
         }

@@ -35,7 +35,8 @@ fn unletters(text: &str) -> Option<Vec<u8>> {
 }
 
 pub fn hex(data: &[u8]) -> String {
-    data.iter().map(|b| format!("{b:02x}")).collect()
+    let digit = |n: u8| char::from_digit(n.into(), 16).unwrap();
+    data.iter().flat_map(|b| [digit(b >> 4), digit(b & 15)]).collect()
 }
 
 /// So many random bytes, in hexadecimal: a name that nobody else has.

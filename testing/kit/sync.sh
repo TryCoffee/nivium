@@ -34,9 +34,10 @@ sync_b_end() { { declare -f left; echo "WORK='$WORK'; kill -9 \$(left b); exit 0
 sync_end() { bash "$WORK/srv-stop"; kill $(left b) 2>/dev/null; }
 OPEN_SYNC="ctrl 38; wait 300; type browser://settings/sync; key 28; wait 1500"
 SYNC_PAGE="980 110 900 1300"
+OPEN_HISTORY="ctrl 38; wait 300; type browser://settings/history; key 28; wait 1500"; HISTORY_FIND=211; HISTORY_X="1781 289"
 sync_pair() {   # all by hand: set up, the code, join; then changes on one arrive on the other
   sync_two || return
-  sync_when added 30 "$(sync_file a)" "win.html?n=B"; sync_when gone 30 "$(sync_file a)" "!https://both.example/"; sync_when set 30 "$(sync_toml a)" "restore_tabs = true"
+  sync_when added 30 "$(sync_file a)" "mark:win.html?n=B"; sync_when gone 30 "$(sync_file a)" "!https://both.example/"; sync_when set 30 "$(sync_toml a)" "restore_tabs = true"
   sync_when tabs 40 "$WORK/log.served" "win.html?n=C"; sync_when joined 30 "$(sync_file b)" "https://a.example/"
   sync_script code "wl-paste -n > '$WORK/code'"
   go a a "until 15 win A loaded; wait 800; $OPEN_SYNC; shot @/off.raw
@@ -68,7 +69,7 @@ sync_pair() {   # all by hand: set up, the code, join; then changes on one arriv
 sync_trouble() {   # the server goes away and comes back; one computer deletes everything; the other stops; quitting while a request waits
   sync_two || return
   Y join "$HERE" "$PASSWORD" "$WORK/data-a:Desk" "$WORK/data-b:Laptop"
-  sync_when first 25 "$(sync_file b)" "https://a.example/"; sync_when back 30 "$(sync_file a)" "win.html?n=B"
+  sync_when first 25 "$(sync_file b)" "https://a.example/"; sync_when back 30 "$(sync_file a)" "mark:win.html?n=B"
   go a a "until 15 win A loaded; do @/b-start; until 20 win B loaded; do @/first; wait 1000
     ; do @/srv-stop; ctrl 32; wait 900; key 28; wait 300; $OPEN_SYNC; wait 1500; shot @/offline.raw
     ; do @/srv-start; tap $SYNC_PAGE Try again; do @/back; wait 1000; shot @/online.raw
@@ -86,7 +87,28 @@ sync_trouble() {   # the server goes away and comes back; one computer deletes e
   check "no crash" "$(coredumpctl list -q --no-pager --since "@$KIT_START" 2>/dev/null | awk '$NF ~ /browser/' | wc -l)" 0
   echo "      in sync $(cat "$WORK/when-first") s after the start, and $(cat "$WORK/when-back") s after the server came back"
 }
+sync_history() {   # 230 old pages arrive; a new one within a minute; one is forgotten on both, then all, after a question
+  sync_two || return
+  Y join "$HERE" "$PASSWORD" "$WORK/data-a:Desk" "$WORK/data-b:Laptop"; Y seen "$(sync_file a)" 230
+  sync_when came 30 "$(sync_file b)" "https://old229.example/"; sync_when page 80 "$(sync_file a)" "win.html?n=C"
+  sync_when one 15 "$(sync_file b)" "!https://old7.example/"; sync_when all 15 "$(sync_file a)" "!https://old229.example/"
+  sync_script look "ls '$WORK'/srv/vaults/*/ > '$WORK/parts'"
+  go a a "until 15 win A loaded; do @/b-start; until 20 win B loaded; do @/came; do @/look; wait 3000; ctrl 20; wait 800; type $U/win.html?n=C; key 28; until 10 win C loaded; do @/page
+    ; do @/to-a; wait 500; $OPEN_HISTORY; shot @/list.raw; move 1500 $HISTORY_FIND; click; type old7.example; wait 700; shot @/found.raw; move $HISTORY_X; click; do @/one
+    ; do @/to-b; wait 500; $OPEN_HISTORY; shot @/there.raw; tap $SYNC_PAGE Clear all history; wait 600; shot @/ask.raw; tap $SYNC_PAGE Clear on all; do @/all; wait 500; shot @/clear.raw
+    ; do @/to-a; wait 500; do @/b-end; ctrl 16; gone 4" "$U/win.html?n=A"
+  sync_end
+  check "history: 230 pages are on the other computer" "$(sync_soon came 15) $(S many "$WORK/there.raw" "Old page 1" $SYNC_PAGE)" "yes 1"
+  check "they went over by the month" "$(grep -c '^history\.' "$WORK/parts" | sed 's/^[2-9]$/some/')" some
+  check "a new page is there within a minute" "$(sync_soon page 70) $(S many "$WORK/list.raw" "Tab C" $SYNC_PAGE)" "yes 1"
+  check "one forgotten here is forgotten there" "$(sync_soon one 9)" yes
+  check "clear all: asks first, then it is so on both" "$(S many "$WORK/ask.raw" "Clear on all computers" $SYNC_PAGE) $(sync_soon all 9) $(S many "$WORK/clear.raw" "Nothing yet." $SYNC_PAGE)" "1 yes 1"
+  check "nothing of it is left on the server, or could be read there" "$(cat "$WORK"/srv/vaults/*/history.* | wc -c | sed 's/^[0-9]\{1,4\}$/little/') $(grep -rlaE 'example|win.html' "$WORK/srv" | wc -l)" "little 0"
+  check "bookmarks stay" "$(sync_titles a)" "Both;Work/Only A;Work/Only B;"
+  check "no crash" "$(coredumpctl list -q --no-pager --since "@$KIT_START" 2>/dev/null | awk '$NF ~ /browser/' | wc -l)" 0
+  echo "      230 pages took $(cat "$WORK/when-came") s, a new one $(cat "$WORK/when-page") s, forgetting one $(cat "$WORK/when-one") s, all $(cat "$WORK/when-all") s"
+}
 # The same while Chromium does not run: the browser asks the server by itself (ui/src/net.rs).
 sync_alone() { local own='default_engine = "Gecko"\n'; sync_trouble; }
-long="sync_pair sync_trouble sync_alone $long"; sync_jobs="sync_pair sync_trouble sync_alone"
+long="sync_pair sync_trouble sync_alone sync_history $long"; sync_jobs="sync_pair sync_trouble sync_alone sync_history"
 [ "${BASH_SOURCE[0]}" = "$0" ] && { rm -rf "$WORK"/data-*; together ${@:-$sync_jobs}; echo "$fails failed, after $SECONDS s."; exit "$fails"; }

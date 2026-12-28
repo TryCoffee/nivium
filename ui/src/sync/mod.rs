@@ -5,6 +5,7 @@
 //! or when something has changed here. `docs/SYNC.md` has what goes over, and what does not.
 
 pub mod code;
+pub mod history;
 pub mod merge;
 pub mod page;
 pub mod round;
@@ -14,6 +15,8 @@ use crate::settings::Settings;
 use code::Secret;
 use iced::futures::channel::mpsc;
 use merge::Marks;
+use crate::places::Visit;
+use history::Kept;
 use round::{BOOKMARKS, COMPUTER, Computer, Known, Local, OpenTab, SETTINGS, What};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -28,6 +31,7 @@ const FIRST: Duration = Duration::from_secs(3);
 /// Changes come several at a time; tabs all the time.
 const SOON: Duration = Duration::from_secs(2);
 const TABS: Duration = Duration::from_secs(15);
+const HISTORY: Duration = Duration::from_secs(60);
 /// After something went wrong.
 const AGAIN: Duration = Duration::from_secs(120);
 
@@ -43,6 +47,9 @@ pub struct Joined {
     pub bookmarks: bool,
     pub settings: bool,
     pub tabs: bool,
+    /// Came later: who synced before switches it on themselves.
+    #[serde(default)]
+    pub history: bool,
 }
 
 struct State {
@@ -60,12 +67,14 @@ struct State {
     list: Option<List>,
     /// When to bring both sides together next.
     due: Option<Instant>,
+    /// When to tell what was visited here.
+    history: Option<Instant>,
     /// The user does not want to wait for the next try.
     hurry: bool,
 }
 
 static STATE: Mutex<State> =
-    Mutex::new(State { on: None, run: 0, trouble: None, done: false, others: vec![], now: None, windows: vec![], list: None, due: None, hurry: false });
+    Mutex::new(State { on: None, run: 0, trouble: None, done: false, others: vec![], now: None, windows: vec![], list: None, due: None, history: None, hurry: false });
 /// Something in it has changed.
 static NEWS: Condvar = Condvar::new();
 static ON: AtomicBool = AtomicBool::new(false);
@@ -165,6 +174,22 @@ pub fn changed() {
     }
 }
 
+pub fn shares_history() -> bool {
+    state().on.as_ref().is_some_and(|j| j.history)
+}
+
+/// The history has changed; `soon`: something was forgotten.
+pub fn visited(soon: bool) {
+    if is_on() {
+        let mut s = state();
+        if s.on.as_ref().is_some_and(|j| j.history) {
+            let at = Instant::now() + if soon { SOON } else { HISTORY };
+            s.history = Some(s.history.map_or(at, |due| due.min(at)));
+            NEWS.notify_all();
+        }
+    }
+}
+
 /// The settings are these now.
 pub fn settings(now: &Settings) {
     let mut s = state();
@@ -194,7 +219,7 @@ fn server(joined: &Joined) -> Server {
 }
 
 fn joined(server: String, secret: Secret) -> Joined {
-    Joined { server, secret, device: code::random_name(8), name: computer_name(), bookmarks: true, settings: true, tabs: true }
+    Joined { server, secret, device: code::random_name(8), name: computer_name(), bookmarks: true, settings: true, tabs: true, history: true }
 }
 
 /// "laptop", as the system calls it.
@@ -244,6 +269,7 @@ pub fn change(how: impl FnOnce(&mut Joined)) {
         if let Err(e) = save(joined) {
             eprintln!("sync.json not saved: {e}");
         }
+        s.history = Some(Instant::now());
         s.due_in(SOON);
     }
 }
@@ -251,6 +277,7 @@ pub fn change(how: impl FnOnce(&mut Joined)) {
 pub fn hurry() {
     let mut s = state();
     s.hurry = true;
+    s.history = Some(Instant::now());
     s.due_in(Duration::ZERO);
 }
 
@@ -291,10 +318,11 @@ fn stop() -> Option<Joined> {
     let mut s = state();
     ON.store(false, Ordering::Relaxed);
     s.run += 1;
-    (s.trouble, s.done, s.others, s.list, s.due) = (None, false, vec![], None, None);
+    (s.trouble, s.done, s.others, s.list, s.due, s.history) = (None, false, vec![], None, None, None);
     for path in [file("sync.json"), kept(BOOKMARKS), kept(SETTINGS)] {
         let _ = std::fs::remove_file(path);
     }
+    crate::places::unshare();
     NEWS.notify_all();
     s.on.take()
 }
@@ -306,6 +334,8 @@ fn run(joined: Joined, after: Duration) {
     let mut s = state();
     s.run += 1;
     s.on = Some(joined);
+    // What this browser had seen before it was last closed.
+    s.history = Some(Instant::now());
     ON.store(true, Ordering::Relaxed);
     let run = s.run;
     drop(s);
@@ -376,20 +406,25 @@ fn work(run: u64, server: &Server, device: &str) {
             if let Some(list) = s.list.take() {
                 known.parts = list.parts;
                 heard = true;
-                break s.on.as_ref().map(What::of);
+                break s.what();
             }
-            let wait = match s.due {
+            let wait = match [s.due, s.history].into_iter().flatten().min() {
                 // Nothing is known of the server before it has answered once.
                 _ if !heard => Duration::MAX,
-                Some(due) if due <= now => break s.on.as_ref().map(What::of),
+                Some(due) if due <= now => break s.what(),
                 Some(due) => due - now,
                 None => Duration::MAX,
             };
             s = NEWS.wait_timeout(s, wait.min(Duration::from_secs(3600))).unwrap().0;
         };
         s.due = None;
-        drop(s);
         let Some(what) = what else { return };
+        if what.tell {
+            s.history = None;
+        }
+        // While nobody can switch it off or on.
+        if what.history { crate::places::share() } else { crate::places::unshare() }
+        drop(s);
         let result = known.round(server, &Here { run }, device, what);
         let mut s = state();
         if s.run != run {
@@ -397,10 +432,18 @@ fn work(run: u64, server: &Server, device: &str) {
         }
         s.others = known.others.iter().map(|(device, (_, computer))| (device.clone(), computer.clone())).collect();
         match result {
-            Ok(()) => (s.trouble, s.done) = (None, true),
+            Ok(()) => {
+                (s.trouble, s.done) = (None, true);
+                if known.lost {
+                    s.history = Some(Instant::now() + SOON);
+                }
+            }
             Err(trouble) => {
                 if trouble != Trouble::Gone {
                     s.due_in(AGAIN);
+                    if what.tell {
+                        s.history = Some(Instant::now() + AGAIN);
+                    }
                 }
                 s.trouble = Some(trouble);
             }
@@ -410,9 +453,12 @@ fn work(run: u64, server: &Server, device: &str) {
     }
 }
 
-impl What {
-    fn of(joined: &Joined) -> Self {
-        Self { bookmarks: joined.bookmarks, settings: joined.settings }
+impl State {
+    fn what(&self) -> Option<What> {
+        let joined = self.on.as_ref()?;
+        // Who wants no traces here leaves none elsewhere.
+        let history = joined.history && self.now.as_ref().is_some_and(|n| !n.clear_on_exit);
+        Some(What { bookmarks: joined.bookmarks, settings: joined.settings, history, tell: self.history.is_some_and(|due| due <= Instant::now()) })
     }
 }
 
@@ -434,6 +480,10 @@ impl Local for Here {
         let s = state();
         let now = s.now.as_ref().expect("set at the start");
         (now.shared(base), now.synced.clone())
+    }
+
+    fn history<T>(&self, act: impl FnOnce(&mut Vec<Visit>, &mut Kept) -> T) -> T {
+        crate::places::shared(act)
     }
 
     /// They are the UI's: it is told, and answers through `settings`.

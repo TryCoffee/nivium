@@ -240,7 +240,7 @@ fn history(folder: &Path, since: i64) -> Result<(Vec<Visit>, i64), Box<dyn Error
             let new = db.query_row("SELECT COUNT(*) FROM visits WHERE url = ?1 AND visit_time > ?2", [row.get("id")?, since], |r| r.get(0)).unwrap_or(1);
             visits = visits.min(new).max(1);
         }
-        Ok(Visit { url, title: row.get::<_, Option<String>>("title")?.unwrap_or_default(), visits: visits.clamp(0, u32::MAX as i64) as u32, last: seconds(last) })
+        Ok(Visit { url, title: row.get::<_, Option<String>>("title")?.unwrap_or_default(), visits: visits.clamp(0, u32::MAX as i64) as u32, last: seconds(last), new: false })
     })?;
     Ok((visits.into_iter().filter(|v| web(&v.url)).collect(), until))
 }
@@ -747,7 +747,7 @@ mod tests {
         ))
         .unwrap();
         let mut here = places::Places::default();
-        let ours = Visit { url: "https://a.com/".into(), title: "Ours".into(), visits: 3, last: 100 };
+        let ours = Visit { url: "https://a.com/".into(), title: "Ours".into(), visits: 3, last: 100, new: false };
         here.add_history("ours", vec![ours], 0);
         let import = |here: &mut places::Places| {
             let (visits, until) = history(&folder.0, here.imported_until("theirs")).unwrap();

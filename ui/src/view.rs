@@ -569,8 +569,14 @@ impl Browser {
         if found.is_empty() {
             list = list.push(text(if self.places_query.is_empty() { "Nothing yet. Private tabs are never kept here." } else { "Nothing found." }).size(13).color(look.muted).boxed());
         }
-        let clear = button(text("Clear all history").size(12)).padding(Padding::from([5, 10])).style(look.row(false)).on_press(Message::ForgetHistory);
-        let note = if app.settings.clear_on_exit { "Cleared when the browser closes (Settings)." } else { "Kept on this computer only." };
+        let sure = self.history_sure;
+        let clear = button(text(if sure { "Clear on all computers" } else { "Clear all history" }).size(12).color(if sure { look.danger } else { look.text }));
+        let clear = clear.padding(Padding::from([5, 10])).style(look.row(sure)).on_press(Message::ForgetHistory);
+        let note = match () {
+            _ if app.settings.clear_on_exit => "Cleared when the browser closes (Settings).",
+            _ if crate::sync::shares_history() => "The same on all your computers in sync. What you clear here is cleared on all of them.",
+            _ => "Kept on this computer only.",
+        };
         library(self, look, Category::History.name(), "Search history", note, &self.places_query, list, Some(clear.boxed()))
     }
 

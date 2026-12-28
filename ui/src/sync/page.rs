@@ -44,6 +44,7 @@ pub enum Act {
     Bookmarks(bool),
     Settings(bool),
     Tabs(bool),
+    History(bool),
     ShowCode(bool),
     CopyCode,
     TryAgain,
@@ -101,6 +102,7 @@ impl Browser {
             Act::Bookmarks(on) => sync::change(|j| j.bookmarks = on),
             Act::Settings(on) => sync::change(|j| j.settings = on),
             Act::Tabs(on) => sync::change(|j| j.tabs = on),
+            Act::History(on) => sync::change(|j| j.history = on),
             Act::ShowCode(on) => (form.code_shown, form.copied) = (on, false),
             Act::CopyCode => {
                 form.copied = true;
@@ -159,7 +161,7 @@ impl Browser {
             (None, vec![setting(
                 look,
                 "The same on all your computers",
-                "Bookmarks, settings and open tabs, over a server of your own. They are encrypted before they leave this computer: the server cannot read them.",
+                "Bookmarks, history, settings and open tabs, over a server of your own. They are encrypted before they leave this computer: the server cannot read them.",
                 button(text("How to run a server").size(13)).padding(Padding::from([6, 12])).style(look.row(false)).on_press(Message::OpenNew(GUIDE)).boxed(),
             )]),
             (Some("Your first computer"), vec![
@@ -187,6 +189,7 @@ impl Browser {
         };
         let name = text_input("Name", &form.name).on_input(|t| m(Act::Name(t))).size(13).padding(8).width(220).style(look.input()).boxed();
         let tabs = if settings.clear_on_exit { "Not from here: this computer clears its data on exit." } else { "The other computers show what is open here. Never private tabs." };
+        let history = if settings.clear_on_exit { "Not with this computer: it clears its data on exit." } else { "The pages you visited in the last two years. Never private tabs. What you clear here is cleared on all computers." };
         let mut computers = vec![];
         for (device, computer) in others {
             let count = computer.windows.iter().map(Vec::len).sum::<usize>();
@@ -228,6 +231,7 @@ impl Browser {
                 setting(look, "Bookmarks", "And their folders.", switch(joined.bookmarks, Act::Bookmarks)),
                 setting(look, "Settings", "Also site rules and filter lists. Not what suits one screen: compact, glass, the picture, zoom.", switch(joined.settings, Act::Settings)),
                 setting(look, "Open tabs", tabs, switch(joined.tabs, Act::Tabs)),
+                setting(look, "History", history, switch(joined.history, Act::History)),
             ]),
             (Some("Your other computers"), computers),
             (Some("Stop syncing"), [

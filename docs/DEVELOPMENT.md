@@ -368,6 +368,10 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   (`synced`), and if it is in the other side's past (`Doc::was`): so neither a lost or restored file here nor an old
   copy put back on the server ever deletes anything. A new setting is synced unless `settings::OWN` has it. Settings and
   values a version does not know are passed on. If older versions would read a part wrongly, raise `round::FORMAT`.
+  The history has its own way (`history.rs`), as it is large: a small part for each computer (`recent.COMPUTER`, at most
+  once a minute) and one for each month (`history.202612`), written only once a computer has more than 200 pages that are
+  new. Taking the same in twice or in another order changes nothing, so it needs no common version; what is known of the
+  parts is in `places.json`, with the history. What was forgotten is a time, for one page (named by a hash) or for all.
   The server stands alone, outside the workspace, with a `Cargo.lock` of its own.
 - `ui/src/keys.rs`: physical keys as evdev codes for the page.
 - `ui/src/content.rs`: the page area: pointer input, its place in the window, the hole.
@@ -602,7 +606,7 @@ system now always ask for the real name, too (`AI_CANONNAME`).
 published (yet).
 
 - `all.sh [quick]`: everything that worked must still work: `regress.sh`, `leave.sh`, `import.sh`, `settings.sh`,
-  `side.sh`, `sync.sh` (two browsers and a sync server: build `server/` with `--release` first) and more side by side (each check in its own folder, desktop and web server port), the typing test alone afterwards.
+  `side.sh`, `sync.sh` (two browsers and a sync server; `sync_history` takes 2 minutes: build `server/` with `--release` first) and more side by side (each check in its own folder, desktop and web server port), the typing test alone afterwards.
   20 minutes. At most 2 desktops: 4 and another program once hung the graphics driver of the real desktop; the
   kit stops everything at the first driver error. It waits while a game runs (`game.py`; `FORCE=1` does not), at nice 10.
   In every run Chromium writes down whom it speaks to; a job fails if that is anybody but the kit's server
