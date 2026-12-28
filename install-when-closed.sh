@@ -1,17 +1,18 @@
 #!/bin/bash
 # Installs a finished, tested build as soon as the browser is closed, without building in its place.
-# usage: install-when-closed.sh DIR
+# usage: install-when-closed.sh DIR [SOURCE]
 # DIR is a cargo release folder: the browser and its engine (libcef.so and what belongs to it). Copies are made at
-# once, so DIR may change while this waits.
+# once, so DIR may change while this waits. SOURCE is the checkout it was built from, if that is another one (a worktree):
+# our Gecko layer comes from there.
 set -eu
-here=$(dirname "$(realpath "$0")"); from=$(realpath "$1")
+here=$(dirname "$(realpath "$0")"); from=$(realpath "$1"); source=$(realpath "${2:-$here}")
 cd "$here/target/release"; new=$here/target/new
 open() { pgrep -f "^$here/target/release/browser" > /dev/null; }
 mkdir -p "$new"
 # Gecko, if it is laid out here (engines/gecko/layout.sh target/gecko): with our layer as it is now.
 gecko=; [ ! -x "$here/target/gecko/browser-gecko" ] || gecko=$here/target/gecko
 if [ -n "$gecko" ]; then
-  rm -rf "$gecko.new"; cp -a --reflink=auto "$gecko" "$gecko.new"; "$here/engines/gecko/layout.sh" "$gecko.new"
+  rm -rf "$gecko.new"; cp -a --reflink=auto "$gecko" "$gecko.new"; "$source/engines/gecko/layout.sh" "$gecko.new"
 fi
 # Ladybird, if DIR's link names a version laid out here (target/ladybird-COMMIT): the link is switched to that one.
 ladybird=$(realpath -q "$from/browser-ladybird" || true)
