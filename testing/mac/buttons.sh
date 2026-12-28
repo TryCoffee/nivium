@@ -11,7 +11,7 @@ run() {   # NAME HOW SECONDS [ADDRESS]
   mkdir -p "$home/.config/browser"; printf 'check_updates = false\nrestore_tabs = true\n' > "$home/.config/browser/settings.toml"; : > "$log"
   open -n -g --env HOME="$home" --env DYLD_INSERT_LIBRARIES="$work/buttons.dylib" --env BUTTONS_OUT="$log" --env BUTTONS_HOW="$2" --stderr "$work/$1.err" --stdout "$work/$1.out" "$app" --args $4
   for _ in $(seq $(($3 * 4))); do sleep .25; [ -n "$p" ] || p=$(sed -n 's/^pid //p' "$log"); [ -n "$p" ] && ! kill -0 "$p" 2>/dev/null && break; done
-  { grep -E '^(PASS|FAIL)' "$log" | sed "s/$/ ($1)/"
+  { grep -E '^(PASS|FAIL|SKIP)' "$log" | sed "s/$/ ($1)/"
     if [ -z "$p" ]; then echo "FAIL did not start ($1)"
     elif kill -0 "$p" 2>/dev/null; then echo "FAIL still running ($1)"; kill -9 "$p"
     elif [ "$2" != clicks ]; then echo "PASS ended ($1)"; [ -z "$4" ] || { find "$home" -name session.json -exec grep -l "$4" {} + | grep -q . && echo "PASS tab kept ($1)" || echo "FAIL tab lost ($1)"; }

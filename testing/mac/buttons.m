@@ -70,7 +70,9 @@ static void clicks(void) {
     presses(20, NSWindowCloseButton, .012, NSZeroPoint, ^{ check(@"quick close clicks", asked, 20); asked = 0;
       presses(3, NSWindowCloseButton, 1, NSZeroPoint, ^{ check(@"slow close clicks", asked, 3); asked = 0;
         presses(5, NSWindowCloseButton, .09, NSMakePoint(200, -200), ^{ check(@"let go elsewhere", asked, 0);
-          presses(10, NSWindowMiniaturizeButton, .09, NSZeroPoint, ^{ check(@"minimise clicks", calls, 10); calls = 0;
+          // macOS switches this button off itself while another program fills the screen: nothing to check then.
+          BOOL off = ![ours() standardWindowButton:NSWindowMiniaturizeButton].enabled;
+          presses(off ? 0 : 10, NSWindowMiniaturizeButton, .09, NSZeroPoint, ^{ if (off) say(@"SKIP minimise clicks: macOS has the button off (is another program in full screen?)"); else check(@"minimise clicks", calls, 10); calls = 0;
             presses(10, NSWindowZoomButton, .09, NSZeroPoint, ^{ check(@"zoom clicks", calls, 10); say(@"done"); _exit(0); }); }); }); }); }); });
 }
 
