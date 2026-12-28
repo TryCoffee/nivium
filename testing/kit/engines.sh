@@ -2,7 +2,7 @@
 # Gecko and Ladybird, the engines that run as helpers: what each can do, in normal and private tabs.
 # usage: [WORK=dir] [B=browser] [JOBS=n] engines.sh. Exit code: how many failed.
 . "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"
-engines_jobs="ask_click site_change gk_site_change gk_trackers gk_boxes gk_foreign gk_rules gk_address gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find gk_signin gk_password gk_media gk_media_frame gk_notify gk_login gk_print gk_save gk_tools gk_protected cr_protected cr_protected_no visits gk_again still_chromium still_gecko outside gk_outside gk_certificate gk_extension held held_lady plain plain_lady back back_lady gk_size gk_size_glass gk_still size size_lady gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_lady lady_kept lady_private"
+engines_jobs="ask_click site_change gk_site_change gk_trackers gk_boxes gk_foreign gk_rules gk_address gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find gk_signin gk_password gk_media gk_media_frame gk_notify gk_login gk_print gk_save gk_tools gk_protected cr_protected cr_protected_no visits gk_again still_chromium still_gecko outside gk_outside gk_certificate gk_extension held held_lady plain plain_lady back back_lady gk_size gk_size_glass gk_still size size_lady gk_scaled gk_scaled_glass scaled scaled_lady gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_lady lady_kept lady_private"
 # Every run ends by quitting: killed with the browser, Gecko aborts, which counts as a crash.
 bye="ctrl 16; gone 8"
 S() { python3 "$K/screen.py" "$@"; }
@@ -276,6 +276,29 @@ gk_still() {
   go a g "until 15 Alpha loaded; wait 900; ${s}ctrl 16; wait 1500" "$U/side.html?n=Alpha"
   check "Gecko: a still page fills its area after the window grew behind another tab" "$(for i in 1 2 3 4 5 6; do python3 "$K/screen.py" colour "$WORK/s$i.raw" 2400 1300; done | sort | uniq -c | xargs)" "6 f4b6b6"
 }
+# The monitor's scale changes to 1.5 and back, as for a window that goes to another monitor and returns, and the window gets
+# another size in between: the page has the right size and place each time, nothing of it lies outside the window, and a click
+# lands where it points.
+scaled_in() {   # ENGINE DATA MORE_CONFIG
+  config sc "default_engine = \"$1\"\n$3"; local f name="$1${3:+, glass}"; for f in 1.5 1; do echo "swaymsg 'output * scale $f' > /dev/null" > "$WORK/scale-$f"; done; window 1200 700
+  go "$2" sc "until 20 Alpha loaded; wait 1500; shot @/a.raw; do @/scale-1.5; wait 900; do @/window-1200-700; wait 1500; shot @/b.raw; move 1200 700; click; wait 300; type hello; wait 700; do @/scale-1; wait 1500; move 100 700; wait 700; shot @/d.raw; ctrl 16; wait 1200" "$U/side.html?n=Alpha"
+  # Where the page's white field lies in each picture, its left edge and its width, against where it belongs.
+  field() { python3 -c '
+import re,sys
+d=open(sys.argv[1],"rb").read(); best=(0,0); want=[float(v)*float(sys.argv[2]) for v in sys.argv[3:]]
+for y in range(200,1000,20):
+    row=d[y*2560*3:(y+1)*2560*3]; line="".join("w" if row[x*3:x*3+3]==b"\xff\xff\xff" else "." for x in range(len(row)//3))
+    for m in re.finditer("w+",line):
+        if m.end()-m.start()>best[1]: best=(m.start(),m.end()-m.start())
+print("right" if max(abs(a-b) for a,b in zip(best,want))<=12 else f"at {best[0]}, {best[1]} wide")' "$WORK/$1.raw" $2 $((500 + inset)) 600; }
+  local inset=0; [ -z "$3" ] || inset=8
+  check "$name: the field in the page at scale 1, 1.5 and 1 again" "$(field a 1), $(field b 1.5), $(field d 1)" "right, right, right"
+  check "$name: nothing of the page outside the window" "$(for p in "b 1850 300" "b 900 1100" "d 1300 300" "d 600 800"; do set -- $p; python3 "$K/screen.py" colour "$WORK/$1.raw" $2 $3; done | sort -u | xargs)" 000000
+  check "$name: the page knows its size" "$(grep -aoE 'side Alpha width .*' "$WORK/log" | tail -1)" "side Alpha width $((1200 - 2 * inset))"
+  check "$name: a click lands where it points at scale 1.5" "$(grep -aoE 'side Alpha typed .*' "$WORK/log" | tail -1)" "side Alpha typed hello"
+}
+gk_scaled() { scaled_in Gecko a; }; gk_scaled_glass() { scaled_in Gecko a "glass = true\n"; }; scaled() { scaled_in Chromium a; }
+scaled_lady() { local WORK="${XDG_RUNTIME_DIR:-/tmp}/nc-$BASHPID"; mkdir -p "$WORK"; configs; serve; scaled_in Ladybird q; unserve; rm -rf "${WORK:?}"; }   # a short path, as in `cookies_stay`
 size_lady() { local WORK="${XDG_RUNTIME_DIR:-/tmp}/ns-$BASHPID"; mkdir -p "$WORK"; configs; serve; size_in Ladybird q; unserve; rm -rf "${WORK:?}"; }   # a short path, as in `cookies_stay`
 # Everyday use of several tabs: what is typed, clicked and scrolled reaches the tab on screen, after switching, closing,
 # reopening and loading anew.

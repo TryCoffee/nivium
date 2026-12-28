@@ -674,7 +674,9 @@ In a real page, after that fix, runs interleaved:
   Ad boxes with scrambled class names stay (wp.pl). The tab's own address is never blocked.
 - Location, clicks on a page's notifications (they show as "Chromium"), resuming downloads after a restart. Ladybird's pages are not asked about unsaved changes. Clearing data without closing; folders for
   bookmarks (imported ones lose theirs); cursors that are a page's own picture (the arrow stands in).
-- Linux: display scaling other than 1.
+- Linux: sharp pages on a monitor with a scale other than 1. Pages are drawn at scale 1 and enlarged by the desktop
+  (`Browser::page_scale`): the right size and place, but softer than the bars around them. For sharp ones our compositor would
+  have to tell the engines the scale (`wp_fractional_scale_v1`) and count their pictures and the window's units apart.
 - Gecko: location and sharing the screen are refused; no
   extensions in private tabs. Which camera or microphone is used, the engine decides.
 - Ladybird: links for other programs do nothing, except `mailto:`, which is opened without asking.

@@ -1857,6 +1857,12 @@ impl Browser {
         }
     }
 
+    /// Pixels of a page for each of the window's own units. On Linux the desktop itself enlarges a page to the scale of the
+    /// monitor it is on: its size and place stay right whatever monitor that is, and whenever it changes.
+    pub fn page_scale(&self) -> f32 {
+        if cfg!(target_os = "linux") { 1.0 } else { self.scale }
+    }
+
     /// Loads the page of the tab on screen, if it is not loaded.
     fn wake(&mut self, app: &mut Shared) {
         let active = self.active;
@@ -2369,6 +2375,7 @@ impl Browser {
 
     fn load_now(&mut self, app: &mut Shared, index: usize, url: String, engine: EngineKind) {
         let shown = index == self.active;
+        let scale = self.page_scale();
         let tab = &mut self.tabs[index];
         if tab.view.is_none() || tab.engine != engine || tab.crashed.is_some() {
             if let Some(old) = tab.view.take() {
@@ -2397,7 +2404,7 @@ impl Browser {
             }
             if !shown {
                 // A tab on screen tells its size itself.
-                let [width, height] = [self.page_size.0, self.page_size.1].map(|v| (v * self.scale).round() as u32);
+                let [width, height] = [self.page_size.0, self.page_size.1].map(|v| (v * scale).round() as u32);
                 if width > 0 && height > 0 {
                     app.engines.send(view, Command::Resize { width, height });
                 }
@@ -2458,7 +2465,7 @@ impl Browser {
         if at <= self.active {
             self.active += 1;
         }
-        let [width, height] = [self.page_size.0, self.page_size.1].map(|v| (v * self.scale).round() as u32);
+        let [width, height] = [self.page_size.0, self.page_size.1].map(|v| (v * self.page_scale()).round() as u32);
         if width > 0 && height > 0 {
             app.engines.send(view, Command::Resize { width, height });
         }
@@ -3203,10 +3210,10 @@ impl Browser {
                     self.page_at = (size.x as f32, size.y as f32);
                 }
                 if let Some(c) = chromium::get() {
-                    let [x, y] = [size.x, size.y].map(|v| (v as f32 * self.scale).round() as i32);
+                    let [x, y] = [size.x, size.y].map(|v| (v as f32 * self.page_scale()).round() as i32);
                     c.place(self.id, x, y);
                 }
-                let scale = self.scale;
+                let scale = self.page_scale();
                 app.engines.send(view, Command::Resize {
                     width: (size.width as f32 * scale).round() as u32,
                     height: (size.height as f32 * scale).round() as u32,
