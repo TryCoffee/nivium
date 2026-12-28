@@ -4,16 +4,15 @@
 //! Text only moves by whole pixels and is never scaled: each new size or fraction would have to be
 //! drawn anew, letter by letter.
 
-use crate::glass::Glass;
+use crate::glass::{Extra, Glass, Other};
 use crate::style::Look;
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Quad, Renderer as _};
 use iced::advanced::svg::{self, Renderer as _};
 use iced::advanced::widget::{Meta, Operation, Tree, tree};
 use iced::advanced::{Shell, Widget, overlay};
-use iced::widget::container;
 use iced::window::{self, RedrawRequest};
-use iced::{Border, Color, Element, Event, Length, Padding, Rectangle, Renderer, Size, Theme, Transformation, Vector, mouse};
+use iced::{Border, Color, Element, Event, Length, Padding, Point, Rectangle, Renderer, Size, Theme, Transformation, Vector, mouse};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -42,6 +41,72 @@ pub fn ease(t: f32) -> f32 {
 
 fn part(since: Instant, now: Instant, whole: Duration) -> f32 {
     (now.saturating_duration_since(since).as_secs_f32() / whole.as_secs_f32()).min(1.0)
+}
+
+/// How a spring moves: its period without any damping, in seconds, and how much it is damped (1: arrives without going
+/// too far).
+#[derive(Clone, Copy)]
+pub struct Tuning(pub f32, pub f32);
+
+/// A value that follows its target like a weight on a spring: it can be sent elsewhere at any moment and never jumps.
+/// Follows rust-glass, Copyright (c) 2026 Mohammad Amara, used under the MIT license (ui/licenses/rust-glass.txt).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Spring {
+    pub value: f32,
+    pub velocity: f32,
+}
+
+impl Spring {
+    pub fn at(value: f32) -> Self {
+        Self { value, velocity: 0.0 }
+    }
+
+    /// Moves on by `passed` seconds; false once it is there. Exact at any frame rate.
+    pub fn step(&mut self, target: f32, tuning: Tuning, passed: f32) -> bool {
+        self.step_within(target, tuning, passed, 0.002)
+    }
+
+    /// The same where so much less or more cannot be seen.
+    pub fn step_within(&mut self, target: f32, Tuning(period, damping): Tuning, passed: f32, seen: f32) -> bool {
+        let (w, z) = (std::f32::consts::TAU / period.max(0.01), damping.clamp(0.05, 1.0));
+        let (x0, v0) = (self.value - target, self.velocity);
+        let (x, v, reach) = if z > 0.999 {
+            let c = v0 + w * x0;
+            let e = (-w * passed).exp();
+            let (x, v) = ((x0 + c * passed) * e, (v0 - w * c * passed) * e);
+            (x, v, x.abs() + (v + w * x).abs() / (std::f32::consts::E * w))
+        } else {
+            let wd = w * (1.0 - z * z).sqrt();
+            let e = (-z * w * passed).exp();
+            let (sin, cos) = (wd * passed).sin_cos();
+            let b = (v0 + z * w * x0) / wd;
+            let (x, v) = (e * (x0 * cos + b * sin), e * (v0 * cos - (z * w * b + wd * x0) * sin));
+            (x, v, x.hypot((v + z * w * x) / wd))
+        };
+        if reach < seen {
+            *self = Self::at(target);
+            return false;
+        }
+        *self = Self { value: target + x, velocity: v };
+        true
+    }
+}
+
+/// The time between two frames of something that moves.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Clock(Option<Instant>);
+
+impl Clock {
+    /// Seconds since the frame before; one frame's if it only begins now.
+    pub fn passed(&mut self, now: Instant) -> f32 {
+        let passed = self.0.map_or(0.008, |last| now.saturating_duration_since(last).as_secs_f32());
+        self.0 = Some(now);
+        passed.min(0.05)
+    }
+
+    pub fn stop(&mut self) {
+        self.0 = None;
+    }
 }
 
 /// Passes on everything but `update` and `draw` to the one child.
@@ -105,11 +170,15 @@ struct ArrivalState {
     key: u64,
     /// 0 to 1, as of the frame being drawn.
     t: f32,
+    /// True glass: how far it has grown out of a drop, and where that was.
+    grown: Spring,
+    from: Option<Point>,
+    clock: Clock,
 }
 
 /// Menus, questions and other boxes: they drop into place.
 pub fn drop_in<'a, Message: 'a>(look: Look, content: impl Into<Element<'a, Message>>, radius: f32) -> Arrival<'a, Message> {
-    Arrival { content: content.into(), how: How::From(-8.0), pane: look.glass.then(|| (Glass::menu(look.dark), radius)), veil: Some((look.surface, radius)), whole: Duration::from_millis(130), key: 0, fresh: true }
+    Arrival { content: content.into(), how: How::From(-8.0), pane: look.glass.then(|| (Glass::menu(look), radius)), veil: Some((look.surface, radius)), whole: Duration::from_millis(130), key: 0, fresh: true }
 }
 
 /// A note in a toolbar: it slides in from the right, again each time `key` changes.
@@ -129,6 +198,11 @@ pub fn pulse<'a, Message: 'a>(content: impl Into<Element<'a, Message>>, key: u64
 }
 
 impl<Message> Arrival<'_, Message> {
+    /// True glass: its pane.
+    fn liquid(&self) -> Option<(Glass, f32)> {
+        self.pane.filter(|(glass, _)| glass.is_liquid())
+    }
+
     /// Arrives again when this changes.
     pub fn key(mut self, key: u64) -> Self {
         self.key = key;
@@ -146,7 +220,8 @@ impl<Message> Widget<Message, Theme, Renderer> for Arrival<'_, Message> {
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(ArrivalState { since: None, key: self.key, t: if self.fresh && on() { 0.0 } else { 1.0 } })
+        let t = if self.fresh && on() { 0.0 } else { 1.0 };
+        tree::State::new(ArrivalState { since: None, key: self.key, t, grown: Spring::at(t), from: None, clock: Clock::default() })
     }
 
     fn update(&mut self, tree: &mut Tree, event: &Event, layout: Layout, cursor: mouse::Cursor, renderer: &Renderer, shell: &mut Shell<'_, Message>, viewport: &Rectangle) {
@@ -159,6 +234,21 @@ impl<Message> Widget<Message, Theme, Renderer> for Arrival<'_, Message> {
                     How::From(_) | How::Side(_) => self.fresh,
                 };
                 (state.since, state.t) = (None, if again && on() { 0.0 } else { 1.0 });
+                state.grown = Spring::at(state.t);
+            }
+            if self.liquid().is_some() && (state.grown.value, state.grown.velocity) != (1.0, 0.0) {
+                // Out of a drop where the pointer is: that is what opened it.
+                let bounds = layout.bounds();
+                state.from.get_or_insert_with(|| match cursor.position() {
+                    Some(at) if bounds.expand(60.0).contains(at) => Point::new(at.x.clamp(bounds.x, bounds.x + bounds.width), at.y.clamp(bounds.y, bounds.y + bounds.height)),
+                    _ => Point::new(bounds.center_x(), bounds.y),
+                });
+                let passed = state.clock.passed(*now);
+                if on() && state.grown.step(1.0, Tuning(0.34, 0.74), passed) {
+                    shell.request_redraw();
+                } else {
+                    state.grown = Spring::at(1.0);
+                }
             }
             if state.t < 1.0 {
                 state.t = if on() { part(*state.since.get_or_insert(*now), *now, self.whole) } else { 1.0 };
@@ -169,8 +259,22 @@ impl<Message> Widget<Message, Theme, Renderer> for Arrival<'_, Message> {
     }
 
     fn draw(&self, tree: &Tree, renderer: &mut Renderer, theme: &Theme, style: &renderer::Style, layout: Layout, cursor: mouse::Cursor, viewport: &Rectangle) {
-        let t = tree.state.downcast_ref::<ArrivalState>().t;
-        let bounds = layout.bounds();
+        let state = tree.state.downcast_ref::<ArrivalState>();
+        let (t, bounds) = (state.t, layout.bounds());
+        if let Some((glass, radius)) = self.liquid() {
+            let grown = grown(bounds, state.from.unwrap_or(Point::new(bounds.center_x(), bounds.y)), state.grown.value);
+            glass.draw(renderer, grown, radius, 1.0);
+            let all = |renderer: &mut Renderer, shown: &Rectangle| renderer.with_layer(*shown, |renderer| self.content.draw(&tree.children[0], renderer, theme, style, layout, cursor, viewport));
+            if t >= 1.0 && (state.grown.value, state.grown.velocity) == (1.0, 0.0) {
+                return all(renderer, viewport);
+            }
+            // What is on it comes up from within the glass.
+            if let Some(shown) = grown.intersection(viewport) {
+                all(renderer, &shown);
+                renderer.with_layer(*viewport, |renderer| glass.flat().draw(renderer, grown, radius, 1.0 - ease(t)));
+            }
+            return;
+        }
         let content = |renderer: &mut Renderer| match self.pane {
             Some((glass, radius)) => {
                 glass.draw(renderer, bounds, radius, 1.0);
@@ -205,6 +309,15 @@ impl<Message> Widget<Message, Theme, Renderer> for Arrival<'_, Message> {
     }
 }
 
+/// A pane on its way out of a drop: each edge is this far (0 to 1, a little more on the way) from there to its place.
+fn grown(to: Rectangle, from: Point, t: f32) -> Rectangle {
+    let drop = Rectangle { x: from.x.min(to.x + to.width - 28.0).max(to.x), y: from.y.min(to.y + to.height - 28.0).max(to.y), width: to.width.min(28.0), height: to.height.min(28.0) };
+    let part = |a: f32, b: f32| a + (b - a) * t.clamp(0.0, 1.0);
+    let now = Rectangle { x: part(drop.x, to.x), y: part(drop.y, to.y), width: part(drop.width, to.width), height: part(drop.height, to.height) };
+    // Not in proportion to its size: a tall menu would jump.
+    now.expand(((t - 1.0) * 60.0).clamp(-6.0, 4.0).max(0.0))
+}
+
 // ---------------------------------------------------------------- tabs
 
 /// Tabs in a line: each slides to its place when the line changes, and the highlight glides to the
@@ -212,7 +325,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Arrival<'_, Message> {
 pub struct Strip<'a, Message> {
     children: Vec<Element<'a, Message>>,
     keys: Vec<u64>,
-    active: Option<(u64, container::Style)>,
+    active: Option<(u64, Look)>,
     down: bool,
     spacing: f32,
 }
@@ -229,7 +342,37 @@ struct StripState {
     /// The highlight: where it set off and when, and where it belongs.
     glide: Option<(Rectangle, Instant)>,
     lit: Option<Rectangle>,
+    /// True glass: the highlight as a drop on its way.
+    flow: Option<Flow>,
     now: Option<Instant>,
+}
+
+/// A drop that flows along the line: its front hurries ahead, the rest follows, and both are one body.
+#[derive(Clone, Copy)]
+struct Flow {
+    /// The middle of the front and its size, along the line.
+    front: Spring,
+    size: Spring,
+    /// The middle of what follows.
+    rest: Spring,
+    clock: Clock,
+}
+
+impl Flow {
+    fn at(middle: f32, size: f32) -> Self {
+        Self { front: Spring::at(middle), size: Spring::at(size), rest: Spring::at(middle), clock: Clock::default() }
+    }
+
+    fn step(&mut self, middle: f32, size: f32, now: Instant) -> bool {
+        let passed = self.clock.passed(now);
+        const SEEN: f32 = 0.05;
+        self.front.step_within(middle, Tuning(0.30, 0.80), passed, SEEN) | self.size.step_within(size, Tuning(0.34, 0.86), passed, SEEN) | self.rest.step_within(middle, Tuning(0.42, 0.92), passed, SEEN)
+    }
+
+    /// How far apart the two are, as a share of its size.
+    fn drawn_out(&self) -> f32 {
+        (self.front.value - self.rest.value).abs() / self.size.value.max(1.0)
+    }
 }
 
 const SLIDE: Duration = Duration::from_millis(190);
@@ -271,10 +414,39 @@ impl<'a, Message> Strip<'a, Message> {
         self
     }
 
-    /// Which one is highlighted, and how.
-    pub fn active(mut self, key: u64, style: container::Style) -> Self {
-        self.active = Some((key, style));
+    /// Which one is highlighted.
+    pub fn active(mut self, key: u64, look: Look) -> Self {
+        self.active = Some((key, look));
         self
+    }
+
+    /// The highlight as True glass: `lit` is where it belongs.
+    fn draw_drop(&self, renderer: &mut Renderer, look: Look, lit: Rectangle, flow: Option<Flow>, origin: Vector) {
+        let radius = look.active_tab().border.radius.top_left;
+        let Some(flow) = flow else { return Glass::drop(look, 0.0).draw(renderer, lit, radius, 1.0) };
+        let out = flow.drawn_out();
+        // Drawn out, it gets thinner: it stays as much as it was.
+        let thin = 1.0 - 0.22 * (out * 0.9).min(1.0);
+        let place = |middle: f32, size: f32, thin: f32| {
+            let across = if self.down { lit.width } else { lit.height };
+            // Side tabs are as wide as their column: their drop only gets shorter.
+            let (along, across) = if self.down { (size * thin, across - (1.0 - thin) * 24.0) } else { (size, across * thin) };
+            if self.down {
+                Rectangle { x: lit.center_x() - across / 2.0, y: origin.y + middle - along / 2.0, width: across, height: along }
+            } else {
+                Rectangle { x: origin.x + middle - along / 2.0, y: lit.center_y() - across / 2.0, width: along, height: across }
+            }
+        };
+        let front = place(flow.front.value, flow.size.value, thin);
+        // While they overlap they look like one long drop, with no shoulders; about to part, a neck forms between them, and
+        // what follows is smaller.
+        let long = flow.size.value * (1.0 - 0.45 * out.min(1.0));
+        let apart = (out * flow.size.value - (flow.size.value + long) / 2.0) / flow.size.value.max(1.0);
+        let parting = ((apart + 0.30) / 0.30).clamp(0.0, 1.0);
+        let parting = parting * parting * (3.0 - 2.0 * parting);
+        let rest = place(flow.rest.value, long, thin * (1.0 - 0.25 * parting));
+        let extra = Extra { other: Some(Other::Drop(rest, 22.0 * parting + 0.01)), ..Default::default() };
+        Glass::drop(look, (out * 2.5).min(1.0)).draw_with(renderer, front, radius, 1.0, extra);
     }
 }
 
@@ -343,6 +515,15 @@ impl<Message> Widget<Message, Theme, Renderer> for Strip<'_, Message> {
             if changed || state.active != active {
                 state.active = active;
                 state.glide = shown_highlight.filter(|from| moves && Some(*from) != state.lit).map(|from| (from, *now));
+                if let (Some((_, Look { liquid: true, .. })), Some((from, _))) = (self.active, state.glide) {
+                    let along = if self.down { (from.center_y(), from.height) } else { (from.center_x(), from.width) };
+                    state.flow.get_or_insert(Flow::at(along.0, along.1));
+                }
+            }
+            if let (Some(flow), Some(lit)) = (&mut state.flow, state.lit) {
+                state.glide = None;
+                let (middle, size) = if self.down { (lit.center_y(), lit.height) } else { (lit.center_x(), lit.width) };
+                if on() && flow.step(middle, size, *now) { shell.request_redraw() } else { state.flow = None }
             }
             state.now = Some(*now);
             let over = |since: Instant| now.saturating_duration_since(since) >= SLIDE;
@@ -369,15 +550,33 @@ impl<Message> Widget<Message, Theme, Renderer> for Strip<'_, Message> {
         if self.down { room.height += beyond } else { room.width += beyond }
         let Some(clip) = room.intersection(viewport) else { return };
         let origin = Vector::new(layout.bounds().x, layout.bounds().y);
-        let active = self.active.as_ref().and_then(|(key, style)| {
+        let active = self.active.as_ref().and_then(|(key, look)| {
             // Before the first frame was prepared: where it is.
             let place = || layout.iter(&tree.children).zip(&self.keys).find(|(_, k)| *k == key).map(|((l, _), _)| l.bounds());
-            Some((state.highlight().map(|r| r + origin).or_else(place)?, style))
+            Some((state.highlight().map(|r| r + origin).or_else(place)?, *look))
         });
-        if let Some((bounds, style)) = active {
+        if let Some((bounds, look)) = active.filter(|(_, look)| look.liquid) {
+            self.draw_drop(renderer, look, bounds, state.flow, origin);
+            // A layer of its own: within one, panes lie on top of flat boxes.
+            return renderer.with_layer(clip, |renderer| self.draw_tabs(tree, renderer, theme, style, layout, cursor, viewport, clip));
+        }
+        if let Some((bounds, look)) = active {
+            let style = look.active_tab();
             let quad = Quad { bounds, border: style.border, shadow: style.shadow, ..Default::default() };
             renderer.fill_quad(quad, style.background.unwrap_or(Color::TRANSPARENT.into()));
         }
+        self.draw_tabs(tree, renderer, theme, style, layout, cursor, viewport, clip);
+    }
+
+    fn overlay<'b>(&'b mut self, tree: &'b mut Tree, layout: Layout, renderer: &Renderer, viewport: &Rectangle, translation: Vector, window: Size) -> Vec<overlay::Element<'b, Message, Theme, Renderer>> {
+        overlay::from_children(&mut self.children, tree, layout, renderer, viewport, translation, window)
+    }
+}
+
+impl<Message> Strip<'_, Message> {
+    #[allow(clippy::too_many_arguments)]
+    fn draw_tabs(&self, tree: &Tree, renderer: &mut Renderer, theme: &Theme, style: &renderer::Style, layout: Layout, cursor: mouse::Cursor, viewport: &Rectangle, clip: Rectangle) {
+        let state = tree.state.downcast_ref::<StripState>();
         for ((child, key), (layout, tree)) in self.children.iter().zip(&self.keys).zip(layout.iter(&tree.children)) {
             if !layout.bounds().intersects(&clip) {
                 continue;
@@ -401,10 +600,6 @@ impl<Message> Widget<Message, Theme, Renderer> for Strip<'_, Message> {
                 None => draw(renderer, &clip),
             }
         }
-    }
-
-    fn overlay<'b>(&'b mut self, tree: &'b mut Tree, layout: Layout, renderer: &Renderer, viewport: &Rectangle, translation: Vector, window: Size) -> Vec<overlay::Element<'b, Message, Theme, Renderer>> {
-        overlay::from_children(&mut self.children, tree, layout, renderer, viewport, translation, window)
     }
 }
 
@@ -550,7 +745,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Spinner {
 
 // ---------------------------------------------------------------- switches
 
-/// An on/off switch whose knob slides.
+/// An on/off switch whose knob slides. True glass: it lifts off as a clear drop while it does, and bends what is beneath.
 pub struct Switch<'a, Message> {
     look: Look,
     is_on: bool,
@@ -559,10 +754,16 @@ pub struct Switch<'a, Message> {
 
 struct SwitchState {
     is_on: bool,
-    since: Option<Instant>,
+    /// When it set off, and from where.
+    since: Option<(Instant, f32)>,
     /// Off 0, on 1.
     knob: f32,
     hovered: bool,
+    /// True glass:
+    held: bool,
+    slides: Spring,
+    lifts: Spring,
+    clock: Clock,
 }
 
 pub fn switch<'a, Message>(look: Look, is_on: bool) -> Switch<'a, Message> {
@@ -574,15 +775,17 @@ impl<'a, Message> Switch<'a, Message> {
         self.on_toggle = Some(Box::new(f));
         self
     }
-}
 
-const SWITCH: Size = Size::new(32.0, 18.0);
+    fn area(&self) -> Size {
+        if self.look.liquid { Size::new(38.0, 20.0) } else { Size::new(32.0, 18.0) }
+    }
+}
 
 impl<Message> Meta for Switch<'_, Message> {}
 
 impl<Message> Widget<Message, Theme, Renderer> for Switch<'_, Message> {
     fn size(&self) -> Size<Length> {
-        Size::new(Length::Fixed(SWITCH.width), Length::Fixed(SWITCH.height))
+        Size::new(Length::Fixed(self.area().width), Length::Fixed(self.area().height))
     }
 
     fn tag(&self) -> tree::Tag {
@@ -590,11 +793,12 @@ impl<Message> Widget<Message, Theme, Renderer> for Switch<'_, Message> {
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(SwitchState { is_on: self.is_on, since: None, knob: self.is_on as u8 as f32, hovered: false })
+        let knob = self.is_on as u8 as f32;
+        tree::State::new(SwitchState { is_on: self.is_on, since: None, knob, hovered: false, held: false, slides: Spring::at(knob), lifts: Spring::default(), clock: Clock::default() })
     }
 
     fn layout(&mut self, tree: &mut Tree, _renderer: &Renderer, limits: &layout::Limits) {
-        tree.size = layout::atomic(limits, SWITCH.width, SWITCH.height);
+        tree.size = layout::atomic(limits, self.area().width, self.area().height);
     }
 
     fn update(&mut self, tree: &mut Tree, event: &Event, layout: Layout, cursor: mouse::Cursor, _renderer: &Renderer, shell: &mut Shell<'_, Message>, _viewport: &Rectangle) {
@@ -603,18 +807,39 @@ impl<Message> Widget<Message, Theme, Renderer> for Switch<'_, Message> {
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) if over => {
                 if let Some(f) = &self.on_toggle {
+                    s.held = true;
                     shell.publish(f(!self.is_on));
                     shell.capture_event();
                 }
             }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if s.held => {
+                s.held = false;
+                shell.request_redraw();
+            }
             Event::Window(window::Event::RedrawRequested(now)) => {
                 s.hovered = over;
+                let to = self.is_on as u8 as f32;
+                if self.look.liquid {
+                    s.is_on = self.is_on;
+                    if !on() {
+                        (s.slides, s.lifts) = (Spring::at(to), Spring::default());
+                    }
+                    let passed = s.clock.passed(*now);
+                    let slides = s.slides.step(to, Tuning(0.32, 0.80), passed);
+                    let up = on() && (s.held || (s.slides.value - to).abs() > 0.12);
+                    let lifts = s.lifts.step(up as u8 as f32, if up { Tuning(0.20, 0.80) } else { Tuning(0.36, 0.72) }, passed);
+                    if slides || lifts { shell.request_redraw() } else { s.clock.stop() }
+                    s.knob = s.slides.value;
+                    return;
+                }
                 if s.is_on != self.is_on {
                     s.is_on = self.is_on;
-                    s.since = on().then_some(*now);
+                    // From where it is: it may be on its way.
+                    s.since = on().then_some((*now, s.knob));
                 }
-                let t = s.since.map_or(1.0, |since| part(since, *now, Duration::from_millis(150)));
-                s.knob = if self.is_on { ease(t) } else { 1.0 - ease(t) };
+                let (t, from) = s.since.map_or((1.0, to), |(since, from)| (part(since, *now, Duration::from_millis(150)), from));
+                s.knob = from + (to - from) * ease(t);
+                s.slides = Spring::at(to);
                 if t < 1.0 {
                     shell.request_redraw();
                 } else {
@@ -633,13 +858,23 @@ impl<Message> Widget<Message, Theme, Renderer> for Switch<'_, Message> {
     fn draw(&self, tree: &Tree, renderer: &mut Renderer, _theme: &Theme, _style: &renderer::Style, layout: Layout, _cursor: mouse::Cursor, _viewport: &Rectangle) {
         let s = tree.state.downcast_ref::<SwitchState>();
         let mix = |a: Color, b: Color| {
-            let m = |a: f32, b: f32| a + (b - a) * s.knob;
+            let m = |a: f32, b: f32| a + (b - a) * s.knob.clamp(0.0, 1.0);
             Color { r: m(a.r, b.r), g: m(a.g, b.g), b: m(a.b, b.b), a: m(a.a, b.a) }
         };
         let off = self.look.text.scale_alpha(if s.hovered { 0.34 } else { 0.26 });
         let bounds = layout.bounds();
         let track = Quad { bounds, border: Border::default().rounded(bounds.height / 2.0), ..Default::default() };
         renderer.fill_quad(track, mix(off, self.look.accent));
+        if self.look.liquid {
+            let lift = s.lifts.value;
+            // Quick, it is drawn out, and as much thinner.
+            let quick = (s.slides.velocity.abs() / 14.0).min(1.0) * 0.22;
+            let (width, height) = ((22.0 + 9.0 * lift) * (1.0 + quick), (16.0 + 10.0 * lift) / (1.0 + quick));
+            let middle = Point::new(bounds.x + 13.0 + (bounds.width - 26.0) * s.slides.value, bounds.center_y());
+            let knob = Rectangle { x: middle.x - width / 2.0, y: middle.y - height / 2.0, width, height };
+            let extra = Extra { other: Some(Other::Beneath(bounds, mix(off, self.look.accent))), ..Default::default() };
+            return Glass::knob(self.look, lift).draw_with(renderer, knob, height / 2.0, self.look.surface.a.max(0.0), extra);
+        }
         let size = bounds.height - 6.0;
         let knob = Rectangle { x: bounds.x + 3.0 + (bounds.width - bounds.height) * s.knob, y: bounds.y + 3.0, width: size, height: size };
         // Between two pixels on its way: it would stutter otherwise.
@@ -655,6 +890,36 @@ mod tests {
     fn eases_from_start_to_end() {
         assert_eq!((ease(0.0), ease(1.0), ease(2.0)), (0.0, 1.0, 1.0));
         assert!(ease(0.3) > 0.3 && ease(0.5) > ease(0.4));
+    }
+
+    #[test]
+    fn springs_arrive_at_any_frame_rate() {
+        let run = |passed: f32, steps: usize| {
+            let mut s = Spring::default();
+            (0..steps).for_each(|_| { s.step(1.0, Tuning(0.36, 0.62), passed); });
+            s.value
+        };
+        assert!((run(1.0 / 60.0, 12) - run(1.0 / 240.0, 48)).abs() < 1e-3);
+        for tuning in [Tuning(0.24, 0.78), Tuning(0.42, 0.92), Tuning(0.55, 1.0)] {
+            let (mut s, mut frames) = (Spring::default(), 0);
+            while s.step(1.0, tuning, 1.0 / 60.0) {
+                frames += 1;
+            }
+            assert!(s.value == 1.0 && s.velocity == 0.0 && frames < 90, "{frames}");
+        }
+        // A frame that took seconds does no harm.
+        let mut s = Spring::default();
+        s.step(100.0, Tuning(0.48, 0.68), 5.0);
+        assert!((s.value - 100.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn menus_grow_out_of_a_drop() {
+        let menu = Rectangle { x: 100.0, y: 50.0, width: 220.0, height: 300.0 };
+        assert_eq!(grown(menu, Point::new(310.0, 50.0), 1.0), menu);
+        let drop = grown(menu, Point::new(310.0, 50.0), 0.0);
+        assert_eq!((drop.x + drop.width, drop.y, drop.width, drop.height), (320.0, 50.0, 28.0, 28.0));
+        assert!(grown(menu, Point::new(310.0, 50.0), 1.05).width - menu.width <= 8.0);
     }
 
     #[test]

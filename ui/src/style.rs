@@ -1,15 +1,18 @@
 //! Colours and widget styles. Flat and quiet: the page is the point, the frame stays out of the way.
 
 use crate::engine::EngineKind;
-use iced::widget::{button, container, svg, text_input};
+use iced::overlay::menu;
+use iced::widget::{button, container, pick_list, svg, text_input};
 use iced::{Background, Border, Color, Shadow, Theme, Vector, color};
 
 /// The browser's own palette, one per theme.
 #[derive(Debug, Clone, Copy)]
 pub struct Look {
     pub dark: bool,
-    /// "True glass": panes on a soft background (`glass.rs`).
+    /// Panes on a soft background (`glass.rs`).
     pub glass: bool,
+    /// And they are True glass, not frosted.
+    pub liquid: bool,
     /// Tab strip and toolbar.
     pub chrome: Color,
     /// The active tab, the address field, popups.
@@ -28,6 +31,7 @@ impl Look {
     pub const DARK: Look = Look {
         dark: true,
         glass: false,
+        liquid: false,
         chrome: color!(0x161719),
         surface: color!(0x25272b),
         hover: color!(0x2c2e33),
@@ -43,6 +47,7 @@ impl Look {
     pub const LIGHT: Look = Look {
         dark: false,
         glass: false,
+        liquid: false,
         chrome: color!(0xeceef1),
         surface: color!(0xffffff),
         hover: color!(0xdfe2e7),
@@ -56,7 +61,12 @@ impl Look {
     };
 
     /// The same, as glass on a background of this tone.
-    pub fn glassed(self, tone: Color) -> Look {
+    pub fn glassed(self, tone: Color, liquid: bool) -> Look {
+        let look = Look { liquid, ..self };
+        look.on_panes(tone)
+    }
+
+    fn on_panes(self, tone: Color) -> Look {
         let (light, shade) = (|a| Color::WHITE.scale_alpha(a), |a| Color::BLACK.scale_alpha(a));
         // As the panes show it: what lies flat on them has to match.
         let through = |low: f32, high: f32| {
@@ -146,6 +156,11 @@ impl Look {
         }
     }
 
+    /// The corners of what lies on a pane, or on none.
+    fn inner(self) -> f32 {
+        if self.liquid { 11.0 } else { 6.0 }
+    }
+
     /// Icon buttons: transparent until hovered.
     pub fn plain(self) -> impl Fn(&Theme, button::Status) -> button::Style {
         move |_, status| button::Style {
@@ -155,7 +170,7 @@ impl Look {
                 _ => None,
             },
             text_color: if status == button::Status::Disabled { self.muted.scale_alpha(0.5) } else { self.text },
-            border: Border::default().rounded(6),
+            border: Border::default().rounded(self.inner()),
             shadow: Shadow::default(),
             snap: true,
         }
@@ -183,7 +198,7 @@ impl Look {
                 _ => None,
             },
             text_color: self.text,
-            border: Border::default().rounded(6),
+            border: Border::default().rounded(self.inner()),
             shadow: Shadow::default(),
             snap: true,
         }
@@ -195,9 +210,42 @@ impl Look {
             button::Style {
                 background: Some(c.scale_alpha(if status == button::Status::Hovered { 0.28 } else { 0.16 }).into()),
                 text_color: c,
-                border: Border::default().rounded(6),
+                border: Border::default().rounded(self.inner()),
                 shadow: Shadow::default(),
                 snap: true,
+            }
+        }
+    }
+
+    /// Lists to choose from. On True glass they are part of the pane; else as they come.
+    pub fn list(self) -> impl Fn(&Theme, pick_list::Status) -> pick_list::Style {
+        move |theme, status| {
+            if !self.liquid {
+                return pick_list::default(theme, status);
+            }
+            let lit = matches!(status, pick_list::Status::Hovered | pick_list::Status::Opened { .. });
+            pick_list::Style {
+                text_color: self.text,
+                placeholder_color: self.muted,
+                handle_color: self.muted,
+                background: if lit { self.pressed } else { self.hover }.into(),
+                border: Border { radius: self.inner().into(), width: 1.0, color: self.text.scale_alpha(if lit { 0.22 } else { 0.10 }) },
+            }
+        }
+    }
+
+    pub fn list_menu(self) -> impl Fn(&Theme) -> menu::Style {
+        move |theme| {
+            if !self.liquid {
+                return menu::default(theme);
+            }
+            menu::Style {
+                background: self.surface.into(),
+                border: Border { radius: self.inner().into(), width: 1.0, color: self.text.scale_alpha(0.22) },
+                text_color: self.text,
+                selected_text_color: if self.dark { color!(0x101114) } else { Color::WHITE },
+                selected_background: self.accent.into(),
+                shadow: Shadow { color: Color::BLACK.scale_alpha(if self.dark { 0.45 } else { 0.18 }), offset: Vector::new(0.0, 8.0), blur_radius: 24.0 },
             }
         }
     }

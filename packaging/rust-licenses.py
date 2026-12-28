@@ -19,7 +19,12 @@ while look:
     if not proc:
         look += [d['pkg'] for d in nodes[i]['deps'] if any(k['kind'] is None for k in d['dep_kinds'])]
 
+# Code taken over from others, not as a library: its first line says what it is.
 texts, missing = {}, []
+taken = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'ui', 'licenses')
+for f in sorted(os.listdir(taken)):
+    name, _, text = open(os.path.join(taken, f), encoding='utf-8').read().partition('\n')
+    texts.setdefault(text.strip(), []).append(name)
 for p in sorted((packages[i] for i in found - ours), key=lambda p: (p['name'], p['version'])):
     folder = os.path.dirname(p['manifest_path']); name = f"{p['name']} {p['version']}"
     # Of several crates in one repository, some leave the file to its root.

@@ -1,6 +1,7 @@
 //! The start page's picture: mountains, another view each day, drawn here. Nothing is downloaded, and
 //! no photographer is owed anything.
 
+use crate::glass::{self, Backdrop};
 use iced::widget::image::Handle;
 
 const WIDTH: usize = 2560;
@@ -63,14 +64,7 @@ impl Scene {
     pub async fn picture(self) -> Option<Handle> {
         match self {
             Scene::Own(path) => Some(Handle::from_path(path)),
-            Scene::Drawn(number, dark) => {
-                let (done, drawn) = iced::futures::channel::oneshot::channel();
-                let work = move || {
-                    let _ = done.send(Handle::from_rgba(WIDTH as u32, HEIGHT as u32, draw(number, dark, WIDTH, HEIGHT)));
-                };
-                std::thread::Builder::new().name("scene".into()).spawn(work).ok()?;
-                drawn.await.ok()
-            }
+            Scene::Drawn(number, dark) => on_a_thread("scene", move || Some(Handle::from_rgba(WIDTH as u32, HEIGHT as u32, draw(number, dark, WIDTH, HEIGHT, true)))).await,
         }
     }
 }
@@ -79,14 +73,12 @@ impl Scene {
 /// window needs them again.
 pub async fn packed(picture: Handle) -> Option<Handle> {
     let Handle::Rgba { width, height, pixels, .. } = picture else { return None };
-    let (done, packed) = iced::futures::channel::oneshot::channel();
-    let work = move || {
+    on_a_thread("scene", move || {
         // Not while the browser starts.
         std::thread::sleep(std::time::Duration::from_secs(3));
-        let _ = done.send(png(&pixels, width, height).map(Handle::from_bytes));
-    };
-    std::thread::Builder::new().name("scene".into()).spawn(work).ok()?;
-    packed.await.ok().flatten()
+        png(&pixels, width, height).map(Handle::from_bytes)
+    })
+    .await
 }
 
 fn png(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
@@ -104,25 +96,39 @@ fn light_of(number: u64, dark: bool) -> &'static Light {
     &lights[(number % lights.len() as u64) as usize]
 }
 
-/// It out of focus, for True glass: small and quick to draw.
-pub fn backdrop(number: u64, dark: bool) -> crate::glass::Backdrop {
+/// It out of focus, for what lies behind glass: small and quick to draw. For True glass it only stands in for a sharper one
+/// (`sharp_backdrop`).
+pub fn backdrop(number: u64, dark: bool, sharp: bool) -> Backdrop {
     const W: usize = 96;
     const H: usize = 54;
-    crate::glass::Backdrop::new(&draw(number, dark, W, H), W, H, dark)
+    let make = if sharp { Backdrop::sharp } else { Backdrop::new };
+    make(&draw(number, dark, W, H, !sharp), W, H, dark)
+}
+
+/// The one for True glass, on a thread of its own: it takes some 30 ms.
+pub async fn sharp_backdrop(number: u64, dark: bool) -> Option<Backdrop> {
+    const W: usize = glass::SHARP;
+    const H: usize = W * 9 / 16;
+    // No stars: this small, they would be blots in other places than on the start page.
+    on_a_thread("backdrop", move || Some(Backdrop::sharp(&draw(number, dark, W, H, false), W, H, dark))).await
+}
+
+async fn on_a_thread<T: Send + 'static>(name: &str, work: impl FnOnce() -> Option<T> + Send + 'static) -> Option<T> {
+    let (done, made) = iced::futures::channel::oneshot::channel();
+    std::thread::Builder::new().name(name.into()).spawn(move || drop(done.send(work()))).ok()?;
+    made.await.ok().flatten()
 }
 
 /// The same of the user's own picture, read on a thread of its own.
-pub async fn own_backdrop(path: std::path::PathBuf, dark: bool) -> Option<crate::glass::Backdrop> {
-    let (done, read) = iced::futures::channel::oneshot::channel();
-    let work = move || {
-        let picture = image::ImageReader::open(&path).ok().and_then(|r| r.with_guessed_format().ok()?.decode().ok());
-        let _ = done.send(picture.map(|p| {
-            let p = p.thumbnail(192, 192).into_rgba8();
-            crate::glass::Backdrop::new(&p, p.width() as usize, p.height() as usize, dark)
-        }));
-    };
-    std::thread::Builder::new().name("backdrop".into()).spawn(work).ok()?;
-    read.await.ok().flatten()
+pub async fn own_backdrop(path: std::path::PathBuf, dark: bool, sharp: bool) -> Option<Backdrop> {
+    on_a_thread("backdrop", move || {
+        let picture = image::ImageReader::open(&path).ok()?.with_guessed_format().ok()?.decode().ok()?;
+        let most = if sharp { glass::SHARP as u32 } else { 192 };
+        let p = picture.thumbnail(most, most).into_rgba8();
+        let make = if sharp { Backdrop::sharp } else { Backdrop::new };
+        Some(make(&p, p.width() as usize, p.height() as usize, dark))
+    })
+    .await
 }
 
 /// Its colours from top to bottom, to show until it is drawn.
@@ -203,7 +209,7 @@ struct Layer {
     mist: f32,
 }
 
-fn draw(number: u64, dark: bool, width: usize, height: usize) -> Vec<u8> {
+fn draw(number: u64, dark: bool, width: usize, height: usize, stars: bool) -> Vec<u8> {
     let seed = hash(number.wrapping_add(0x5ce7e) ^ if dark { 0 } else { 0xb1 });
     let light = light_of(number, dark);
     let (w, h) = (width as f32, height as f32);
@@ -234,7 +240,7 @@ fn draw(number: u64, dark: bool, width: usize, height: usize) -> Vec<u8> {
         let away = ((fx - sun.0).powi(2) + (fy - sun.1).powi(2)).sqrt();
         // Its glow, wide and narrow.
         color = mix(color, light.sun, 0.34 * (-away / (h * 0.30)).exp() + 0.40 * (-away / (h * 0.060)).exp());
-        if light.stars && fy < h * 0.62 {
+        if stars && light.stars && fy < h * 0.62 {
             let cell = 26.0;
             let (i, j) = ((fx / cell) as i64, (fy / cell) as i64);
             let n = i * 4_099 + j;
@@ -293,7 +299,7 @@ mod tests {
 
     #[test]
     fn packed_is_the_same_picture() {
-        let drawn = draw(3, true, 640, 360);
+        let drawn = draw(3, true, 640, 360, true);
         let packed = png(&drawn, 640, 360).unwrap();
         assert!(packed.len() < drawn.len() / 3);
         assert_eq!(image::load_from_memory(&packed).unwrap().into_rgba8().into_raw(), drawn);
@@ -301,8 +307,8 @@ mod tests {
 
     #[test]
     fn same_day_same_view() {
-        assert_eq!(draw(3, true, 64, 36), draw(3, true, 64, 36));
-        assert_ne!(draw(3, true, 64, 36), draw(8, true, 64, 36));
+        assert_eq!(draw(3, true, 64, 36, true), draw(3, true, 64, 36, true));
+        assert_ne!(draw(3, true, 64, 36, true), draw(8, true, 64, 36, true));
     }
 
     /// `SCENES=dir cargo test scenes -- --ignored`: raw RGBA pictures to look at.
@@ -313,7 +319,7 @@ mod tests {
         for dark in [true, false] {
             for n in 0..6 {
                 let start = std::time::Instant::now();
-                std::fs::write(format!("{dir}/{}{n}.rgba", if dark { "dark" } else { "light" }), draw(n, dark, WIDTH, HEIGHT)).unwrap();
+                std::fs::write(format!("{dir}/{}{n}.rgba", if dark { "dark" } else { "light" }), draw(n, dark, WIDTH, HEIGHT, true)).unwrap();
                 println!("{n} {:?}", start.elapsed());
             }
         }

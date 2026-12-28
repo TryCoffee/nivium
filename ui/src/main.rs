@@ -543,7 +543,8 @@ pub struct Shared {
     scene_wanted: Option<scene::Scene>,
     /// True glass: what lies behind it, and the picture (and theme) that is, or will be, made from.
     backdrop: std::sync::Arc<glass::Backdrop>,
-    backdrop_wanted: Option<(Option<scene::Scene>, bool)>,
+    /// The picture, whether it is for the dark theme, and for True glass.
+    backdrop_wanted: Option<(Option<scene::Scene>, bool, bool)>,
     /// What can be imported from other browsers; looked for when the settings open.
     pub imports: Vec<Import>,
     /// Downloads ended since the list was last open.
@@ -806,7 +807,7 @@ pub enum Message {
     /// The same picture, taking less memory.
     ScenePacked(scene::Scene, iced::widget::image::Allocation),
     /// The user's own picture, out of focus.
-    Backdrop(scene::Scene, bool, Option<std::sync::Arc<glass::Backdrop>>),
+    Backdrop((Option<scene::Scene>, bool, bool), Option<std::sync::Arc<glass::Backdrop>>),
     /// It has replaced the one before.
     SceneShown,
     /// A site is taken off the start page.
@@ -917,7 +918,7 @@ pub enum SettingChange {
     WebsiteTheme(WebsiteTheme),
     Compact(bool),
     Animations(bool),
-    Glass(bool),
+    Glass(settings::GlassChoice),
     SideTabs(bool),
     SideSlim(bool),
     SearchSuggestions(bool),
@@ -1295,8 +1296,8 @@ impl App {
                 }
             }
             Message::SceneShown => self.shared.scene_before = None,
-            Message::Backdrop(scene, dark, made) => {
-                if let Some(made) = made.filter(|_| self.shared.backdrop_wanted == Some((Some(scene), dark))) {
+            Message::Backdrop(wanted, made) => {
+                if let Some(made) = made.filter(|_| self.shared.backdrop_wanted == Some(wanted)) {
                     self.shared.put_behind(made);
                 }
             }
@@ -1623,7 +1624,7 @@ impl Shared {
             ThemeChoice::Light => false,
         };
         let look = if dark { Look::DARK } else { Look::LIGHT };
-        if self.settings.glass { look.glassed(self.backdrop.tone) } else { look }
+        if self.settings.glass { look.glassed(self.backdrop.tone, self.true_glass()) } else { look }
     }
 
     fn pages_dark(&self) -> bool {
@@ -1691,7 +1692,11 @@ impl Shared {
         (clock::day() + self.settings.start_next, self.look().dark)
     }
 
-    /// True glass: what lies behind it follows the start page's picture and the theme.
+    fn true_glass(&self) -> bool {
+        self.settings.glass && self.settings.glass_kind == settings::GlassKind::True
+    }
+
+    /// Glass: what lies behind it follows the start page's picture and the theme.
     fn next_backdrop(&mut self) -> Option<Task<Message>> {
         if !self.settings.glass {
             return None;
@@ -1702,19 +1707,26 @@ impl Shared {
             settings::StartPicture::Own => Some(scene::Scene::Own(self.settings.start_own.clone())),
             settings::StartPicture::None => None,
         };
-        let wanted = (scene, dark);
+        let sharp = self.true_glass();
+        let wanted = (scene, dark, sharp);
         if self.backdrop_wanted.as_ref() == Some(&wanted) {
             return None;
         }
         self.backdrop_wanted = Some(wanted.clone());
-        match wanted.0 {
-            // Drawn at once: it takes about a millisecond.
-            Some(scene::Scene::Drawn(number, dark)) => self.put_behind(scene::backdrop(number, dark).into()),
-            Some(scene::Scene::Own(path)) => {
-                self.put_behind(glass::Backdrop::plain(dark).into());
-                return Some(Task::perform(scene::own_backdrop(path.clone(), dark), move |made| Message::Backdrop(scene::Scene::Own(path.clone()), dark, made.map(Into::into))));
+        let plain = if sharp { glass::Backdrop::plain_sharp } else { glass::Backdrop::plain };
+        match &wanted.0 {
+            // Drawn at once: it takes about a millisecond. The sharper one follows.
+            Some(scene::Scene::Drawn(number, dark)) => {
+                self.put_behind(scene::backdrop(*number, *dark, sharp).into());
+                if sharp {
+                    return Some(Task::perform(scene::sharp_backdrop(*number, *dark), move |made| Message::Backdrop(wanted.clone(), made.map(Into::into))));
+                }
             }
-            None => self.put_behind(glass::Backdrop::plain(dark).into()),
+            Some(scene::Scene::Own(path)) => {
+                self.put_behind(plain(dark).into());
+                return Some(Task::perform(scene::own_backdrop(path.clone(), dark, sharp), move |made| Message::Backdrop(wanted.clone(), made.map(Into::into))));
+            }
+            None => self.put_behind(plain(dark).into()),
         }
         None
     }
@@ -2515,7 +2527,7 @@ impl Browser {
         // Fullscreen: a page over all of our window would leave it unseen, and the desktop then stops
         // giving it frames (seen with sway): beneath it, the page still shows through the hole.
         let covered = page.is_none_or(|_| tab.painted.is_none()) || drawn || offering || self.tab_menu.is_some() || self.field_menu.is_some() || self.fullscreen && !cfg!(windows) || self.update_open && app.update.is_some() || tab.login_menu.is_some() || tab.save_login.is_some() || self.popup.is_some() || self.find.is_some() || tab.question().is_some() || self.side_over
-            // True glass: our window draws the page's round corners (the Mac: the page's own window has them; Windows: ours
+            // Glass: our window draws the page's round corners (the Mac: the page's own window has them; Windows: ours
             // is always above).
             || app.settings.glass && cfg!(target_os = "linux");
         #[cfg(target_os = "macos")]
@@ -3539,7 +3551,10 @@ impl Browser {
                     SettingChange::WebsiteTheme(t) => s.website_theme = t,
                     SettingChange::Compact(on) => s.compact = on,
                     SettingChange::Animations(on) => s.animations = on,
-                    SettingChange::Glass(on) => s.glass = on,
+                    SettingChange::Glass(settings::GlassChoice(kind)) => {
+                        s.glass = kind.is_some();
+                        s.glass_kind = kind.unwrap_or(s.glass_kind);
+                    }
                     SettingChange::SideTabs(on) => s.side_tabs = on,
                     SettingChange::SideSlim(on) => s.side_slim = on,
                     SettingChange::SearchSuggestions(on) => s.search_suggestions = on,

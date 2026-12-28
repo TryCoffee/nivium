@@ -7,7 +7,7 @@ use crate::field::field;
 use crate::glass::{self, Glass, Opening};
 use crate::icons::Icon;
 use crate::sleep::Sleep;
-use crate::settings::{self, Drm, SearchEngine, StartPicture, ThemeChoice, WebsiteTheme};
+use crate::settings::{self, Drm, GlassChoice, SearchEngine, StartPicture, ThemeChoice, WebsiteTheme};
 use crate::style::Look;
 use crate::updates::{INSTALL, Installed, Release, installed};
 use crate::updating::State as Updating;
@@ -30,7 +30,7 @@ const GECKO_STORE: &str = "https://addons.mozilla.org/firefox/";
 const EDGE: f32 = 5.0;
 const TAB_WIDTH: f32 = 220.0;
 const MIN_TAB_WIDTH: f32 = 64.0;
-/// True glass: the space around the page and the side tabs, and their corners.
+/// Glass: the space around the page and the side tabs, and their corners.
 const GAP: f32 = 8.0;
 pub const PAGE_RADIUS: f32 = 16.0;
 
@@ -42,7 +42,7 @@ fn outside<'a>(close: Message) -> Element<'a, Message> {
 impl Browser {
     pub fn view<'a>(&'a self, app: &'a Shared) -> Element<'a, Message> {
         let look = app.look();
-        // True glass: the page lies in the window like everything else. The side tabs' edge is a gap, too.
+        // Glass: the page lies in the window like everything else. The side tabs' edge is a gap, too.
         let inset = if look.glass && !self.fullscreen { Padding { top: 2.0, right: GAP, bottom: GAP, left: if app.settings.side_tabs { GAP - EDGE } else { GAP } } } else { Padding::ZERO };
         let page = self.page(app, look);
         let page = match self.update_box(app, look).filter(|_| !self.fullscreen) {
@@ -65,7 +65,7 @@ impl Browser {
             column![chrome, page].boxed()
         };
         let body = container(body).width(Fill).height(Fill);
-        let body = if look.glass { glass::window(body).boxed() } else { body.boxed() };
+        let body = if look.glass { glass::window(look, body).boxed() } else { body.boxed() };
         let menu = match &self.tab_menu {
             Some(menu) => Some(self.tab_menu(look, menu)),
             None => self.field_menu.is_some().then(|| outside(Message::CloseFieldMenu)),
@@ -86,7 +86,7 @@ impl Browser {
             tabs = tabs.push(tab.key(), self.tab_button(look, tab, i == self.active, width));
         }
         let new_tab = icon_button(look, Icon::Plus, 15.0).on_press(Message::NewTab { private: false });
-        let tabs = tabs.push(u64::MAX, container(new_tab).padding(Padding { left: 2.0, ..Padding::ZERO }).boxed()).active(self.tab().key(), look.active_tab());
+        let tabs = tabs.push(u64::MAX, container(new_tab).padding(Padding { left: 2.0, ..Padding::ZERO }).boxed()).active(self.tab().key(), look);
         // The empty part of the strip is the window's title bar.
         let grip = title_grip(Fill, Fill);
         container(row![tabs, grip, self.window_controls(look)].spacing(4).align_y(Alignment::Center))
@@ -146,13 +146,15 @@ impl Browser {
             .width(Fill)
             .style(look.plain())
             .on_press(Message::NewTab { private: false });
-        let column = column![scrollable(list.push(u64::MAX, new_tab.boxed()).active(self.tab().key(), look.active_tab())).spacing(4).height(Fill)].padding(if look.glass { Padding::new(5.0) } else { Padding { top: 6.0, right: 4.0, bottom: 6.0, left: 6.0 } });
+        let column = column![scrollable(list.push(u64::MAX, new_tab.boxed()).active(self.tab().key(), look)).spacing(4).height(Fill)].padding(if look.glass { Padding::new(5.0) } else { Padding { top: 6.0, right: 4.0, bottom: 6.0, left: 6.0 } });
         let edge = mouse_area(container(space()).width(EDGE).height(Fill).style(look.bar(if look.glass { iced::Color::TRANSPARENT } else { look.border })))
             .on_press(Message::SideResizeStart)
             .interaction(mouse::Interaction::ResizingHorizontally);
         if look.glass {
-            // A pane with space around it, as wide in all as without. Open over the page, it casts a menu's shadow.
-            let pane = glass::on(Glass::smoke(look.dark).raised(look.dark, if slim { open } else { 0.0 }), PAGE_RADIUS, container(column).width(width - GAP).height(Fill));
+            // A pane with space around it, as wide in all as without. Open over the page, it casts a menu's shadow, and none
+            // on the page at rest (True glass has the longer one).
+            let glass = if slim && look.liquid { Glass::smoke(look).flat() } else { Glass::smoke(look) };
+            let pane = glass::on(glass.raised(look, if slim { open } else { 0.0 }), PAGE_RADIUS, container(column).width(width - GAP).height(Fill));
             return row![container(pane).padding(Padding { top: 2.0, right: 0.0, bottom: GAP, left: GAP }), edge].boxed();
         }
         row![container(column).width(width).height(Fill).style(look.chrome()), edge].boxed()
@@ -528,7 +530,7 @@ impl Browser {
             .padding(Padding { top: 2.0, right: 6.0, bottom: 2.0, left: 8.0 })
             .width(Fill)
             .style(look.field(focused));
-        let field: Element<'_, Message> = if look.glass { glass::on(Glass::field(look.dark, focused), 18.0, field).boxed() } else { field.boxed() };
+        let field: Element<'_, Message> = if look.glass { glass::on(Glass::field(look, focused), 18.0, field).gives().boxed() } else { field.boxed() };
         let offers = (editing && !self.offers.is_empty() && tab.page != Page::NewTab).then(|| self.offers_list(app, look, (self.size.width - 360.0).clamp(420.0, 960.0)));
         popover(field, offers).position(popover::Position::Bottom).gap(4).on_close(Message::ClosePopup).boxed()
     }
@@ -677,7 +679,7 @@ impl Browser {
                 // Around a page that is smaller than its area (during a resize) the UI shows.
                 let hole = tab.painted.map_or((0.0, 0.0), |(w, h)| (w as f32 / self.scale, h as f32 / self.scale));
                 let mut layers = if look.glass && !self.fullscreen {
-                    stack![glass::on(Glass::page(look.dark), PAGE_RADIUS, page).beyond(1.0), shader(Opening(PAGE_RADIUS)).width(hole.0).height(hole.1)]
+                    stack![glass::on(Glass::page(look), PAGE_RADIUS, page).beyond(1.0), shader(Opening(PAGE_RADIUS)).width(hole.0).height(hole.1)]
                 } else {
                     stack![page, shader(Hole).width(hole.0).height(hole.1)]
                 };
@@ -818,7 +820,7 @@ impl Browser {
             let none = if self.passwords_query.is_empty() { "No saved passwords yet. When you log in somewhere, the browser offers to save it." } else { "Nothing found." };
             list = list.push(text(none).size(13).color(look.muted).boxed());
         }
-        column![text(Category::Passwords.name()).size(24), status, search, container(list).padding(8).width(Fill).style(look.card())].spacing(16).width(Fill.max(820)).boxed()
+        column![text(Category::Passwords.name()).size(24), status, search, card(look, container(list).padding(8).width(Fill))].spacing(16).width(Fill.max(820)).boxed()
     }
 
     /// alert() and its like: clearly the page's words, not ours.
@@ -929,7 +931,7 @@ impl Browser {
             .padding(Padding::from([16, 20]))
             .style(look.input_over());
         let search = self.with_menu(NEW_TAB_SEARCH, self.editing.as_deref().unwrap_or(""), search, look);
-        let search = glass::if_glass(look, |dark| Glass::menu(dark).raised(dark, 0.3), 18.0, search);
+        let search = glass::if_glass(look, |look| if look.liquid { Glass::clear(look) } else { Glass::menu(look).raised(look, 0.3) }, 18.0, search);
         let offers = (self.editing.is_some() && !self.offers.is_empty()).then(|| self.offers_list(app, look, 640.0));
 
         if private {
@@ -1015,7 +1017,8 @@ impl Browser {
             }
             None => colors(),
         };
-        stack![behind, content].boxed()
+        let page = stack![behind, content];
+        if look.liquid { glass::picture(page).boxed() } else { page.boxed() }
     }
 
     /// The most visited sites, as tiles.
@@ -1055,7 +1058,11 @@ impl Browser {
             tiles = tiles.push(hover(tile, remove).boxed());
         }
         let panel = container(tiles).padding(6);
-        if picture { panel.style(look.over(0.55, 18.0)).boxed() } else { panel.boxed() }
+        match (picture, look.liquid) {
+            (true, true) => glass::on(Glass::clear(look), 20.0, panel).opacity(t).boxed(),
+            (true, false) => panel.style(look.over(0.55, 18.0)).boxed(),
+            (false, _) => panel.boxed(),
+        }
     }
 
     fn engine_popup<'a>(&'a self, app: &'a Shared, look: Look) -> Element<'a, Message> {
@@ -1399,7 +1406,7 @@ impl Browser {
             side = side.push(button(entry).padding(Padding::from([8, 12])).width(Fill).style(look.row(chosen)).on_press(Message::OpenSettings(c)).boxed());
         }
         let side = container(side).width(if narrow { 56 } else { 220 }).padding(Padding { top: if look.glass { 8.0 } else { 32.0 }, right: 8.0, bottom: 8.0, left: 8.0 });
-        let side = if look.glass { glass::on(Glass::smoke(look.dark), PAGE_RADIUS, side.height(Fill)).boxed() } else { side.boxed() };
+        let side = if look.glass { glass::on(Glass::smoke(look), PAGE_RADIUS, side.height(Fill)).boxed() } else { side.boxed() };
         let (content, key) = if query.is_empty() { (self.category(app, look, category), category as u64 + 1) } else { (self.found(app, look, query), 0) };
         let content = scrollable(container(content).center_x(Fill).padding(32)).id(SETTINGS).width(Fill).height(Fill).boxed();
         let fresh = self.settings_switched.is_some_and(|t| t.elapsed() < Duration::from_millis(350));
@@ -1462,7 +1469,7 @@ impl Browser {
                     setting(look, "Bring tabs back", "The tabs open when the browser closed, or crashed, come back when it starts. Never private tabs, and not with \"Clear data on exit\".",
                         motion::switch(look, s.restore_tabs).on_toggle(|on| Message::Set(SettingChange::RestoreTabs(on))).boxed()),
                     setting(look, "Put unused tabs to sleep", "Tabs you have not looked at for this long give their memory back, sooner when the computer runs short of it. They load again when you open them. Pinned tabs, Ladybird tabs, and pages that play sound, use the camera or hold something you typed, stay awake.",
-                        pick_list(Some(Sleep(s.sleep_after)), Sleep::choices(s.sleep_after), Sleep::to_string).on_select(|c| Message::Set(SettingChange::SleepAfter(c.0))).text_size(13).boxed()),
+                        pick_list(Some(Sleep(s.sleep_after)), Sleep::choices(s.sleep_after), Sleep::to_string).on_select(|c| Message::Set(SettingChange::SleepAfter(c.0))).text_size(13).style(look.list()).menu_style(look.list_menu()).boxed()),
                 ];
                 let mut groups = vec![(None, start)];
                 groups.push((Some("Updates"), self.update_lines(app, look)));
@@ -1479,7 +1486,7 @@ impl Browser {
                 }
                 groups.push((Some("Search"), vec![
                     setting(look, "Search engine", "Used when the address bar gets words instead of an address.",
-                        pick_list(Some(s.search), SearchEngine::ALL, SearchEngine::to_string).on_select(|e| Message::Set(SettingChange::Search(e))).text_size(13).boxed()),
+                        pick_list(Some(s.search), SearchEngine::ALL, SearchEngine::to_string).on_select(|e| Message::Set(SettingChange::Search(e))).text_size(13).style(look.list()).menu_style(look.list_menu()).boxed()),
                     setting(look, "Search suggestions", "Your search engine suggests searches while you type. It then hears everything typed in the address bar.",
                         motion::switch(look, s.search_suggestions).on_toggle(|on| Message::Set(SettingChange::SearchSuggestions(on))).boxed()),
                 ]));
@@ -1497,7 +1504,7 @@ impl Browser {
                             text(site.clone()).size(13).width(Fill),
                             pick_list(Some(*engine), EngineKind::ALL, EngineKind::to_string)
                                 .on_select(move |e| Message::Set(SettingChange::SiteEngine(site_name.clone(), e)))
-                                .text_size(13),
+                                .text_size(13).style(look.list()).menu_style(look.list_menu()),
                             icon_button(look, Icon::Close, 13.0).on_press(Message::ForgetSite(site.clone())),
                         ]
                         .spacing(8)
@@ -1509,7 +1516,7 @@ impl Browser {
                     setting(look, "Default engine", "Used for every site without a rule of its own.",
                         pick_list(Some(s.default_engine), EngineKind::ALL.into_iter().filter(|e| e.available()).collect::<Vec<_>>(), EngineKind::to_string)
                             .on_select(|e| Message::Set(SettingChange::DefaultEngine(e)))
-                            .text_size(13)
+                            .text_size(13).style(look.list()).menu_style(look.list_menu())
                             .boxed()),
                     Part::Other(rule::horizontal(1).boxed()),
                     Part::Other(text("Site rules").size(13).color(look.muted).boxed()),
@@ -1544,17 +1551,17 @@ impl Browser {
             Category::Appearance => vec![
                 (None, vec![
                     setting(look, "Theme", "",
-                        pick_list(Some(s.theme), ThemeChoice::ALL, ThemeChoice::to_string).on_select(|t| Message::Set(SettingChange::Theme(t))).text_size(13).boxed()),
+                        pick_list(Some(s.theme), ThemeChoice::ALL, ThemeChoice::to_string).on_select(|t| Message::Set(SettingChange::Theme(t))).text_size(13).style(look.list()).menu_style(look.list_menu()).boxed()),
                     setting(look, "Websites", "Light or dark, for sites that offer both.",
-                        pick_list(Some(s.website_theme), WebsiteTheme::ALL, WebsiteTheme::to_string).on_select(|t| Message::Set(SettingChange::WebsiteTheme(t))).text_size(13).boxed()),
+                        pick_list(Some(s.website_theme), WebsiteTheme::ALL, WebsiteTheme::to_string).on_select(|t| Message::Set(SettingChange::WebsiteTheme(t))).text_size(13).style(look.list()).menu_style(look.list_menu()).boxed()),
                     setting(look, "Tabs on the side", "A column on the left. Drag its edge to make it wider, or narrow down to icons.",
                         motion::switch(look, s.side_tabs).on_toggle(|on| Message::Set(SettingChange::SideTabs(on))).boxed()),
                     setting(look, "Slim side tabs", "With tabs on the side: only their icons, until the pointer is on them.",
                         motion::switch(look, s.side_slim).on_toggle(|on| Message::Set(SettingChange::SideSlim(on))).boxed()),
-                    setting(look, "True glass", "Smoked glass over a soft background, made from the start page's picture.",
-                        motion::switch(look, s.glass).on_toggle(|on| Message::Set(SettingChange::Glass(on))).boxed()),
+                    setting(look, "Glass", "Over a soft background, made from the start page's picture. True glass is clear, bends what is behind it and moves like a liquid. Frosted glass is smoked and still.",
+                        pick_list(Some(s.glass_choice()), GlassChoice::ALL, GlassChoice::to_string).on_select(|g| Message::Set(SettingChange::Glass(g))).text_size(13).style(look.list()).menu_style(look.list_menu()).boxed()),
                     setting(look, "Bookmarks bar", keys_here("Under the toolbar. Ctrl+Shift+B shows or hides it."),
-                        pick_list(Some(s.bookmarks_bar), settings::BookmarksBar::ALL, settings::BookmarksBar::to_string).on_select(|b| Message::Set(SettingChange::BookmarksBar(b))).text_size(13).boxed()),
+                        pick_list(Some(s.bookmarks_bar), settings::BookmarksBar::ALL, settings::BookmarksBar::to_string).on_select(|b| Message::Set(SettingChange::BookmarksBar(b))).text_size(13).style(look.list()).menu_style(look.list_menu()).boxed()),
                     setting(look, "Compact", "A lower tab strip.",
                         motion::switch(look, s.compact).on_toggle(|on| Message::Set(SettingChange::Compact(on))).boxed()),
                     setting(look, "Animations", "Small movements in tabs, menus and pages. Nothing waits for them. Also off when your desktop asks for less motion.",
@@ -1562,7 +1569,7 @@ impl Browser {
                 ]),
                 (Some("Start page"), vec![
                     setting(look, "Picture", "The mountains are drawn by the browser itself; nothing is downloaded.",
-                        pick_list(Some(s.start_picture), StartPicture::ALL, StartPicture::to_string).on_select(|p| Message::Set(SettingChange::StartPicture(p))).text_size(13).boxed()),
+                        pick_list(Some(s.start_picture), StartPicture::ALL, StartPicture::to_string).on_select(|p| Message::Set(SettingChange::StartPicture(p))).text_size(13).style(look.list()).menu_style(look.list_menu()).boxed()),
                     setting(look, "Most visited sites", "From your history, which never leaves this computer.",
                         motion::switch(look, s.start_sites).on_toggle(|on| Message::Set(SettingChange::StartSites(on))).boxed()),
                     setting(look, "Clock", "",
@@ -1703,9 +1710,14 @@ pub fn setting<'a>(look: Look, label: impl Into<String>, hint: impl Into<String>
     Part::Line(format!("{label} {hint}"), line_owned(look, label, hint, control))
 }
 
+/// What settings and lists lie on.
+fn card<'a, W: Widget<Message> + 'a>(look: Look, content: iced::widget::Container<'a, W>) -> Element<'a, Message> {
+    if look.liquid { glass::on(Glass::card(look), 18.0, content.style(look.page())).boxed() } else { content.style(look.card()).boxed() }
+}
+
 /// Settings in a card, with a heading above it or not.
 fn section<'a>(look: Look, heading: Option<Element<'a, Message>>, body: iced::widget::Column<Element<'a, Message>>, padding: u16) -> Element<'a, Message> {
-    column![heading, container(body).padding(padding).width(Fill).style(look.card())].spacing(8).boxed()
+    column![heading, card(look, container(body).padding(padding).width(Fill))].spacing(8).boxed()
 }
 
 /// What a new tab shows besides its search field, fading in (0 to 1) after some milliseconds.
@@ -1734,7 +1746,7 @@ pub fn library<'a>(browser: &'a Browser, look: Look, title: &'static str, placeh
     let search = text_input(placeholder, query).on_input(Message::PlacesQuery).size(14).padding(10).style(look.input());
     let search = browser.with_menu("search-places", query, search, look);
     let head = row![column![text(title).size(24), text(note).size(12).color(look.muted)].spacing(4).width(Fill)].push(extra.unwrap_or_else(|| space().boxed())).align_y(Alignment::Center);
-    column![head, search, container(list).padding(8).width(Fill).style(look.card())].spacing(16).width(Fill.max(820)).boxed()
+    column![head, search, card(look, container(list).padding(8).width(Fill))].spacing(16).width(Fill.max(820)).boxed()
 }
 
 /// One page in a list: opens on a click, with a button that takes it out.
@@ -1782,6 +1794,7 @@ fn tab_area<'a>(look: Look, tab: &Tab, active: bool, content: Element<'a, Messag
         .padding(Padding { top: 6.0, right: 6.0, bottom: 6.0, left })
         .width(width)
         .height(height)
+        .align_y(Alignment::Center)
         .style(move |_| container::Style { text_color: Some(color), ..Default::default() });
     mouse_area(body)
         .on_press(Message::TabPress(tab.id))

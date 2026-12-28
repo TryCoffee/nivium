@@ -1,10 +1,10 @@
 #!/bin/bash
-# True glass: the window's soft background and its panes, the page with round corners in it. Nothing of a page may show
-# where it is not, and the page must not notice.
+# Glass, both kinds (glass_*: True glass, frost_*: Frosted glass): the window's background and its panes, the page with round
+# corners in it. Nothing of a page may show where it is not, and the page must not notice.
 # usage: [WORK=dir] [B=browser] [JOBS=n] glass.sh. Exit code: how many failed.
 . "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"
 G() { python3 "$K/screen.py" "$@"; }
-G_ON='https_only = false\nglass = true\ntheme = "Dark"\n'
+G_ON='https_only = false\nglass = true\ntheme = "Dark"\n'; FROST='glass_kind = "Frosted"\n'
 # The window is all of the desktop, 2560x1440; the page 8 px from its left, right and lower edge.
 G_CORNERS="9,1430 2550,1430"; G_EDGES="30,1430 1200,1430 2530,1430 9,1400 2550,1400 1200,700"
 Alpha=f4b6b6; Bravo=b6e6b6
@@ -14,6 +14,8 @@ g_tone() { python3 -c '
 import sys; r,g,b=(int(sys.argv[1][i:i+2],16) for i in (0,2,4)); m=(r+g+b)/3
 print("dark" if m<110 else "light", "grey" if max(r,g,b)-min(r,g,b)<8 else ("red" if r==max(r,g,b) else "green" if g==max(r,g,b) else "blue"))' "$1"; }
 g_tab() { echo "ctrl 20; wait 500; type ${U#http://}/side.html?n=$1; key 28; until 10 $1 loaded; wait 700"; }
+frost_page() { G_ON+=$FROST; glass_page; }; frost_full() { G_ON+=$FROST; glass_full; }; frost_menus() { G_ON+=$FROST; glass_menus; }
+frost_own() { G_ON+=$FROST; glass_own; }; frost_side() { G_ON+=$FROST; glass_side; }
 glass_page() {   # its corners are round, its edges straight; other pages leave no trace on our own
   config g "$G_ON"; local set="ctrl 51; wait 1500"
   go a g "until 15 Alpha loaded; wait 900; shot @/page.raw; $(mark a); $set; shot @/over-red.raw; ctrl 17; wait 800; $(g_tab Bravo); $set; shot @/over-green.raw; $(mark b)" "$U/side.html?n=Alpha"
@@ -35,12 +37,23 @@ glass_menus() {   # menus and boxes over the page are solid: words on them can b
   check "a tab's menu" "$(G find "$WORK/menu.raw" Duplicate 60 20 300 400 | grep -c .) $(g_tone "$(g_at menu 310,200)" | cut -d' ' -f1)" "1 dark"
   check "gone" "$(g_at none 310,200)" $Alpha
 }
-glass_switch() {   # in the settings, at once
+glass_switch() {   # in the settings, at once: off, True glass, Frosted glass, off
   config g 'https_only = false\ntheme = "Light"\nstart_picture = "None"\n'; local open="ctrl 51; wait 1200; tap 0 60 400 700 Appearance; wait 1200"
-  go a g "until 15 Alpha loaded; wait 900; shot @/off.raw; $open; flip 500 60 1700 1300 True glass; wait 1000; shot @/settings.raw; ctrl 17; wait 1000; shot @/on.raw; $open; flip 500 60 1700 1300 True glass; wait 900; ctrl 17; wait 1000; shot @/again.raw" "$U/side.html?n=Alpha"
+  # The list in the line "Glass", and what it offers below it.
+  local list="move 1500 1100; wait 200; tap 1500 390 260 70" offer="wait 700; tap 1500 440 260 160"
+  go a g "until 15 Alpha loaded; wait 900; shot @/off.raw; $open; shot @/before.raw; $list Off; $offer True glass; wait 1200; shot @/settings.raw; ctrl 17; wait 1000; shot @/on.raw; $open; $list True glass; wait 700; shot @/list.raw; $offer Frosted glass; wait 1200; shot @/settings2.raw; ctrl 17; wait 1000; shot @/frosted.raw; $open; $list Frosted glass; $offer Off; wait 900; ctrl 17; wait 1000; shot @/again.raw" "$U/side.html?n=Alpha"
   check "off: the page to the window's edge" "$(g_at off 1,1000 0,1439 1200,1439)" $Alpha
-  check "switched on: round corners, a light background" "$(g_at on $G_EDGES) $(g_at on $G_CORNERS | grep -c $Alpha) $(g_tone "$(g_at on 3,1000)" | cut -d' ' -f1)" "$Alpha 0 light"
+  check "True glass: round corners, a light background" "$(g_at on $G_EDGES) $(g_at on $G_CORNERS | grep -c $Alpha) $(g_tone "$(g_at on 3,1000)" | cut -d' ' -f1)" "$Alpha 0 light"
+  check "Frosted glass, too" "$(g_at frosted $G_EDGES) $(g_at frosted $G_CORNERS | grep -c $Alpha) $(g_tone "$(g_at frosted 3,1000)" | cut -d' ' -f1)" "$Alpha 0 light"
+  check "kept" "$(grep -E '^glass' "$WORK/cfg-g/browser/settings.toml" | sort | xargs)" "glass = false glass_kind = Frosted"
   check "and off again" "$(g_at again 1,1000 0,1439 1200,1439)" $Alpha
+}
+glass_rest() {   # what moves comes to rest: the same picture 1.5 s after a change of tabs, and nothing is drawn any more
+  config g "$G_ON"
+  go a g "until 15 Alpha loaded; wait 900; $(g_tab Bravo); ctrl 15; wait 60; shot @/moving.raw; wait 1500; shot @/still.raw; wait 700; shot @/still2.raw" "$U/side.html?n=Alpha"
+  # Without the clock's corner: the tabs and the toolbar.
+  check "still" "$(python3 -c '
+import sys; a,b,c=(open(sys.argv[1]+"/"+n+".raw","rb").read()[:2560*3*78] for n in ("moving","still","still2")); print("moved" if a!=b else "never moved", "rests" if b==c else "still moving")' "$WORK")" "moved rests"
 }
 glass_own() {   # the background follows the start page's picture
   python3 -c 'import sys; from PIL import Image; Image.new("RGB",(1600,900),(200,30,20)).save(sys.argv[1])' "$WORK/red.jpg"
@@ -58,7 +71,7 @@ glass_side() {   # with side tabs, wide and slim
   check "slim: where the page begins, shut, open, shut" "$(G begins "$WORK/shut.raw" 1100 $Bravo) $([ "$(G begins "$WORK/open.raw" 1100 $Bravo)" -gt 240 ] && echo open) $(G begins "$WORK/shut2.raw" 1100 $Bravo)" "60 open 60"
   check "the page's size never changed" "$(between a b | grep -c ' width ')" 0
 }
-glass_jobs="glass_page glass_full glass_menus glass_switch glass_own glass_side"
-glass_sheet() { sheet 1100 glass_page/page glass_page/over-red glass_menus/find glass_menus/menu glass_switch/on glass_switch/settings glass_own/own glass_own/start glass_side/wide glass_side/open; mv "$WORK/sheet.png" "$WORK/glass.png"; echo "Look at $WORK/glass.png"; }
+glass_jobs="glass_page glass_full glass_menus glass_switch glass_own glass_side glass_rest frost_page frost_full frost_menus frost_own frost_side"
+glass_sheet() { sheet 1100 glass_page/page glass_page/over-red glass_menus/find glass_menus/menu glass_switch/on glass_switch/settings glass_switch/frosted glass_switch/settings2 glass_own/own glass_own/start glass_side/wide glass_side/open; mv "$WORK/sheet.png" "$WORK/glass.png"; echo "Look at $WORK/glass.png"; }
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 together $glass_jobs; glass_sheet; echo "$fails failed."; exit "$fails"

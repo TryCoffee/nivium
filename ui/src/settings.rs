@@ -39,8 +39,9 @@ pub struct Settings {
     pub compact: bool,
     /// Movement in the browser's own interface (`motion.rs`).
     pub animations: bool,
-    /// "True glass": smoked glass over a soft background of the window's own (`glass.rs`).
+    /// Panes of glass over a soft background of the window's own (`glass.rs`), and which kind.
     pub glass: bool,
+    pub glass_kind: GlassKind,
     /// The tabs of the last session come back at the start.
     pub restore_tabs: bool,
     /// Tabs not looked at for so many minutes are unloaded until they are shown again (`sleep.rs`); 0: never.
@@ -93,6 +94,7 @@ impl Default for Settings {
             compact: false,
             animations: true,
             glass: false,
+            glass_kind: GlassKind::True,
             restore_tabs: false,
             sleep_after: 30.0,
             check_updates: true,
@@ -124,7 +126,7 @@ pub fn open_width(width: f32) -> f32 {
 }
 
 /// What belongs to one computer, its screen and who sits there, and is not synced.
-const OWN: [&str; 13] = ["clear_on_exit", "sleep_after", "compact", "animations", "glass", "check_updates", "site_zoom", "side_width", "start_picture", "start_own", "start_next", "unpinned", "synced"];
+const OWN: [&str; 14] = ["clear_on_exit", "sleep_after", "compact", "animations", "glass", "glass_kind", "check_updates", "site_zoom", "side_width", "start_picture", "start_own", "start_next", "unpinned", "synced"];
 
 /// The side tab bar with marks only.
 pub const NARROW: f32 = 52.0;
@@ -172,6 +174,10 @@ impl Settings {
             }
         }
         Self::deserialize(Value::Object(all)).unwrap_or_else(|_| self.clone())
+    }
+
+    pub fn glass_choice(&self) -> GlassChoice {
+        GlassChoice(self.glass.then_some(self.glass_kind))
     }
 
     pub fn load() -> Self {
@@ -285,6 +291,34 @@ impl std::fmt::Display for StartPicture {
     }
 }
 
+/// The two kinds of glass. The switch for having any is a setting of its own, as it was when there was one kind: older
+/// versions can still read the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GlassKind {
+    /// Clear, bends what is behind it, moves like a liquid.
+    True,
+    /// Smoked and still. It was called "True glass" up to 0.7.
+    Frosted,
+}
+
+/// What the user chooses from: none, or one of these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GlassChoice(pub Option<GlassKind>);
+
+impl GlassChoice {
+    pub const ALL: [GlassChoice; 3] = [GlassChoice(None), GlassChoice(Some(GlassKind::True)), GlassChoice(Some(GlassKind::Frosted))];
+}
+
+impl std::fmt::Display for GlassChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self.0 {
+            None => "Off",
+            Some(GlassKind::True) => "True glass",
+            Some(GlassKind::Frosted) => "Frosted glass",
+        })
+    }
+}
+
 /// When the bookmarks bar is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BookmarksBar {
@@ -358,7 +392,7 @@ mod tests {
     #[test]
     fn an_engine_that_is_gone() {
         let old: Settings = toml::from_str("default_engine = \"Servo\"\nglass = true\n[site_engines]\n\"a.example\" = \"Servo\"\n\"b.example\" = \"Gecko\"\n").unwrap();
-        assert_eq!((old.default_engine, old.glass), (EngineKind::Chromium, true));
+        assert_eq!((old.default_engine, old.glass_choice()), (EngineKind::Chromium, GlassChoice(Some(GlassKind::True))));
         assert_eq!(old.site_engines.values().copied().collect::<Vec<_>>(), [EngineKind::Chromium, EngineKind::Gecko]);
     }
 

@@ -349,13 +349,23 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   for the zygote is only Chromium's normal reaper.) Never stop the zygote by a signal (Chromium then
   crashes on a failed check), never hang up the DevTools pipe first (Chrome style then closes all windows
   itself during shutdown and crashes).
-- **True glass** (setting `glass`; `ui/src/glass.rs`, `glass.wgsl`, `Look::glassed`): the look of Rustify, a music player. The
-  window paints its own background, the start page's picture far out of focus (48x27 pixels, in 16-bit floats, brought to a
-  light that words can be read on: a unit test checks this for many pictures), and panes of smoked glass on it. Nothing of
-  the desktop shows through, so it needs no blur from the desktop and looks the same everywhere. Panes are drawn by one
-  shader: `glass::on` puts a widget on one, `motion::drop_in` does it for every menu and box; tiles (the active tab, cards)
-  are plain gradients (`Look::tile`). The page always lies beneath the window here, under an opening with round corners.
-  WGSL reserves many words (`from`): the unit test `the_shader_is_valid` finds that before the browser does.
+- **Glass** (settings `glass` and `glass_kind`; `ui/src/glass.rs`, `glass.wgsl`, `Look::glassed`): the window paints its own
+  background, the start page's picture out of focus and brought to a light that words can be read on, and panes of glass on
+  it. Nothing of the desktop shows through, so it needs no blur from the desktop and looks the same everywhere. The page
+  always lies beneath the window here, under an opening with round corners.
+  - *Frosted glass* is the first look: the picture far out of focus (48x27 pixels, in 16-bit floats), still, smoked panes
+    (`fs` in the shader).
+  - *True glass* has the picture up to 384 pixels wide, in five sizes, so every pane picks how blurred it sees it. Its edge
+    is a lens: it bends the picture and splits its colours a little (`liquid` in the shader). Two bodies can melt together
+    (the drop under the active tab), panes swell and light up under the pointer, menus grow out of a drop; springs move all
+    of it (`motion.rs`: `Spring`, `Flow`) and stop asking for frames when they rest. A pane sees the window's background,
+    not the page or the words under it: that would mean copying the finished picture for every pane, every frame.
+  - The sharper picture takes some 30 ms, so it is made on a thread (`scene::sharp_backdrop`), a quick one stands in.
+  - Unit tests check that words can be read on many pictures and through every kind of pane (`words_can_be_read_*`).
+
+  `glass::on` puts a widget on a pane, `motion::drop_in` does it for every menu and box. WGSL reserves many words (`from`):
+  the unit test `the_shader_is_valid` finds that before the browser does. Code taken over from others has its licence in
+  `ui/licenses/`; `packaging/rust-licenses.py` puts those into the packages.
 - `ui/src/downloads.rs`, `ui/src/chromium/download.rs`: downloads into the user's download folder without
   asking, as `name.part` until complete, never over an existing file. CEF stops reporting a download when
   its page closes, so a closed tab's page stays, emptied, until its downloads end.
