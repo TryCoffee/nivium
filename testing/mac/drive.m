@@ -1,5 +1,5 @@
 // Drives a running browser from the inside, as buttons.m does: DRIVE is a list of steps, one per ";".
-//   wait SECONDS | move X Y | click X Y | right X Y | back X Y | forward X Y | wheel X Y DY | drag X Y X2 Y2 | type TEXT | key CODE [MODIFIERS] [TEXT] | shot FILE | title | pointer | draws | quit
+//   wait SECONDS | move X Y | click X Y | right X Y | back X Y | forward X Y | wheel X Y DY | drag X Y X2 Y2 | type TEXT | key CODE [MODIFIERS] [TEXT] | shot FILE | mini | unmini | title | pointer | draws | quit
 // X and Y are points from the window's upper left corner. MODIFIERS: any of s, c, a, m (shift, ctrl, option, command).
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
@@ -146,6 +146,8 @@ static void step(NSString *line) {
     NSString *text = w.count > 3 ? w[3] : own[@(w[1].intValue)] ?: @"";
     key(n(1), w.count > 2 ? flags(w[2]) : 0, text, text);
   } else if ([what isEqual:@"shot"]) shot(w[1]);
+  else if ([what isEqual:@"mini"]) onMain(^{ [ours() miniaturize:nil]; });
+  else if ([what isEqual:@"unmini"]) onMain(^{ [ours() deminiaturize:nil]; });
   else if ([what isEqual:@"title"]) onMain(^{ say([@"title: " stringByAppendingString:ours().title ?: @"-"]); });
   else if ([what isEqual:@"pointer"]) onMain(^{ say([@"pointer: " stringByAppendingString:pointer()]); });
   else if ([what isEqual:@"draws"]) say([NSString stringWithFormat:@"draws, ms after the last input: %@", drawn()]);

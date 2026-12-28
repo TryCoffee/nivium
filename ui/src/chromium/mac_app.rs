@@ -192,6 +192,7 @@ pub fn pump() {
         super::compositor::keep_see_through();
         super::compositor::keep_pointer();
         super::compositor::keep_bubbles();
+        super::compositor::keep_stills();
         if PRESS.with(Press::lasts) {
             return;
         }

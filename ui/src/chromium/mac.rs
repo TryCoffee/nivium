@@ -69,6 +69,10 @@ struct Screen {
     /// Where the page area begins, in pixels.
     place: (i32, i32),
     beneath: bool,
+    /// In the Dock, or on its way there or back: a picture of the page, in its place.
+    still: Option<Retained<AnyObject>>,
+    /// Since when the window is back.
+    back: Option<std::time::Instant>,
 }
 
 #[derive(Default)]
@@ -118,6 +122,7 @@ pub struct Handle {
 
 pub fn start(events: super::Events) -> Handle {
     STATE.with_borrow_mut(|s| s.events = Some(events));
+    super::mac_still::watch();
     Handle { socket: String::new() }
 }
 
@@ -483,6 +488,63 @@ pub fn keep_bubbles() {
             }
         }
     });
+}
+
+/// One of our windows is about to go into the Dock: from here on it shows a still picture of its page.
+pub fn shrink(ours: &NSWindow) {
+    STATE.with(|s| {
+        let Ok(mut s) = s.try_borrow_mut() else { return };
+        let State { screens, pages, .. } = &mut *s;
+        let Some(screen) = screens.values_mut().find(|s| s.window.as_deref().is_some_and(|w| std::ptr::eq(w, ours))) else { return };
+        screen.forget_still();
+        // (A helper's page is inside our window anyway.)
+        let Some(page) = screen.view.and_then(|v| pages.get(&v)).and_then(|p| p.window.as_ref()).filter(|w| w.isVisible()) else { return };
+        let Some(picture) = super::mac_still::picture(page).and_then(|list| list.firstObject()) else { return };
+        let (all, area) = (ours.frame(), page.frame());
+        let at = NSPoint::new(area.origin.x - all.origin.x, all.origin.y + all.size.height - area.origin.y - area.size.height);
+        // SAFETY: layers' own messages, on the main thread.
+        unsafe {
+            let layer: Retained<AnyObject> = msg_send![class!(CALayer), layer];
+            let _: () = msg_send![&*layer, setAnchorPoint: NSPoint::new(0.0, 0.0)];
+            let _: () = msg_send![&*layer, setContents: &*picture];
+            place(&layer, ours, NSRect::new(at, area.size), screen.beneath, 0.0);
+            // Before the window begins to move.
+            let _: () = msg_send![class!(CATransaction), flush];
+            screen.still = Some(layer);
+        }
+    });
+}
+
+/// It is back, and its page is about to be.
+pub fn back(ours: &NSWindow) {
+    STATE.with(|s| {
+        let Ok(mut s) = s.try_borrow_mut() else { return };
+        if let Some(screen) = s.screens.values_mut().find(|s| s.window.as_deref().is_some_and(|w| std::ptr::eq(w, ours))) {
+            screen.back = Some(std::time::Instant::now());
+        }
+    });
+}
+
+/// The page itself has been there for a moment: no need for its picture any more. Called all the time.
+pub fn keep_stills() {
+    STATE.with(|s| {
+        let Ok(mut s) = s.try_borrow_mut() else { return };
+        for screen in s.screens.values_mut() {
+            if screen.back.is_some_and(|at| at.elapsed() > std::time::Duration::from_millis(300)) {
+                screen.forget_still();
+            }
+        }
+    });
+}
+
+impl Screen {
+    fn forget_still(&mut self) {
+        self.back = None;
+        if let Some(layer) = self.still.take() {
+            // SAFETY: a layer of ours, on the main thread.
+            let _: () = unsafe { msg_send![&*layer, removeFromSuperlayer] };
+        }
+    }
 }
 
 /// A mouse button went down in the window with this number: if it is a page's, the UI is told, which

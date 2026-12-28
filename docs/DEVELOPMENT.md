@@ -497,6 +497,9 @@ the other when it is built on another system; start-up takes as long as with the
 that come with macOS, not the user's (`IsFromSystem` in `platform/fingerprint.cc`). The graphics card stays what it
 is: Macs have few, and nothing else fits them.
 
+A minimised window: macOS takes attached windows off the screen first, and a Chromium page is one. A still picture of it stands in
+inside our window until it is back (`mac_still.rs`, `shrink` in `mac.rs`). Test: `testing/mac/dock.sh APP`.
+
 Test on the Mac: `testing/mac/buttons.sh APP` (close, minimise and zoom clicks, closing, quitting) and
 `testing/mac/drive.sh APP "steps" ADDRESS` (clicks, keys, wheel and pictures of the window, in any engine; it says what
 it can do). Behind the lock screen a single new frame can show up to two seconds late (the browser has drawn it), and

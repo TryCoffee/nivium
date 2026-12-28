@@ -28,6 +28,8 @@ mod mac_input;
 mod mac_page;
 #[cfg(target_os = "macos")]
 mod mac_pointer;
+#[cfg(target_os = "macos")]
+mod mac_still;
 mod devtools;
 mod download;
 mod extensions;
