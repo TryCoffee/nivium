@@ -503,6 +503,15 @@ engines/cef/pack.sh            # dist-fp/..., the DIR for setup-cef.sh
 A full build takes 2 h 42 min on 16 threads and 130 GB of disk. `libcef.so` keeps its function names, for
 `gdb`.
 
+A newer patch release of the same branch (160.0.8195.86 to .88) needs no `fetch`, after which everything would be compiled
+anew: take only the difference and apply it to the source as it stands, with our changes in it. Then `compile`,
+`compile-win` and `compile-mac` take three to five minutes each. Look first that `DEPS` is not in it.
+
+```
+curl -sS 'https://chromium.googlesource.com/chromium/src/+/refs/tags/OLD..refs/tags/NEW/?format=TEXT' | base64 -d > new.patch
+git -C chromium/src apply --check new.patch && git -C chromium/src apply new.patch     # and CHROMIUM= in build.sh
+```
+
 One file changed, but everything would be compiled anew (the tools were unpacked again, so all looks older)? Take its
 command from `ninja -t commands`, compile it alone, and link `libcef.so` with it by the last link command: minutes, not hours.
 
