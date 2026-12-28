@@ -24,6 +24,12 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   used to stick out from under the window once that got smaller (up to 0.7.0).
   Dropdowns and menus are Wayland popups: placed inside the page area, shown above it as their own
   desktop layers.
+- The scale of a monitor (`ToCompositor::Scale`, Linux): the UI, the pointer and all places in our compositor count in the
+  window's own units, which stay the same on every monitor (`Browser::page_scale`). The engines are told the scale
+  (`wp_fractional_scale_v1`) and draw in the monitor's pixels; `Cut` in `desktop.rs` keeps which part of such a picture is
+  shown and in what size. A page may begin between two pixels: `Cut::on_grid` leaves out the row the desktop has no room
+  for, or it would squeeze the picture, and all of it would be blurred. KWin rounds differently than others (`Grid`). Only
+  places of menus that helpers send are in pixels. Tests: `gk_scaled`, `gk_sharp`, `gk_odd` and their sisters in `engines.sh`.
 - `ui/src/chromium/compositor/keyboard.rs`: gives our compositor's keyboard the desktop's layout and lock keys. Pages of
   every engine work out from it what a key means; without it all had a US keyboard with Num Lock off (up to 0.3.1).
 - A mouse's back and forward buttons go to the page as BTN_SIDE and BTN_EXTRA (`BUTTONS` in `chromium/mod.rs`). Chromium and
@@ -674,9 +680,6 @@ In a real page, after that fix, runs interleaved:
   Ad boxes with scrambled class names stay (wp.pl). The tab's own address is never blocked.
 - Location, clicks on a page's notifications (they show as "Chromium"), resuming downloads after a restart. Ladybird's pages are not asked about unsaved changes. Clearing data without closing; folders for
   bookmarks (imported ones lose theirs); cursors that are a page's own picture (the arrow stands in).
-- Linux: sharp pages on a monitor with a scale other than 1. Pages are drawn at scale 1 and enlarged by the desktop
-  (`Browser::page_scale`): the right size and place, but softer than the bars around them. For sharp ones our compositor would
-  have to tell the engines the scale (`wp_fractional_scale_v1`) and count their pictures and the window's units apart.
 - Gecko: location and sharing the screen are refused; no
   extensions in private tabs. Which camera or microphone is used, the engine decides.
 - Ladybird: links for other programs do nothing, except `mailto:`, which is opened without asking.

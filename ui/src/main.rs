@@ -1857,8 +1857,8 @@ impl Browser {
         }
     }
 
-    /// Pixels of a page for each of the window's own units. On Linux the desktop itself enlarges a page to the scale of the
-    /// monitor it is on: its size and place stay right whatever monitor that is, and whenever it changes.
+    /// What a page's size and place are counted in, for each of the window's own units: pixels. On Linux in those units
+    /// themselves, which stay right whatever monitor the window is on (`compositor.rs` tells the engines its scale).
     pub fn page_scale(&self) -> f32 {
         if cfg!(target_os = "linux") { 1.0 } else { self.scale }
     }
@@ -2842,6 +2842,10 @@ impl Browser {
             }
             Message::Scale(scale) => {
                 self.scale = scale;
+                #[cfg(target_os = "linux")]
+                if let Some(c) = chromium::get() {
+                    c.scale(self.id, scale);
+                }
                 // The page was placed and sized in pixels of the old scale.
                 #[cfg(not(target_os = "linux"))]
                 if self.page_size.0 > 0.0 {

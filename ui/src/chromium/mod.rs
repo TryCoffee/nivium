@@ -1752,6 +1752,12 @@ impl Chromium {
         self.compositor.send(ToCompositor::Place(id, x, y));
     }
 
+    /// The scale of the monitor the window is on.
+    #[cfg(target_os = "linux")]
+    pub fn scale(&self, id: iced::window::Id, scale: f32) {
+        self.compositor.send(ToCompositor::Scale(id, scale as f64));
+    }
+
     /// This window has something to ask: to the front with it, if the desktop allows.
     pub fn activate(&self, id: iced::window::Id) {
         self.compositor.send(ToCompositor::Activate(id));

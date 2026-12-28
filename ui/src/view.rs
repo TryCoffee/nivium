@@ -728,7 +728,7 @@ impl Browser {
             });
         }
         let lines = menu.items.iter().filter(|i| **i == MenuItem::Line).count() as f32;
-        let [x, y, w, h] = menu.at.map(|v| v as f32 / self.page_scale());
+        let [x, y, w, h] = menu.at.map(|v| v as f32 / self.scale);
         let (area_w, area_h) = self.page_size;
         let longest = menu.items.iter().map(|i| if let MenuItem::Entry { label, .. } = i { label.chars().count() } else { 0 }).max().unwrap_or(0);
         let width = w.max((longest as f32 * 7.5 + 50.0).clamp(120.0, 420.0)).min(area_w);
@@ -760,7 +760,7 @@ impl Browser {
             let row = row![icon(Icon::Key, look.accent, 14.0), column![text("Use a strong password").size(13), text("Made up here, saved when you send the form").size(11).color(look.muted)].spacing(1)].spacing(10).align_y(Alignment::Center);
             list = list.push(button(row).padding(Padding { top: 6.0, right: 10.0, bottom: 6.0, left: 8.0 }).width(Fill).style(look.row(false)).on_press(Message::PickLogin(None)).boxed());
         }
-        let [x, y, w, h] = menu.at.map(|v| v as f32 / self.page_scale());
+        let [x, y, w, h] = menu.at.map(|v| v as f32 / self.scale);
         let width = w.clamp(240.0, 360.0).min(self.page_size.0);
         let left = x.min(self.page_size.0 - width).max(0.0);
         let rows = menu.names.len() + menu.fresh as usize;

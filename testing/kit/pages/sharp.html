@@ -1,0 +1,14 @@
+<!doctype html><meta charset=utf-8><title>sharp</title><style>body{margin:0;height:100vh;overflow:hidden;background:#b6e6b6}canvas{position:absolute;left:400px;top:200px}select{position:absolute;left:40px;top:40px;width:240px;height:40px;font:20px sans-serif}a{position:absolute;left:40px;top:120px;font:20px sans-serif}</style>
+<body><canvas id=c></canvas><select id=s><option>One<option>Two<option>Three</select><a href="plain.html?a-link-with-an-address">A link</a><script>
+// A chessboard of single pixels of the screen, 400 by 200 units large: a picture of it has black and white only if nothing on the way made the page larger or smaller.
+const rep=s=>navigator.sendBeacon('/log','sharp '+s);
+function draw(){
+  const r=devicePixelRatio,w=Math.round(400*r),h=Math.round(200*r),x=c.getContext('2d');
+  Object.assign(c,{width:w,height:h});Object.assign(c.style,{width:w/r+'px',height:h/r+'px'});
+  const d=x.createImageData(w,h);for(let i=0;i<w*h;i++){const v=(i%w+(i/w|0))%2*255;d.data.set([v,v,v,255],i*4)}
+  x.putImageData(d,0,0);rep('ratio '+r+' width '+innerWidth);
+}
+draw();addEventListener('resize',draw);
+(function watch(){matchMedia(`(resolution:${devicePixelRatio}dppx)`).addEventListener('change',()=>{draw();watch()},{once:true})})();
+s.onchange=()=>rep('chose '+s.value);addEventListener('load',()=>rep('loaded'));
+</script>

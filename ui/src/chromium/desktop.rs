@@ -16,7 +16,7 @@ use smithay::backend::drm::DrmDeviceFd;
 use smithay::reexports::calloop::{Interest, LoopHandle, Mode, PostAction, RegistrationToken, generic::Generic};
 use smithay::reexports::drm::control::{Device, syncobj};
 use smithay::reexports::wayland_server::protocol::{wl_buffer::WlBuffer, wl_shm::Format as ClientFormat};
-use smithay::utils::{Logical, Point, Rectangle, Size};
+use smithay::utils::{Buffer as Pixels, Logical, Point, Rectangle, Size};
 use smithay::wayland::shm::with_buffer_contents;
 use std::collections::HashMap;
 use std::os::fd::{AsFd, FromRawFd, OwnedFd};
@@ -36,6 +36,7 @@ use wayland_protocols::wp::linux_drm_syncobj::v1::client::{
 };
 use wayland_protocols::wp::presentation_time::client::{wp_presentation, wp_presentation_feedback};
 use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
+use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1 as output_manager, zxdg_output_v1 as output_size};
 use wayland_protocols::xdg::foreign::zv2::client::{zxdg_exported_v2 as exported, zxdg_exporter_v2 as exporter};
 
 // ---------------------------------------------------------------- what the desktop can show
@@ -47,11 +48,27 @@ pub struct Info {
     /// The GPU the desktop wants buffers from, and the (fourcc, modifier) pairs it takes.
     pub device: u64,
     pub formats: Vec<(u32, u64)>,
+    /// It can show a picture in another size than its own: pages may be drawn at the scale of the monitor.
+    pub scales: bool,
+    /// The scale of all the monitors, if they have the same one: the first page is drawn before the window knows its own.
+    pub scale: f64,
+    pub grid: Grid,
+}
+
+/// How the desktop puts a surface on whole pixels when its place or its size falls between two.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Grid {
+    /// It rounds where the surface begins and where it ends (Sway and its relatives, Hyprland).
+    Edges,
+    /// It rounds where it begins, and its size on its own (KWin).
+    Size,
 }
 
 #[derive(Default)]
 struct Asking {
     refresh: Vec<u32>,
+    /// The longer side of each monitor, in pixels and in the desktop's units.
+    sizes: HashMap<u32, (i32, i32)>,
     device: Option<u64>,
     table: Vec<(u32, u64)>,
     picked: Vec<(u32, u64)>,
@@ -63,8 +80,14 @@ pub fn info() -> Result<Info, String> {
     let conn = Connection::connect_to_env().map_err(|e| e.to_string())?;
     let (globals, mut queue) = registry_queue_init::<Asking>(&conn).map_err(|e| e.to_string())?;
     let qh = queue.handle();
-    for g in globals.contents().clone_list().iter().filter(|g| g.interface == "wl_output") {
-        globals.registry().bind::<wl_output::WlOutput, _, _>(g.name, g.version.min(2), &qh, ());
+    let offered = globals.contents().clone_list();
+    let offers = |name: &str| offered.iter().any(|g| g.interface == name);
+    let units: Option<output_manager::ZxdgOutputManagerV1> = globals.bind(&qh, 1..=1, ()).ok();
+    for g in offered.iter().filter(|g| g.interface == "wl_output") {
+        let output = globals.registry().bind::<wl_output::WlOutput, _, _>(g.name, g.version.min(2), &qh, g.name);
+        units.iter().for_each(|u| {
+            u.get_xdg_output(&output, &qh, g.name);
+        });
     }
     let dmabuf: dmabuf_v1::ZwpLinuxDmabufV1 =
         globals.bind(&qh, 4..=4, ()).map_err(|_| "the desktop cannot take GPU buffers (linux-dmabuf 4)")?;
@@ -80,7 +103,17 @@ pub fn info() -> Result<Info, String> {
         refresh_mhz: asking.refresh.into_iter().max().unwrap_or(60_000),
         device: asking.device.ok_or("the desktop names no GPU")?,
         formats,
+        scales: offers("wp_viewporter"),
+        scale: common_scale(asking.sizes.values()),
+        grid: if offers("org_kde_plasma_shell") || offers("kde_output_order_v1") { Grid::Size } else { Grid::Edges },
     })
+}
+
+fn common_scale<'a>(sizes: impl Iterator<Item = &'a (i32, i32)>) -> f64 {
+    // Scales come in steps of 1/120.
+    let mut scales = sizes.filter(|(pixels, units)| *pixels > 0 && *units > 0).map(|(pixels, units)| (*pixels as f64 / *units as f64 * 120.0).round() / 120.0);
+    let first = scales.next().unwrap_or(1.0);
+    if scales.all(|s| s == first) { first } else { 1.0 }
 }
 
 macro_rules! ignore {
@@ -90,14 +123,23 @@ macro_rules! ignore {
         }
     )*};
 }
-ignore!(Asking: wl_registry::WlRegistry => GlobalListContents, dmabuf_v1::ZwpLinuxDmabufV1 => ());
+ignore!(Asking: output_manager::ZxdgOutputManagerV1 => (), wl_registry::WlRegistry => GlobalListContents, dmabuf_v1::ZwpLinuxDmabufV1 => ());
 
-impl Dispatch<wl_output::WlOutput, ()> for Asking {
-    fn event(s: &mut Self, _: &wl_output::WlOutput, e: wl_output::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
-        if let wl_output::Event::Mode { flags, refresh, .. } = e
+impl Dispatch<wl_output::WlOutput, u32> for Asking {
+    fn event(s: &mut Self, _: &wl_output::WlOutput, e: wl_output::Event, output: &u32, _: &Connection, _: &QueueHandle<Self>) {
+        if let wl_output::Event::Mode { flags, refresh, width, height } = e
             && flags.into_result().is_ok_and(|f| f.contains(wl_output::Mode::Current))
         {
             s.refresh.push(refresh as u32);
+            s.sizes.entry(*output).or_default().0 = width.max(height);
+        }
+    }
+}
+
+impl Dispatch<output_size::ZxdgOutputV1, u32> for Asking {
+    fn event(s: &mut Self, _: &output_size::ZxdgOutputV1, e: output_size::Event, output: &u32, _: &Connection, _: &QueueHandle<Self>) {
+        if let output_size::Event::LogicalSize { width, height } = e {
+            s.sizes.entry(*output).or_default().1 = width.max(height);
         }
     }
 }
@@ -192,17 +234,91 @@ pub struct Desktop {
     globals: GlobalList,
 }
 
-/// One of the UI's windows, and the page on it.
+/// What of a buffer is shown, in its pixels, and how large that is in the window's own units. On a monitor with a scale of
+/// 1.5, a page 1000 wide comes in 1500 pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Cut {
+    from: Rectangle<f64, Pixels>,
+    pub size: Size<i32, Logical>,
+}
+
+impl Cut {
+    /// By what a client said of its surface: the scale it drew at, the part it wants shown (in units of that scale) and the
+    /// size it wants that to have.
+    pub fn new(buffer: (i32, i32), scale: i32, part: Option<Rectangle<f64, Logical>>, size: Option<Size<i32, Logical>>) -> Self {
+        let scale = scale.max(1) as f64;
+        let whole = Rectangle::<f64, Logical>::from_size((buffer.0 as f64 / scale, buffer.1 as f64 / scale).into());
+        let part = part.and_then(|p| p.intersection(whole)).filter(|p| !p.is_empty()).unwrap_or(whole);
+        let size = size.unwrap_or_else(|| part.size.to_i32_round());
+        Self {
+            from: Rectangle::new((part.loc.x * scale, part.loc.y * scale).into(), (part.size.w * scale, part.size.h * scale).into()),
+            size: (size.w.max(1), size.h.max(1)).into(),
+        }
+    }
+
+    /// The same, but nothing that would lie outside an area of this size.
+    pub fn within(mut self, area: Size<i32, Logical>) -> Self {
+        let size: Size<i32, Logical> = (self.size.w.min(area.w).max(1), self.size.h.min(area.h).max(1)).into();
+        self.from.size.w *= size.w as f64 / self.size.w as f64;
+        self.from.size.h *= size.h as f64 / self.size.h as f64;
+        self.size = size;
+        self
+    }
+
+    /// The same, but without the row or column of pixels that the desktop has no room for. `at` in the window, a surface may
+    /// begin or end between two pixels of a monitor with this scale; the desktop puts it on whole ones, and a picture larger
+    /// than that would be squeezed into it: all of it blurred.
+    pub fn on_grid(mut self, at: Point<i32, Logical>, scale: f64, grid: Grid) -> Self {
+        let room = |at: i32, size: i32| match grid {
+            Grid::Edges => ((at as f64 + size as f64) * scale).round() - (at as f64 * scale).round(),
+            Grid::Size => (size as f64 * scale).round(),
+        };
+        let fit = |pixels: &mut f64, room: f64| {
+            if *pixels > room && *pixels - room < 2.0 && room >= 1.0 {
+                *pixels = room;
+            }
+        };
+        fit(&mut self.from.size.w, room(at.x, self.size.w));
+        fit(&mut self.from.size.h, room(at.y, self.size.h));
+        self
+    }
+
+    /// The whole of a picture in the pixels of a monitor with this scale, from a client that does not say so.
+    pub fn in_pixels(buffer: (i32, i32), scale: f64) -> Self {
+        let size = [buffer.0, buffer.1].map(|v| (v as f64 / scale).round() as i32);
+        Self::new(buffer, 1, None, Some((size[0], size[1]).into()))
+    }
+
+    /// The pixels under a part of the surface.
+    pub fn pixels(&self, part: Rectangle<i32, Logical>) -> Rectangle<i32, Pixels> {
+        let (x, y) = (self.from.size.w / self.size.w as f64, self.from.size.h / self.size.h as f64);
+        // One more all around when the picture is not shown pixel for pixel: they run into each other.
+        let more = if x == 1.0 && y == 1.0 { 0.0 } else { 1.0 };
+        let part = part.to_f64();
+        let (left, top) = (self.from.loc.x + part.loc.x * x - more, self.from.loc.y + part.loc.y * y - more);
+        let (right, bottom) = (left + part.size.w * x + 2.0 * more, top + part.size.h * y + 2.0 * more);
+        let (left, top) = (left.max(0.0).floor() as i32, top.max(0.0).floor() as i32);
+        Rectangle::new((left, top).into(), ((right.max(0.0).ceil() as i32 - left).max(0), (bottom.max(0.0).ceil() as i32 - top).max(0)).into())
+    }
+
+    fn apply(&self, viewport: &wp_viewport::WpViewport) {
+        viewport.set_source(self.from.loc.x, self.from.loc.y, self.from.size.w, self.from.size.h);
+        viewport.set_destination(self.size.w, self.size.h);
+    }
+}
+
 /// A picture in plain memory, copied out of a client's buffer.
 pub struct Picture {
-    pub size: (i32, i32),
+    pub cut: Cut,
+    size: (i32, i32),
     stride: i32,
     format: wl_shm::Format,
     pixels: Vec<u8>,
 }
 
 impl Picture {
-    pub fn of(buffer: &WlBuffer) -> Option<Self> {
+    /// `cut`: of a buffer of this size.
+    pub fn of(buffer: &WlBuffer, cut: impl FnOnce((i32, i32)) -> Cut) -> Option<Self> {
         with_buffer_contents(buffer, |ptr, len, data| {
             let format = match data.format {
                 ClientFormat::Argb8888 => wl_shm::Format::Argb8888,
@@ -216,12 +332,14 @@ impl Picture {
             }
             // SAFETY: the pool's memory, mapped for this call, and the picture lies within it.
             let pixels = unsafe { std::slice::from_raw_parts(ptr.add(from), bytes) }.to_vec();
-            Some(Picture { size: (data.width, data.height), stride: data.stride, format, pixels })
+            let size = (data.width, data.height);
+            Some(Picture { cut: cut(size), size, stride: data.stride, format, pixels })
         })
         .ok()?
     }
 }
 
+/// One of the UI's windows, and the page on it.
 struct UiWindow {
     surface: wl_surface::WlSurface,
     /// Dropped before `page`: they are its children.
@@ -259,9 +377,8 @@ pub struct Showing<'a> {
     pub key: (u64, u64),
     pub dmabuf: &'a Dmabuf,
     /// What changed since the last frame shown on this layer; `None` for everything.
-    pub damage: Option<&'a [Rectangle<i32, Logical>]>,
-    /// The page: the size of the page area, which a frame from before a resize may overshoot.
-    pub fit: Option<Size<i32, Logical>>,
+    pub damage: Option<&'a [Rectangle<i32, Pixels>]>,
+    pub cut: Cut,
     /// A popup: its corner on the page.
     pub at: Option<Point<i32, Logical>>,
 }
@@ -319,13 +436,15 @@ impl Desktop {
     }
 
     /// A surface with no role yet: the picture that follows a drag.
-    pub fn new_surface(&self) -> wl_surface::WlSurface {
-        self.compositor.create_surface(&self.qh, ())
+    pub fn new_surface(&self) -> (wl_surface::WlSurface, Option<wp_viewport::WpViewport>) {
+        let surface = self.compositor.create_surface(&self.qh, ());
+        let viewport = self.viewporter.as_ref().map(|v| v.get_viewport(&surface, &self.qh, ()));
+        (surface, viewport)
     }
 
     /// Shows a picture on a surface of its own, `moved` from where it was before (4 bytes a pixel).
-    pub fn picture(&self, surface: &wl_surface::WlSurface, picture: &Picture, moved: (i32, i32)) {
-        let Picture { size, stride, format, pixels } = picture;
+    pub fn picture(&self, surface: &wl_surface::WlSurface, viewport: Option<&wp_viewport::WpViewport>, picture: &Picture, moved: (i32, i32)) {
+        let Picture { cut, size, stride, format, pixels } = picture;
         let (Some(shm), Ok(file)) = (&self.shm, memory(pixels)) else { return };
         let pool = shm.create_pool(file.as_fd(), pixels.len() as i32, &self.qh, ());
         let buffer = pool.create_buffer(0, size.0, size.1, *stride, *format, &self.qh, ());
@@ -338,6 +457,7 @@ impl Desktop {
             surface.attach(Some(&buffer), moved.0, moved.1);
         }
         surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+        viewport.into_iter().for_each(|v| cut.apply(v));
         surface.commit();
         let _ = self.conn.flush();
     }
@@ -353,7 +473,7 @@ impl Desktop {
         }
         let win = &self.windows[&window];
         win.popups[&popup].subsurface.set_position(at.x, at.y);
-        self.picture(&win.popups[&popup].surface, picture, (0, 0));
+        self.picture(&win.popups[&popup].surface, win.popups[&popup].viewport.as_ref(), picture, (0, 0));
         // A subsurface's place belongs to its parent's state.
         win.page.surface.commit();
         let _ = self.conn.flush();
@@ -460,11 +580,7 @@ impl Desktop {
             Some(rects) => rects.iter().for_each(|r| layer.surface.damage_buffer(r.loc.x, r.loc.y, r.size.w, r.size.h)),
             None => layer.surface.damage_buffer(0, 0, i32::MAX, i32::MAX),
         }
-        if let (Some(area), Some(viewport)) = (frame.fit, &layer.viewport) {
-            let (w, h) = (size.w.min(area.w).max(1), size.h.min(area.h).max(1));
-            viewport.set_source(0.0, 0.0, w as f64, h as f64);
-            viewport.set_destination(w, h);
-        }
+        layer.viewport.iter().for_each(|v| frame.cut.apply(v));
         layer.surface.frame(qh, frame.id);
         if let Some(p) = &self.presentation {
             p.feedback(&layer.surface, qh, frame.id);
@@ -501,11 +617,9 @@ impl Desktop {
     }
 
     /// The page area changed while the same frame stays: crop it, so it never sticks out.
-    pub fn refit(&self, window: WindowId, buffer: Size<i32, Logical>, area: Size<i32, Logical>) {
+    pub fn refit(&self, window: WindowId, cut: Cut) {
         if let Some(viewport) = self.windows.get(&window).and_then(|w| w.page.viewport.as_ref()) {
-            let (w, h) = (buffer.w.min(area.w).max(1), buffer.h.min(area.h).max(1));
-            viewport.set_source(0.0, 0.0, w as f64, h as f64);
-            viewport.set_destination(w, h);
+            cut.apply(viewport);
             self.windows[&window].page.surface.commit();
             let _ = self.conn.flush();
         }
@@ -521,10 +635,11 @@ impl Desktop {
             let pool = shm.create_pool(file.as_fd(), size, &self.qh, ());
             let buffer = pool.create_buffer(0, label.width, label.height, label.width * 4, wl_shm::Format::Xrgb8888, &self.qh, ());
             pool.destroy();
-            let layer = layer(&self.qh, &self.compositor, &self.subcompositor, None, None, &win.page.surface);
+            let layer = layer(&self.qh, &self.compositor, &self.subcompositor, self.viewporter.as_ref(), None, &win.page.surface);
             layer.subsurface.set_position(x, y);
             layer.surface.attach(Some(&buffer), 0, 0);
             layer.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+            layer.viewport.iter().for_each(|v| v.set_destination(label.size.0, label.size.1));
             layer.surface.commit();
             win.label = Some(layer);
         }
@@ -711,5 +826,70 @@ impl Dispatch<wp_presentation_feedback::WpPresentationFeedback, FrameId> for Sta
             wp_presentation_feedback::Event::Discarded => s.desktop_presented(*id, None),
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn part(x: f64, y: f64, w: f64, h: f64) -> Rectangle<f64, Logical> {
+        Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    fn from(cut: Cut) -> (f64, f64, f64, f64) {
+        (cut.from.loc.x, cut.from.loc.y, cut.from.size.w, cut.from.size.h)
+    }
+
+    #[test]
+    fn one_scale_for_all() {
+        assert_eq!(common_scale([(2560, 1707)].iter()), 1.5);
+        assert_eq!(common_scale([(1920, 1670), (2560, 2226)].iter()), 1.15);
+        assert_eq!(common_scale([(2560, 1707), (2560, 2560)].iter()), 1.0);
+        // A desktop that does not say.
+        assert_eq!((common_scale([(2560, 0)].iter()), common_scale([].iter())), (1.0, 1.0));
+    }
+
+    #[test]
+    fn cuts() {
+        // As it is; drawn at 2 with nothing said of its size; at 1.5, in the size it is to have.
+        let plain = Cut::new((1000, 600), 1, None, None);
+        assert_eq!((from(plain), plain.size), ((0.0, 0.0, 1000.0, 600.0), (1000, 600).into()));
+        assert_eq!(Cut::new((1000, 600), 2, None, None).size, (500, 300).into());
+        let scaled = Cut::new((1500, 900), 1, None, Some((1000, 600).into()));
+        assert_eq!((from(scaled), scaled.size), ((0.0, 0.0, 1500.0, 900.0), (1000, 600).into()));
+        assert_eq!(Cut::in_pixels((87, 32), 1.5), Cut::new((87, 32), 1, None, Some((58, 21).into())));
+        // A part, in units of the scale it was drawn at; one that reaches past the picture ends with it, one beside it is none.
+        assert_eq!(from(Cut::new((1000, 600), 2, Some(part(10.0, 20.0, 100.0, 50.0)), None)), (20.0, 40.0, 200.0, 100.0));
+        assert_eq!(from(Cut::new((1000, 600), 1, Some(part(900.0, 0.0, 500.0, 600.0)), None)), (900.0, 0.0, 100.0, 600.0));
+        assert_eq!(from(Cut::new((1000, 600), 1, Some(part(2000.0, 0.0, 10.0, 10.0)), None)), (0.0, 0.0, 1000.0, 600.0));
+        // The page area became smaller: cropped, not squeezed.
+        let small = scaled.within((800, 700).into());
+        assert_eq!((from(small), small.size), ((0.0, 0.0, 1200.0, 900.0), (800, 600).into()));
+    }
+
+    #[test]
+    fn cuts_on_the_grid() {
+        // 91 units down is 136.5 pixels: of 869 units, 1303 pixels are left, not 1304.
+        let page = Cut::new((2559, 1304), 1, None, Some((1706, 869).into()));
+        assert_eq!(from(page.on_grid((0, 91).into(), 1.5, Grid::Edges)), (0.0, 0.0, 2559.0, 1303.0));
+        assert_eq!(from(page.on_grid((0, 91).into(), 1.5, Grid::Size)), (0.0, 0.0, 2559.0, 1304.0));
+        // 1.25 times 101 is 126.25, which a client may round up.
+        assert_eq!(from(Cut::new((127, 127), 1, None, Some((101, 101).into())).on_grid((0, 0).into(), 1.25, Grid::Size)), (0.0, 0.0, 126.0, 126.0));
+        // Between whole pixels nothing changes, nor does a picture drawn at another scale.
+        assert_eq!(from(Cut::new((1500, 900), 1, None, Some((1000, 600).into())).on_grid((0, 92).into(), 1.5, Grid::Edges)), (0.0, 0.0, 1500.0, 900.0));
+        assert_eq!(from(Cut::new((1000, 600), 1, None, None).on_grid((0, 91).into(), 1.5, Grid::Edges)), (0.0, 0.0, 1000.0, 600.0));
+        assert_eq!(from(Cut::new((2000, 1200), 1, None, Some((1000, 600).into())).on_grid((0, 91).into(), 1.5, Grid::Edges)), (0.0, 0.0, 2000.0, 1200.0));
+    }
+
+    #[test]
+    fn damage_in_pixels() {
+        let rect = |x, y, w, h| Rectangle::<i32, Logical>::new((x, y).into(), (w, h).into());
+        let got = |cut: Cut, r: Rectangle<i32, Logical>| { let p = cut.pixels(r); (p.loc.x, p.loc.y, p.size.w, p.size.h) };
+        assert_eq!(got(Cut::new((1000, 600), 1, None, None), rect(10, 20, 30, 40)), (10, 20, 30, 40));
+        assert_eq!(got(Cut::new((1500, 900), 1, None, Some((1000, 600).into())), rect(10, 20, 30, 40)), (14, 29, 47, 62));
+        // Clients say "everything" with numbers past any picture, and may say nonsense.
+        assert_eq!(got(Cut::new((1500, 900), 1, None, Some((1000, 600).into())), rect(0, 0, i32::MAX, i32::MAX)), (0, 0, i32::MAX, i32::MAX));
+        assert_eq!(got(Cut::new((1000, 600), 1, None, None), rect(-50, -50, 20, 20)), (0, 0, 0, 0));
     }
 }

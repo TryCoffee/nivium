@@ -10,8 +10,8 @@
 //! Data never passes through here: the reader's end of a pipe goes on to whoever writes, on the other
 //! side. Large pictures cost the UI nothing.
 
-use super::super::desktop::Picture;
-use super::State;
+use super::super::desktop::{Cut, Picture};
+use super::{State, cut_of};
 use crate::engine::ViewId;
 use iced::window::Id as WindowId;
 use smithay::backend::input::{ButtonState, InputTime};
@@ -21,6 +21,7 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface as PageS
 use smithay::utils::{IsAlive, SERIAL_COUNTER};
 use smithay::wayland::compositor::{BufferAssignment, SurfaceAttributes, with_states};
 use smithay::wayland::selection::SelectionTarget;
+use smithay::wayland::viewporter::ViewportCachedState;
 use smithay::wayland::selection::data_device::{clear_data_device_selection, request_data_device_client_selection, set_data_device_selection};
 use smithay::wayland::selection::primary_selection::{clear_primary_selection, request_primary_client_selection, set_primary_selection};
 use std::os::fd::{AsFd, OwnedFd};
@@ -30,6 +31,7 @@ use wayland_client::protocol::wl_data_device_manager::{DndAction as Actions, WlD
 use wayland_client::protocol::{wl_data_device, wl_data_offer, wl_data_source, wl_keyboard, wl_pointer, wl_seat, wl_surface};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, event_created_child};
 use wayland_protocols::xdg::activation::v1::client::{xdg_activation_token_v1 as activation_token, xdg_activation_v1 as activation};
+use wayland_protocols::wp::viewporter::client::wp_viewport;
 use wayland_protocols::wp::primary_selection::zv1::client::{
     zwp_primary_selection_device_manager_v1 as primary_manager, zwp_primary_selection_device_v1 as primary_device,
     zwp_primary_selection_offer_v1 as primary_offer, zwp_primary_selection_source_v1 as primary_source,
@@ -146,7 +148,7 @@ struct Out {
     /// It offers `text/uri-list` made from the page's `text/x-moz-url`.
     links: bool,
     /// The page's picture of what it drags, and ours of it on the desktop.
-    icon: Option<(PageSurface, wl_surface::WlSurface)>,
+    icon: Option<(PageSurface, wl_surface::WlSurface, Option<wp_viewport::WpViewport>)>,
 }
 
 impl Desk {
@@ -233,7 +235,7 @@ impl Desk {
     }
 
     pub fn is_icon(&self, surface: &PageSurface) -> bool {
-        self.out.as_ref().and_then(|o| o.icon.as_ref()).is_some_and(|(page, _)| page == surface)
+        self.out.as_ref().and_then(|o| o.icon.as_ref()).is_some_and(|(page, ..)| page == surface)
     }
 }
 
@@ -373,8 +375,11 @@ impl State {
         let links = metadata.mime_types.iter().any(|t| t == MOZ_URL) && !metadata.mime_types.iter().any(|t| t == URI_LIST);
         metadata.mime_types.into_iter().chain(links.then(|| URI_LIST.to_owned())).for_each(|t| ours.offer(t));
         ours.set_actions(metadata.dnd_actions.iter().fold(Actions::empty(), |all, a| all | to_desktop(*a)));
-        let icon = icon.map(|page| (page, desktop.new_surface()));
-        desk.device.start_drag(Some(&ours), origin, icon.as_ref().map(|(_, ours)| ours), serial);
+        let icon = icon.map(|page| {
+            let (ours, viewport) = desktop.new_surface();
+            (page, ours, viewport)
+        });
+        desk.device.start_drag(Some(&ours), origin, icon.as_ref().map(|(_, ours, _)| ours), serial);
         if let Some(old) = desk.out.replace(Out { source: Box::new(source), ours, links, icon }) {
             old.ours.destroy();
             old.source.cancel();
@@ -385,6 +390,10 @@ impl State {
 
     /// The page drew another picture for its drag.
     pub(super) fn drag_icon(&mut self, surface: &PageSurface) {
+        let cut = cut_of(surface);
+        // Gecko draws it in the monitor's pixels, too, but leaves the size to GTK, which knows nothing of that.
+        let said = with_states(surface, |s| s.cached_state.get::<ViewportCachedState>().current().dst.is_some() || s.cached_state.get::<SurfaceAttributes>().current().buffer_scale > 1);
+        let scale = if said { 1.0 } else { self.scale_of(self.pointed) };
         let (buffer, delta, callbacks) = with_states(surface, |s| {
             let mut guard = s.cached_state.get::<SurfaceAttributes>();
             let attrs = guard.current();
@@ -393,13 +402,13 @@ impl State {
         let now = self.start.elapsed().as_millis() as u32;
         callbacks.into_iter().for_each(|c| c.done(now));
         let Some(BufferAssignment::NewBuffer(buffer)) = buffer else { return };
-        let (Some(desktop), Some(Out { icon: Some((_, ours)), .. })) = (&self.desktop, self.desk.as_ref().and_then(|d| d.out.as_ref())) else {
+        let (Some(desktop), Some(Out { icon: Some((_, ours, viewport)), .. })) = (&self.desktop, self.desk.as_ref().and_then(|d| d.out.as_ref())) else {
             buffer.release();
             return;
         };
-        let moved = delta.map_or((0, 0), |d| (d.x, d.y));
-        if let Some(picture) = Picture::of(&buffer) {
-            desktop.picture(ours, &picture, moved);
+        let moved = delta.map_or((0, 0), |d| ((d.x as f64 / scale).round() as i32, (d.y as f64 / scale).round() as i32));
+        if let Some(picture) = Picture::of(&buffer, |size| if scale == 1.0 { cut(size) } else { Cut::in_pixels(size, scale) }) {
+            desktop.picture(ours, viewport.as_ref(), &picture, moved);
         }
         // Copied: the page may draw into it again.
         buffer.release();
@@ -414,7 +423,8 @@ impl State {
             out.source.cancel();
         }
         out.ours.destroy();
-        if let Some((_, ours)) = out.icon {
+        if let Some((_, ours, viewport)) = out.icon {
+            viewport.into_iter().for_each(|v| v.destroy());
             ours.destroy();
         }
         // The page's button went up out there, which it never heard.

@@ -2,7 +2,7 @@
 # Gecko and Ladybird, the engines that run as helpers: what each can do, in normal and private tabs.
 # usage: [WORK=dir] [B=browser] [JOBS=n] engines.sh. Exit code: how many failed.
 . "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"
-engines_jobs="ask_click site_change gk_site_change gk_trackers gk_boxes gk_foreign gk_rules gk_address gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find gk_signin gk_password gk_media gk_media_frame gk_notify gk_login gk_print gk_save gk_tools gk_protected cr_protected cr_protected_no visits gk_again still_chromium still_gecko outside gk_outside gk_certificate gk_extension held held_lady plain plain_lady back back_lady gk_size gk_size_glass gk_still size size_lady gk_scaled gk_scaled_glass scaled scaled_lady gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_lady lady_kept lady_private"
+engines_jobs="ask_click site_change gk_site_change gk_trackers gk_boxes gk_foreign gk_rules gk_address gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find gk_signin gk_password gk_media gk_media_frame gk_notify gk_login gk_print gk_save gk_tools gk_protected cr_protected cr_protected_no visits gk_again still_chromium still_gecko outside gk_outside gk_certificate gk_extension held held_lady plain plain_lady back back_lady gk_size gk_size_glass gk_still size size_lady gk_scaled gk_scaled_glass scaled scaled_lady gk_sharp gk_sharp_glass sharp sharp_lady gk_odd odd gk_drag_size gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_lady lady_kept lady_private"
 # Every run ends by quitting: killed with the browser, Gecko aborts, which counts as a crash.
 bye="ctrl 16; gone 8"
 S() { python3 "$K/screen.py" "$@"; }
@@ -297,6 +297,54 @@ print("right" if max(abs(a-b) for a,b in zip(best,want))<=12 else f"at {best[0]}
   check "$name: the page knows its size" "$(grep -aoE 'side Alpha width .*' "$WORK/log" | tail -1)" "side Alpha width $((1200 - 2 * inset))"
   check "$name: a click lands where it points at scale 1.5" "$(grep -aoE 'side Alpha typed .*' "$WORK/log" | tail -1)" "side Alpha typed hello"
 }
+# On a scaled monitor: a dropdown opens under its field and takes a click where its entry is seen, and a window of an odd size
+# still has a sharp page: it begins and ends between two pixels of the monitor.
+odd_in() {   # ENGINE DATA ENTRY_X ENTRY_Y
+  config od "default_engine = \"$1\"\n"; echo "swaymsg 'output * scale 1.5' > /dev/null" > "$WORK/scale-1.5"; for f in "1201 703" "1000 641" "1333 750"; do window $f; done
+  go "$2" od "until 20 sharp loaded; do @/scale-1.5; wait 1500; move 240 227; click; wait 900; shot @/open.raw; move $3 $4; wait 200; click; until 5 sharp chose; do @/window-1201-703; wait 1500; shot @/a.raw; do @/window-1000-641; wait 1500; shot @/b.raw; do @/window-1333-750; wait 1500; shot @/c.raw; ctrl 16; wait 1200" "$U/sharp.html"
+  check "$1: at scale 1.5 the second entry of a dropdown is where it is seen" "$(grep -ao 'sharp chose .*' "$WORK/log")" "sharp chose Two"
+  check "$1: windows of odd sizes: single pixels at scale 1.5" "$(grey a), $(grey b), $(grey c)" "sharp, sharp, sharp"
+}
+# Whether a part from the middle of the chessboard, at scale 1.5, is pure black and white.
+grey() { python3 -c '
+import sys
+W=2560; d=open(sys.argv[1],"rb").read(); n=[0,0,0]
+for y in range(600,640):
+    for x in range(900,960):
+        p=d[(y*W+x)*3:(y*W+x)*3+3]; n[0 if max(p)<9 else 1 if min(p)>246 else 2]+=1
+print("sharp" if n[2]==0 and abs(n[0]-n[1])<60 else f"black {n[0]} white {n[1]} other {n[2]}")' "$WORK/$1.raw"; }
+# Gecko does not say how large the picture of a dragged link is meant to be: as large as the link itself.
+gk_drag_size() {
+  config ds 'default_engine = "Gecko"\n'; echo "swaymsg 'output * scale 1.5' > /dev/null" > "$WORK/scale-1.5"
+  go a ds "until 20 sharp loaded; do @/scale-1.5; wait 1500; move 80 335; wait 300; press; wait 200; move 110 345; wait 100; move 130 360; wait 200; move 900 900; wait 200; move 1200 1000; wait 700; shot @/drag.raw; release; wait 500; ctrl 16; wait 1200" "$U/sharp.html"
+  # How wide what is not the page's own green is, in these columns and rows.
+  wide() { python3 -c '
+import sys
+d=open(sys.argv[1],"rb").read(); l,r,t,b=map(int,sys.argv[2:]); g=bytes.fromhex("b6e6b6")
+x=[x for y in range(t,b) for x in range(l,r) if d[(y*2560+x)*3:(y*2560+x)*3+3]!=g]; print(max(x)-min(x)+1 if x else 0)' "$WORK/drag.raw" $*; }
+  local link=$(wide 0 300 310 375) picture=$(wide 900 1500 960 1050)
+  check "Gecko: the picture of a dragged link is as large as the link, at scale 1.5" "$(( link > 50 && picture - link < 8 && link - picture < 8 ))" 1; echo "      link $link, picture $picture" >> "$WORK/sizes"
+}
+gk_odd() { odd_in Gecko a 140 326; }; odd() { odd_in Chromium a 120 326; }
+# Pages are drawn in the pixels of the monitor: a chessboard of single pixels stays one, at scale 1.5, 1.25, 2 and 1.
+sharp_in() {   # ENGINE DATA MORE_CONFIG
+  config sh "default_engine = \"$1\"\n$3"; local f name="$1${3:+, glass}"; for f in 1.5 1.25 2 1; do echo "swaymsg 'output * scale $f' > /dev/null" > "$WORK/scale-$f"; done
+  go "$2" sh "until 20 sharp loaded; wait 1200; do @/scale-1.5; wait 1800; shot @/a.raw; do @/scale-1.25; wait 1800; shot @/b.raw; do @/scale-2; wait 1800; shot @/c.raw; do @/scale-1; wait 1800; shot @/d.raw; ctrl 16; wait 1200" "$U/sharp.html"
+  # The chessboard is where the first black pixel is; of a part in its middle, how much is pure black or white, and black as often as white.
+  board() { python3 -c '
+import sys
+W=2560; d=open(sys.argv[1],"rb").read(); s=float(sys.argv[2])
+x0,y0=int(600*s),int((92+300)*s)
+n=[0,0,0]
+for y in range(y0,y0+60):
+    for x in range(x0,x0+60):
+        p=d[(y*W+x)*3:(y*W+x)*3+3]; n[0 if max(p)<9 else 1 if min(p)>246 else 2]+=1
+print("sharp" if n[2]==0 and abs(n[0]-n[1])<60 else f"black {n[0]} white {n[1]} other {n[2]}")' "$WORK/$1.raw" $2; }
+  check "$name: single pixels at scale 1.5, 1.25, 2 and 1" "$(board a 1.5), $(board b 1.25), $(board c 2), $(board d 1)" "sharp, sharp, sharp, sharp"
+  check "$name: the page knows the scale" "$(grep -aoE 'sharp ratio [0-9.]+' "$WORK/log" | awk '{print $3}' | uniq | xargs)" "1 1.5 1.25 2 1"
+}
+gk_sharp() { sharp_in Gecko a; }; gk_sharp_glass() { sharp_in Gecko a "glass = true\n"; }; sharp() { sharp_in Chromium a; }
+sharp_lady() { local WORK="${XDG_RUNTIME_DIR:-/tmp}/nc-$BASHPID"; mkdir -p "$WORK"; configs; serve; sharp_in Ladybird q; unserve; rm -rf "${WORK:?}"; }
 gk_scaled() { scaled_in Gecko a; }; gk_scaled_glass() { scaled_in Gecko a "glass = true\n"; }; scaled() { scaled_in Chromium a; }
 scaled_lady() { local WORK="${XDG_RUNTIME_DIR:-/tmp}/nc-$BASHPID"; mkdir -p "$WORK"; configs; serve; scaled_in Ladybird q; unserve; rm -rf "${WORK:?}"; }   # a short path, as in `cookies_stay`
 size_lady() { local WORK="${XDG_RUNTIME_DIR:-/tmp}/ns-$BASHPID"; mkdir -p "$WORK"; configs; serve; size_in Ladybird q; unserve; rm -rf "${WORK:?}"; }   # a short path, as in `cookies_stay`

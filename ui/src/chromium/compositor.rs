@@ -3,7 +3,7 @@
 //! app id is "browser-view-N"). Committed DMA-BUFs go on to the desktop (`desktop.rs`), each window of the
 //! UI's showing one page; input from the UI goes back through our own seat.
 
-use super::desktop::{Desktop, Info, Picture, Showing};
+use super::desktop::{Cut, Desktop, Grid, Info, Picture, Showing};
 use crate::engine::{Event, ViewId};
 use iced::futures::channel::mpsc;
 use iced::mouse::Interaction;
@@ -22,7 +22,7 @@ use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason};
 use smithay::reexports::wayland_server::protocol::{wl_buffer::WlBuffer, wl_callback::WlCallback, wl_seat, wl_surface::WlSurface};
 use smithay::reexports::wayland_server::{Client, Display, DisplayHandle, Resource};
-use smithay::utils::{DeviceFd, Logical, Point, Rectangle, SERIAL_COUNTER, Serial, Size, Transform};
+use smithay::utils::{Buffer as Pixels, DeviceFd, Logical, Point, Rectangle, SERIAL_COUNTER, Serial, Size, Transform};
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::{
     BufferAssignment, CompositorClientState, Damage, CompositorHandler, CompositorState, SubsurfaceCachedState, SurfaceAttributes, add_blocker,
@@ -33,6 +33,7 @@ use smithay::wayland::dmabuf::{DmabufFeedbackBuilder, DmabufGlobal, DmabufHandle
 use smithay::wayland::drm_syncobj::{
     DrmSyncPoint, DrmSyncobjCachedState, DrmSyncobjHandler, DrmSyncobjState, supports_syncobj_eventfd,
 };
+use smithay::wayland::fractional_scale::{FractionalScaleHandler, FractionalScaleManagerState, with_fractional_scale};
 use smithay::wayland::output::OutputHandler;
 use smithay::wayland::presentation::{PresentationFeedbackCachedState, PresentationFeedbackCallback, PresentationState, Refresh};
 use smithay::wayland::selection::data_device::{DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler, set_data_device_focus};
@@ -43,7 +44,8 @@ use smithay::wayland::shell::xdg::{
 };
 use smithay::wayland::shm::{ShmHandler, ShmState};
 use smithay::wayland::socket::ListeningSocketSource;
-use std::collections::HashMap;
+use smithay::wayland::viewporter::{ViewportCachedState, ViewporterState};
+use std::collections::{BTreeMap, HashMap};
 use std::os::fd::AsRawFd;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -53,7 +55,7 @@ mod transfer;
 
 /// What the rest of the engine asks of the compositor.
 pub enum ToCompositor {
-    /// Page size of a view, in pixels.
+    /// Page size of a view, in the window's own units, as everything here is but the pixels of pictures.
     Size(ViewId, u32, u32),
     Motion(ViewId, f64, f64),
     Button(ViewId, u32, bool),
@@ -78,6 +80,8 @@ pub enum ToCompositor {
     Attach(WindowId, usize, usize),
     /// Where the page area begins in the window.
     Place(WindowId, i32, i32),
+    /// The scale of the monitor a window is on: its pages are drawn in that many pixels for each unit.
+    Scale(WindowId, f64),
     /// The next bubble of this page is an extension's popup: it goes under the toolbar's buttons.
     Corner(ViewId),
     /// Chromium is about to open the developer tools of this page. Its windows do not say what they are.
@@ -102,6 +106,13 @@ pub use crate::remote::protocol::APP_ID_PREFIX;
 /// The pages that show an extension's popup now: its button closes it again (see `Chromium::send`).
 pub static EXTENSION_POPUPS: Mutex<Vec<ViewId>> = Mutex::new(Vec::new());
 
+/// The scale each page is drawn at, for others who draw something over it.
+static SCALES: Mutex<BTreeMap<u64, f64>> = Mutex::new(BTreeMap::new());
+
+pub fn scale(view: ViewId) -> f64 {
+    SCALES.lock().unwrap().get(&view.0).copied().unwrap_or(1.0)
+}
+
 /// One frame of a page (`popup` 0) or of one of its popups.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FrameId {
@@ -115,6 +126,8 @@ struct Screen {
     view: Option<ViewId>,
     /// Where the page area begins.
     place: (i32, i32),
+    /// See `ToCompositor::Scale`.
+    scale: Option<f64>,
     beneath: bool,
     /// The view was told that it is not on screen.
     away: bool,
@@ -124,7 +137,7 @@ struct Screen {
 
 impl Default for Screen {
     fn default() -> Self {
-        Self { view: None, place: (0, 0), beneath: true, away: false, ours: false }
+        Self { view: None, place: (0, 0), scale: None, beneath: true, away: false, ours: false }
     }
 }
 
@@ -149,7 +162,7 @@ struct Layer {
     inflight: Vec<InFlight>,
     next_frame: u64,
     /// What changed since the last frame that was shown.
-    damage: Vec<Rectangle<i32, Logical>>,
+    damage: Vec<Rectangle<i32, Pixels>>,
     /// The latest picture, if it was drawn in plain memory: Gecko draws its menus so.
     picture: Option<Picture>,
 }
@@ -222,6 +235,7 @@ struct InFlight {
     id: u64,
     buffer: WlBuffer,
     dmabuf: Dmabuf,
+    cut: Cut,
     key: (u64, u64),
     /// Times shown on the desktop and not released yet.
     uses: u32,
@@ -248,6 +262,13 @@ pub struct State {
     desktop: Option<Desktop>,
     /// The UI's windows.
     screens: HashMap<WindowId, Screen>,
+    /// The window each page was shown in last.
+    homes: HashMap<ViewId, WindowId>,
+    grid: Grid,
+    /// The scale all monitors have, until a window knows its own.
+    likely: f64,
+    /// The offer to draw at the monitor's scale, if the desktop can take that.
+    _scales: Option<(ViewporterState, FractionalScaleManagerState)>,
     /// The one the desktop gave the keyboard, and how other programs may refer to each (for dialogs that
     /// belong to it).
     focused: Option<WindowId>,
@@ -340,6 +361,22 @@ impl State {
         });
     }
 
+    /// The scale to draw a page at: that of the window it is in, or for one never shown of the window in use.
+    fn scale_of(&self, view: Option<ViewId>) -> f64 {
+        let known = |w: &WindowId| self.screens.get(w).and_then(|s| s.scale);
+        let home = view.and_then(|v| self.homes.get(&v)).and_then(known);
+        home.or_else(|| self.focused.as_ref().and_then(known)).or_else(|| self.screens.values().find_map(|s| s.scale)).unwrap_or(self.likely)
+    }
+
+    /// Tells a page's client the scale it is to draw at, for the page and all that lies on it.
+    fn rescale(&self, view: ViewId) {
+        let Some(win) = self.windows.get(&view) else { return };
+        let scale = self.scale_of(Some(view));
+        SCALES.lock().unwrap().insert(view.0, scale);
+        let popups = win.popups.iter().map(|p| p.surface.wl_surface());
+        [win.toplevel.wl_surface()].into_iter().chain(&win.page).chain(popups).for_each(|s| tell_scale(s, scale));
+    }
+
     fn map(&mut self, view: ViewId, toplevel: ToplevelSurface) {
         self.output.enter(toplevel.wl_surface());
         self.configure(&toplevel, view);
@@ -348,6 +385,7 @@ impl State {
             toplevel.send_pending_configure();
         }
         self.windows.insert(view, Window { toplevel, page: None, painted: None, answered: None, layer: Layer::new(), popups: vec![] });
+        self.rescale(view);
         if self.active == Some(view) || (self.active.is_none() && self.screens.values().any(|s| s.view == Some(view) && !s.away)) {
             self.active = Some(view);
             self.focus();
@@ -376,8 +414,7 @@ impl State {
                     win.toplevel.send_pending_configure();
                     // Until Chromium has drawn the new size, the old frame must not stick out.
                     if let (Some(window), Some(desktop), Some(latest)) = (self.screen_of(view), &self.desktop, win.layer.inflight.last()) {
-                        let size = latest.dmabuf.size();
-                        desktop.refit(window, (size.w, size.h).into(), (w as i32, h as i32).into());
+                        desktop.refit(window, latest.cut.within((w as i32, h as i32).into()).on_grid(self.screens[&window].place.into(), scale(view), self.grid));
                     }
                 }
             }
@@ -452,6 +489,8 @@ impl State {
                 }
                 self.screen(window).view = Some(view);
                 self.screen(window).away = false;
+                self.homes.insert(view, window);
+                self.rescale(view);
                 self.show_page(window);
                 if self.focused.is_none_or(|f| f == window) {
                     self.active = Some(view);
@@ -501,7 +540,10 @@ impl State {
                         Err(e) => return eprintln!("pages cannot be shown: {e}"),
                     }
                 }
+                let likely = self.likely;
                 let screen = self.screen(window);
+                // What a window has until its monitor says otherwise; not what the window in use has.
+                screen.scale.get_or_insert(likely);
                 let (place, beneath) = (screen.place, screen.beneath);
                 let d = self.desktop.as_mut().unwrap();
                 // SAFETY: the UI sends its live window, and Detach before that window goes.
@@ -524,8 +566,8 @@ impl State {
                 if let Some(d) = &mut self.desktop {
                     d.label(window, label.as_ref().map(|l| {
                         // In the other corner if the pointer is in this one.
-                        let near = at.y as i32 > h - l.height - 30 && (at.x as i32) < l.width + 30;
-                        (l, if near { w - l.width } else { 0 }, h - l.height)
+                        let near = at.y as i32 > h - l.size.1 - 30 && (at.x as i32) < l.size.0 + 30;
+                        (l, if near { w - l.size.0 } else { 0 }, h - l.size.1)
                     }));
                 }
             }
@@ -535,6 +577,10 @@ impl State {
                 if let Some(d) = &self.desktop {
                     d.place(window, x, y);
                 }
+            }
+            ToCompositor::Scale(window, scale) => {
+                self.screen(window).scale = Some(scale);
+                self.windows.keys().for_each(|v| self.rescale(*v));
             }
             ToCompositor::Beneath(window, beneath, answer) => {
                 self.screen(window).beneath = beneath;
@@ -586,6 +632,8 @@ impl State {
                     win.popups.iter().for_each(|p| d.close_popup(p.id));
                 }
                 self.sizes.remove(&view);
+                self.homes.remove(&view);
+                SCALES.lock().unwrap().remove(&view.0);
             }
             ToCompositor::Quit => self.quit = true,
         }
@@ -606,6 +654,7 @@ impl State {
         let put = half.map(|h| h.loc);
         let popup = PagePopup { id, surface: Shell::Dialog(dialog), layer: Layer::new(), place: Rectangle::default(), grabbed: true, put };
         self.windows.get_mut(&view).unwrap().popups.push(popup);
+        self.rescale(view);
         self.focus();
     }
 
@@ -707,7 +756,7 @@ impl State {
 
     /// A popup drawn in plain memory has a new picture.
     fn popup_picture(&mut self, view: ViewId, popup: u64, surface: &WlSurface, picture: Picture) {
-        let place = Rectangle::new(self.popup_corner(view, popup, surface, picture.size), picture.size.into());
+        let place = Rectangle::new(self.popup_corner(view, popup, surface, picture.cut.size.into()), picture.cut.size);
         let now = self.start.elapsed().as_millis() as u32;
         let Some(p) = self.windows.get_mut(&view).and_then(|w| w.popups.iter_mut().find(|p| p.id == popup)) else { return };
         let (moved, first) = (p.place.loc != place.loc, p.layer.next_frame == 1);
@@ -804,6 +853,7 @@ impl State {
     /// window. Other tabs get no answer to their frames, so Chromium stops drawing them.
     fn show(&mut self, view: ViewId, popup: u64, all: bool) {
         let Some(window) = self.screen_of(view).filter(|w| !self.screens[w].ours) else { return };
+        let place = Point::<i32, Logical>::from(self.screens[&window].place);
         let at = (popup != 0).then(|| self.windows[&view].popups.iter().find(|p| p.id == popup).map(|p| p.place.loc)).flatten();
         let area: Size<i32, Logical> = self.sizes.get(&view).copied().unwrap_or((i32::MAX, i32::MAX)).into();
         // Not before the window is attached: the frame would wait for an answer that never comes.
@@ -821,8 +871,8 @@ impl State {
         let Some(f) = layer.inflight.last_mut() else { return };
         let id = FrameId { view, popup, frame: f.id };
         let damage = (!all).then_some(&layer.damage[..]);
-        let fit = (popup == 0).then_some(area);
-        if let Err(e) = desktop.show(window, Showing { id, key: f.key, dmabuf: &f.dmabuf, damage, fit, at }) {
+        let cut = if popup == 0 { f.cut.within(area) } else { f.cut }.on_grid(place + at.unwrap_or_default(), scale(view), self.grid);
+        if let Err(e) = desktop.show(window, Showing { id, key: f.key, dmabuf: &f.dmabuf, damage, cut, at }) {
             eprintln!("page frame not shown: {e}");
             return;
         }
@@ -836,8 +886,7 @@ impl State {
             feedback.into_iter().for_each(|f| f.presented(&self.output, now, Refresh::fixed(self.refresh), 0, Kind::Vsync));
         }
         if popup == 0 {
-            let size = f.dmabuf.size();
-            let painted = (size.w.min(area.w), size.h.min(area.h));
+            let painted = cut.size.into();
             if win.painted != Some(painted) {
                 win.painted = Some(painted);
                 self.send(view, Event::Painted(painted.0 as u32, painted.1 as u32));
@@ -916,6 +965,16 @@ impl State {
 
 fn window_geometry(surface: &WlSurface) -> Point<i32, Logical> {
     with_states(surface, |s| s.cached_state.get::<SurfaceCachedState>().current().geometry.map(|g| g.loc)).unwrap_or_default()
+}
+
+/// How a surface's client wants its next buffer shown, by the size of that.
+fn cut_of(surface: &WlSurface) -> impl FnOnce((i32, i32)) -> Cut + use<> {
+    let (scale, view) = with_states(surface, |s| (s.cached_state.get::<SurfaceAttributes>().current().buffer_scale, *s.cached_state.get::<ViewportCachedState>().current()));
+    move |buffer| Cut::new(buffer, scale, view.src, view.dst)
+}
+
+fn tell_scale(surface: &WlSurface, scale: f64) {
+    with_states(surface, |s| with_fractional_scale(s, |f| f.set_preferred_scale(scale)));
 }
 
 fn interaction(icon: CursorIcon) -> Interaction {
@@ -1029,6 +1088,7 @@ impl CompositorHandler for State {
             let bubble = PagePopup { id, surface: Shell::Bubble { surface: surface.clone(), corner }, layer: Layer::new(), place: Rectangle::default(), grabbed: false, put: None };
             self.windows.get_mut(&view).unwrap().popups.push(bubble);
             }
+            self.rescale(view);
         }
         // A window we could not match yet: by its app id, if the client sets one.
         if let Some(i) = self.unmapped.iter().position(|t| t.wl_surface() == surface) {
@@ -1099,15 +1159,11 @@ impl CompositorHandler for State {
             let _ = p.send_configure();
         }
         let release = with_states(surface, |s| s.cached_state.get::<DrmSyncobjCachedState>().current().release_point.take());
+        let cut = cut_of(surface);
         let (buffer, callbacks, feedback, damage) = with_states(surface, |s| {
             let mut guard = s.cached_state.get::<SurfaceAttributes>();
             let attrs = guard.current();
-            let damage = attrs.damage.drain(..).map(|d| match d {
-                Damage::Surface(r) => r,
-                // Pages draw at scale 1: buffer and surface pixels are the same.
-                Damage::Buffer(r) => Rectangle::new((r.loc.x, r.loc.y).into(), (r.size.w, r.size.h).into()),
-            });
-            let damage = damage.collect::<Vec<_>>();
+            let damage = attrs.damage.drain(..).collect::<Vec<_>>();
             let taken = (attrs.buffer.take(), attrs.frame_callbacks.drain(..).collect::<Vec<_>>());
             drop(guard);
             let feedback =
@@ -1138,7 +1194,7 @@ impl CompositorHandler for State {
         let Some((dmabuf, key)) = known else {
             // In plain memory. A popup is copied; a page isn't shown (Ladybird's window is one such, under
             // the surface its page is on), but answered: the client waits for that before it draws on.
-            if popup != 0 && let Some(picture) = Picture::of(&buffer) {
+            if popup != 0 && let Some(picture) = Picture::of(&buffer, cut) {
                 self.popup_picture(view, popup, surface, picture);
             }
             give_back(&buffer, &release);
@@ -1146,12 +1202,16 @@ impl CompositorHandler for State {
             feedback.into_iter().for_each(|f| f.discarded());
             return;
         };
-        let size = dmabuf.size();
-        let corner = (popup != 0).then(|| self.popup_corner(view, popup, surface, (size.w, size.h)));
+        let cut = cut((dmabuf.size().w, dmabuf.size().h));
+        let damage = damage.into_iter().map(|d| match d {
+            Damage::Surface(r) => cut.pixels(r),
+            Damage::Buffer(r) => r,
+        });
+        let corner = (popup != 0).then(|| self.popup_corner(view, popup, surface, cut.size.into()));
         let win = self.windows.get_mut(&view).unwrap();
         let layer = match win.popups.iter_mut().find(|p| p.id == popup) {
             Some(p) => {
-                p.place = Rectangle::new(corner.unwrap(), (size.w, size.h).into());
+                p.place = Rectangle::new(corner.unwrap(), cut.size);
                 p.layer.picture = None;
                 &mut p.layer
             }
@@ -1160,7 +1220,7 @@ impl CompositorHandler for State {
         let frame = layer.next_frame;
         layer.next_frame += 1;
         layer.damage.extend(damage);
-        layer.inflight.push(InFlight { id: frame, buffer, dmabuf, key, uses: 0, release, callbacks, feedback });
+        layer.inflight.push(InFlight { id: frame, buffer, dmabuf, cut, key, uses: 0, release, callbacks, feedback });
         layer.retire(self.start.elapsed().as_millis() as u32);
         if popup != 0 && frame == 1 {
             self.send(view, Event::PopupOpened(popup));
@@ -1188,6 +1248,15 @@ impl BufferHandler for State {
 impl ShmHandler for State {
     fn shm_state(&self) -> &ShmState {
         &self.shm
+    }
+}
+
+impl FractionalScaleHandler for State {
+    /// At once, so that the first picture is right: whose surface it is may only show later.
+    fn new_fractional_scale(&mut self, surface: WlSurface) {
+        let above = std::iter::successors(Some(surface.clone()), get_parent);
+        let view = above.into_iter().find_map(|s| self.layer_of(&s)).map(|(view, _)| view);
+        tell_scale(&surface, self.scale_of(view));
     }
 }
 
@@ -1273,6 +1342,7 @@ impl XdgShellHandler for State {
         self.next_popup += 1;
         let popup = PagePopup { id, surface: Shell::Popup(surface), layer: Layer::new(), place: Rectangle::default(), grabbed: false, put: None };
         self.windows.get_mut(&view).unwrap().popups.push(popup);
+        self.rescale(view);
     }
 
     fn popup_destroyed(&mut self, surface: PopupSurface) {
@@ -1477,6 +1547,10 @@ pub fn start(
                     device,
                     desktop: None,
                     screens: HashMap::new(),
+                    homes: HashMap::new(),
+                    grid: desktop.grid,
+                    likely: desktop.scale,
+                    _scales: desktop.scales.then(|| (ViewporterState::new::<State>(&dh), FractionalScaleManagerState::new::<State>(&dh))),
                     focused: None,
                     handles: HashMap::new(),
                     corner: None,
