@@ -61,26 +61,30 @@ const BRAVE: (&str, &str) = (
 const VERSION: &str = "1.77.4+b5bca2ff";
 
 /// Fetches the scripts, unless they are there already. Whether that changed anything, or that it failed.
-pub fn renew(dir: &Path, fetch: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<bool, String> {
+pub fn renew(dir: &Path, fetch: crate::blocker::Fetch) -> Result<bool, String> {
     let path = dir.join(crate::blocker::SCRIPTS);
     let stamp = dir.join("scripts.version");
     if path.exists() && std::fs::read_to_string(&stamp).is_ok_and(|v| v == VERSION) {
         return Ok(false);
     }
-    let get = |url: &str, sum: &str| {
-        let bytes = fetch(url).ok_or_else(|| format!("{url} cannot be fetched"))?;
+    let whole = |url: &str, bytes: Option<Vec<u8>>, sum: &str| {
+        let bytes = bytes.ok_or_else(|| format!("{url} cannot be fetched"))?;
         let found: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
         if found != sum {
             return Err(format!("{url} is not the file it should be"));
         }
         String::from_utf8(bytes).map_err(|_| format!("{url} is not text"))
     };
-    let files = FILES.iter().map(|(name, sum)| get(&format!("{SOURCE}{name}"), sum)).collect::<Result<Vec<_>, _>>()?;
+    let mut from: Vec<(String, &str)> = FILES.iter().map(|(name, sum)| (format!("{SOURCE}{name}"), *sum)).collect();
+    from.push((BRAVE.0.to_owned(), BRAVE.1));
+    let found = crate::blocker::fetch_all(fetch, &from.iter().map(|(url, _)| url.as_str()).collect::<Vec<_>>());
+    let mut files = from.iter().zip(found).map(|((url, sum), bytes)| whole(url, bytes, sum)).collect::<Result<Vec<_>, _>>()?;
+    let brave = files.pop().unwrap_or_default();
     let mut scripts = read(&files);
     if scripts.len() < 100 {
         return Err("the scripts are not understood".into());
     }
-    scripts.extend(serde_json::from_str::<Vec<Value>>(&get(BRAVE.0, BRAVE.1)?).map_err(|e| e.to_string())?);
+    scripts.extend(serde_json::from_str::<Vec<Value>>(&brave).map_err(|e| e.to_string())?);
     let save = |path: &Path, text: &str| std::fs::create_dir_all(dir).and_then(|_| std::fs::write(path, text)).map_err(|e| e.to_string());
     save(&path, &Value::Array(scripts).to_string())?;
     save(&stamp, VERSION)?;

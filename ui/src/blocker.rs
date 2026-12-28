@@ -100,6 +100,13 @@ pub fn count(urls: &[&str]) -> Option<usize> {
     (!found.is_empty()).then(|| found.iter().sum())
 }
 
+/// Whether the rules that this page needs are still on their way, and worth waiting for.
+#[allow(dead_code)] // not in engine helpers
+pub fn pending(page: &str) -> bool {
+    let s = STATE.read().unwrap();
+    s.applies(page) && s.engine.is_none() && s.patience.is_some_and(|until| Instant::now() < until)
+}
+
 /// What to do with a request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
@@ -279,7 +286,11 @@ pub fn when_ready(f: impl FnOnce() + Send + 'static) {
     waiting.push(Box::new(f));
 }
 
+/// The rules are there, or nobody waits for them any longer.
 fn release() {
+    if let Some(f) = ON_LOAD.lock().unwrap().as_ref() {
+        f();
+    }
     let waiting = std::mem::take(&mut *WAITING.lock().unwrap());
     for f in waiting {
         f();
@@ -287,11 +298,32 @@ fn release() {
 }
 
 /// `scriptlets::renew`; engine helpers do not fetch.
-pub type RenewScripts = fn(&Path, &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<bool, String>;
+pub type RenewScripts = fn(&Path, Fetch) -> Result<bool, String>;
+pub type Fetch<'a> = &'a (dyn Fn(&str) -> Option<Vec<u8>> + Sync);
+
+/// Downloads these side by side, but not all at once: on the first start pages wait for them.
+pub fn fetch_all(fetch: Fetch, urls: &[&str]) -> Vec<Option<Vec<u8>>> {
+    const AT_ONCE: usize = 8;
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let texts = Mutex::new(vec![None; urls.len()]);
+    std::thread::scope(|threads| {
+        for _ in 0..AT_ONCE.min(urls.len()) {
+            threads.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(url) = urls.get(i) else { return };
+                    let text = fetch(url);
+                    texts.lock().unwrap()[i] = text;
+                }
+            });
+        }
+    });
+    texts.into_inner().unwrap()
+}
 
 /// Starts the thread that loads the rules and keeps them fresh. `fetch` downloads an address
 /// (blocking).
-pub fn start(dir: PathBuf, fetch: impl Fn(&str) -> Option<Vec<u8>> + Send + 'static, scripts: RenewScripts) {
+pub fn start(dir: PathBuf, fetch: impl Fn(&str) -> Option<Vec<u8>> + Send + Sync + 'static, scripts: RenewScripts) {
     let (tx, rx) = channel();
     *WAKE.lock().unwrap() = Some(tx);
     STATE.write().unwrap().patience = Some(Instant::now() + PATIENCE);
@@ -299,7 +331,7 @@ pub fn start(dir: PathBuf, fetch: impl Fn(&str) -> Option<Vec<u8>> + Send + 'sta
         .name("blocklists".into())
         .spawn(move || {
             load(&dir);
-            keep_fresh(&dir, fetch, scripts, rx);
+            keep_fresh(&dir, &fetch, scripts, rx);
         })
         .expect("blocklist thread");
     // Whatever becomes of the download, nobody waits longer than this.
@@ -309,7 +341,7 @@ pub fn start(dir: PathBuf, fetch: impl Fn(&str) -> Option<Vec<u8>> + Send + 'sta
     });
 }
 
-fn keep_fresh(dir: &Path, fetch: impl Fn(&str) -> Option<Vec<u8>>, scripts: RenewScripts, wake: Receiver<()>) {
+fn keep_fresh(dir: &Path, fetch: Fetch, scripts: RenewScripts, wake: Receiver<()>) {
     loop {
         let mut failed = false;
         if STATE.read().unwrap().on {
@@ -329,36 +361,39 @@ fn keep_fresh(dir: &Path, fetch: impl Fn(&str) -> Option<Vec<u8>>, scripts: Rene
             let ublock = |name: &str| (format!("{UBLOCK_PREFIX}{name}"), format!("{UBLOCK_SOURCE}{name}"));
             let chosen = files.iter().map(|f| (f.name(), f.url.clone()));
             let main = LISTS.map(|(name, url)| (name.to_owned(), url.to_owned())).into_iter().chain(chosen);
-            let mut wanted: std::collections::VecDeque<_> = main.chain(UBLOCK.map(ublock)).collect();
-            while let Some((name, url)) = wanted.pop_front() {
-                let path = dir.join(&name);
-                // Once it is there, or if it was: the lists it names.
-                let more = |wanted: &mut std::collections::VecDeque<_>| {
-                    if name.starts_with(UBLOCK_PREFIX) {
-                        wanted.extend(std::fs::read_to_string(&path).iter().flat_map(|text| included(text)).map(|n| ublock(&n)));
-                    }
-                };
-                if fresh(&path) {
-                    more(&mut wanted);
-                    continue;
-                }
-                match fetch(&url).filter(|text| plausible(text, LISTS.iter().any(|(n, _)| *n == name))).map(|text| save(&path, &text)) {
-                    Some(Ok(())) => {
-                        changed = true;
-                        more(&mut wanted);
-                    }
-                    Some(Err(e)) => {
-                        eprintln!("could not save {}: {e}", path.display());
-                        failed = true;
-                    }
-                    None => {
+            let mut wanted: Vec<(String, String)> = main.chain(UBLOCK.map(ublock)).collect();
+            while !wanted.is_empty() {
+                let round = std::mem::take(&mut wanted);
+                let old: Vec<_> = round.iter().filter(|(name, _)| !fresh(&dir.join(name))).collect();
+                let texts = fetch_all(fetch, &old.iter().map(|(_, url)| url.as_str()).collect::<Vec<_>>());
+                for ((name, _), text) in old.into_iter().zip(texts) {
+                    let path = dir.join(name);
+                    match text.filter(|text| plausible(text, LISTS.iter().any(|(n, _)| n == name))).map(|text| save(&path, &text)) {
+                        Some(Ok(())) => changed = true,
+                        Some(Err(e)) => {
+                            eprintln!("could not save {}: {e}", path.display());
+                            failed = true;
+                        }
                         // Better an old one than none.
-                        more(&mut wanted);
-                        failed = true;
+                        None => failed = true,
                     }
+                }
+                // The lists those name.
+                for (name, _) in round.iter().filter(|(name, _)| name.starts_with(UBLOCK_PREFIX)) {
+                    wanted.extend(std::fs::read_to_string(dir.join(name)).iter().flat_map(|text| included(text)).map(|n| ublock(&n)));
+                }
+                // The first time, the first pages wait: most is there now.
+                if changed && !ready() {
+                    load(dir);
+                    changed = !ready();
                 }
             }
-            match scripts(dir, &fetch) {
+            // Offline, say: no use in waiting on.
+            if !ready() {
+                STATE.write().unwrap().patience = None;
+                release();
+            }
+            match scripts(dir, fetch) {
                 Ok(new) => changed |= new,
                 Err(e) => {
                     eprintln!("no scripts against ads: {e}");
@@ -445,9 +480,6 @@ fn load(dir: &Path) {
     let engine = Arc::new(engine);
     STATE.write().unwrap().engine = Some(engine);
     *COUNTS.lock().unwrap() = Some(counts);
-    if let Some(f) = ON_LOAD.lock().unwrap().as_ref() {
-        f();
-    }
     release();
 }
 
@@ -593,6 +625,25 @@ mod tests {
         };
         assert_eq!(seen("https://news.test/"), (1, 2));
         assert_eq!(seen("https://fine.test/"), (0, 1));
+    }
+
+    #[test]
+    fn fetches_side_by_side() {
+        let urls: Vec<String> = (0..20).map(|i| i.to_string()).collect();
+        let (now, most) = (Mutex::new(0), Mutex::new(0));
+        let fetch = |url: &str| {
+            let many = { let mut now = now.lock().unwrap(); *now += 1; *now };
+            let mut most = most.lock().unwrap();
+            *most = many.max(*most);
+            drop(most);
+            std::thread::sleep(Duration::from_millis(20));
+            *now.lock().unwrap() -= 1;
+            (url != "7").then(|| url.as_bytes().to_vec())
+        };
+        let texts = fetch_all(&fetch, &urls.iter().map(String::as_str).collect::<Vec<_>>());
+        assert!(texts.iter().enumerate().all(|(i, text)| *text == (i != 7).then(|| i.to_string().into_bytes())));
+        assert!((2..=8).contains(&*most.lock().unwrap()));
+        assert!(fetch_all(&fetch, &[]).is_empty());
     }
 
     #[test]

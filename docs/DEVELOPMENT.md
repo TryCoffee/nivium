@@ -52,7 +52,9 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   Rules CSS cannot express (`:has-text()` and the like) are carried out in `hide.js`.
   `$removeparam` takes tracking codes out of addresses. Test: `testing/kit/rules.sh`. The lists are downloaded on first use into `$XDG_DATA_HOME/browser/filters` and renewed
   as often as they ask; they are not shipped (GPL-3.0 / CC BY-SA 3.0).
-  On the first run requests wait for them, at most 5 s. Chromium asks through `Network` in
+  On the first run requests wait for them, at most 5 s; pages in Gecko and Ladybird, which read them at the start, are
+  loaded only then (`blocker::pending`). So they are fetched side by side, and used once most are there; one after
+  another they took about 15 s, with nothing blocked. Test: `testing/kit/first.sh`. Chromium asks through `Network` in
   `chromium/mod.rs`: CEF takes that handler only from a request context, so each tab has its own handle
   to the shared profile. The shield counts distinct hosts.
 - `ui/src/chromium/uncover.rs`: what only our own CEF tells. WebSockets of pages and workers come by the rules

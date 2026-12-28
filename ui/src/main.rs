@@ -1199,8 +1199,8 @@ impl App {
                 self.shared.updated = update;
                 return self.quit_now();
             }
-            // Only to draw the windows again: the lists' page shows them.
-            Message::Engine(_, EngineEvent::Rules) => {}
+            // (And the windows are drawn again: the lists' page shows them.)
+            Message::Engine(_, EngineEvent::Rules) => self.windows.values_mut().for_each(|w| w.wake(&mut self.shared)),
             Message::Engine(_, EngineEvent::Widevine(there)) => {
                 let ready = there && widevine_ready();
                 let waited = self.windows.values_mut().fold(false, |waited, w| w.widevine(ready) | waited);
@@ -2362,6 +2362,14 @@ impl Browser {
             tab.asks.clear();
             tab.permissions.clear();
             tab.cursor = iced::mouse::Interaction::Idle;
+            // On the very first start the filter lists are still on their way: the page is loaded once they are there
+            // (`wake`), or nothing on it would be blocked. (Chromium itself holds back its requests until then.)
+            if engine != EngineKind::Chromium && blocker::pending(&url) {
+                (tab.page, tab.asleep, tab.progress) = (Page::Web, true, Some(0.0));
+                (tab.shown, tab.url) = (address::display(&url), url);
+                tab.title.clear();
+                return;
+            }
             let view = app.engines.open(engine, tab.private);
             tab.view = Some(view);
             if tab.muted {
