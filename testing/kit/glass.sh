@@ -48,6 +48,18 @@ glass_switch() {   # in the settings, at once: off, True glass, Frosted glass, o
   check "kept" "$(grep -E '^glass' "$WORK/cfg-g/browser/settings.toml" | sort | xargs)" "glass = false glass_kind = Frosted"
   check "and off again" "$(g_at again 1,1000 0,1439 1200,1439)" $Alpha
 }
+# One of our own pages is on screen when the window gets smaller: nothing of the page before may stick out of it. Then the
+# page again, in the window's new size.
+g_smaller() {
+  config g "${G_ON//glass = true/glass = $2}default_engine = \"$1\"\n"; window 1500 900
+  echo "swaymsg \"[pid=\$(cat '$WORK/pid')] floating disable\" > /dev/null" > "$WORK/large"
+  go a g "until 15 Alpha loaded; wait 1200; ctrl 51; wait 1200; do @/window-1500-900; wait 1200; shot @/small.raw; ctrl 17; wait 1200; shot @/page.raw; ctrl 20; wait 900; do @/large; wait 1200; shot @/large.raw; ctrl 17; wait 1200; shot @/full.raw; ctrl 16; wait 2500" "$U/side.html?n=Alpha"
+  local desktop=000000
+  check "$1, glass $2: nothing beside the smaller window" "$(g_at small 1600,300 2400,1300 300,1000 1400,1300 2559,1439)" $desktop
+  check "the page again, in the window" "$(g_at page 700,870 1400,700) $(g_at page 1600,300 300,1000)" "$Alpha $desktop"
+  check "and large" "$(g_at full 2400,1300 1200,700)" $Alpha
+}
+glass_smaller() { g_smaller Gecko true; }; glass_smaller_cr() { g_smaller Chromium true; }; plain_smaller() { g_smaller Gecko false; }; plain_smaller_cr() { g_smaller Chromium false; }
 glass_rest() {   # what moves comes to rest: the same picture 1.5 s after a change of tabs, and nothing is drawn any more
   config g "$G_ON"
   go a g "until 15 Alpha loaded; wait 900; $(g_tab Bravo); ctrl 15; wait 60; shot @/moving.raw; wait 1500; shot @/still.raw; wait 700; shot @/still2.raw" "$U/side.html?n=Alpha"
@@ -71,7 +83,7 @@ glass_side() {   # with side tabs, wide and slim
   check "slim: where the page begins, shut, open, shut" "$(G begins "$WORK/shut.raw" 1100 $Bravo) $([ "$(G begins "$WORK/open.raw" 1100 $Bravo)" -gt 240 ] && echo open) $(G begins "$WORK/shut2.raw" 1100 $Bravo)" "60 open 60"
   check "the page's size never changed" "$(between a b | grep -c ' width ')" 0
 }
-glass_jobs="glass_page glass_full glass_menus glass_switch glass_own glass_side glass_rest frost_page frost_full frost_menus frost_own frost_side"
+glass_jobs="glass_page glass_full glass_menus glass_switch glass_own glass_side glass_rest glass_smaller glass_smaller_cr plain_smaller plain_smaller_cr frost_page frost_full frost_menus frost_own frost_side"
 glass_sheet() { sheet 1100 glass_page/page glass_page/over-red glass_menus/find glass_menus/menu glass_switch/on glass_switch/settings glass_switch/frosted glass_switch/settings2 glass_own/own glass_own/start glass_side/wide glass_side/open; mv "$WORK/sheet.png" "$WORK/glass.png"; echo "Look at $WORK/glass.png"; }
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 together $glass_jobs; glass_sheet; echo "$fails failed."; exit "$fails"

@@ -20,6 +20,8 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   leaves a transparent hole for it. The desktop's display times go back to Chromium. Windows are matched to tabs in the
   order they are asked for. Frames wait for Chromium's GPU work (explicit sync, linux-drm-syncobj):
   without it pages came out black about half the time on NVIDIA.
+  While one of our own pages is on screen, the layer holds nothing (`Page`, `Desktop::empty`): what was left of the last web page
+  used to stick out from under the window once that got smaller (up to 0.7.0).
   Dropdowns and menus are Wayland popups: placed inside the page area, shown above it as their own
   desktop layers.
 - `ui/src/chromium/compositor/keyboard.rs`: gives our compositor's keyboard the desktop's layout and lock keys. Pages of
@@ -113,6 +115,8 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
     GTK's invisible title bar otherwise moves every click down by 47 pixels.
   - It gets that id only after its first commit, which our compositor answers without a size. The size goes out as soon as
     the id is there (`app_id_changed`); else the page keeps Gecko's own until something else changes it.
+  - A page that is not on screen puts a new size aside, and Gecko reminds nobody of it later: one that sits still kept its old
+    size inside the larger window. `View.#fit` asks it to lay itself out once it is back.
   - Messages come through a worker that calls `read` itself: the engine's own streams wait until 32 KB are there.
     They go out through a pipe of their own (3), as pages can print.
   - **Trackers:** Gecko has a blocker of its own (Brave's `adblock` crate, as ours) that takes our `combined.txt` under
@@ -256,7 +260,9 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   and chrome://extensions) and presses their buttons. CEF has no call for that: `chromium/devtools.rs`
   speaks Chromium's DevTools protocol over two socket pairs that never leave the process
   (`--remote-debugging-pipe` on fds 3 and 4) and calls `Extensions.triggerAction`. Pages are not told
-  (`AutomationControlled` off). Chromium's own windows: an extension's popup is a subsurface of the
+  (`AutomationControlled` off). Chromium pins every extension it installs to its own
+  toolbar, which is there but never seen; with buttons in it, it was laid out anew for every frame, on screen or not (half a
+  processor core, up to 0.7.0). `extensions::unpin` keeps it empty; ours has its own setting. Chromium's own windows: an extension's popup is a subsurface of the
   page window (`Shell::Bubble`, put under our toolbar's buttons); dialogs ("Add this extension?") are
   toplevels with no title (`Shell::Dialog`, centred over the tab on screen); a window `chromium-browser`
   with a title is a tab an extension opens and becomes a tab of ours (`on_before_browse`). Our tab

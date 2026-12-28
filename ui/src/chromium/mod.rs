@@ -1671,6 +1671,7 @@ fn create_page(view: ViewId, url: String, private: bool, shared: Arc<Shared>) {
         };
         if let Some(context) = &context {
             privacy::apply(context);
+            extensions::unpin(context);
         }
         let page = browser_view_create(
             Some(&mut client),
@@ -1774,6 +1775,14 @@ impl Chromium {
     pub fn beneath(&self, id: iced::window::Id, beneath: bool) {
         let (tx, rx) = std::sync::mpsc::channel();
         self.compositor.send(ToCompositor::Beneath(id, beneath, tx));
+        let _ = rx.recv_timeout(Duration::from_millis(100));
+    }
+
+    /// Whether the window shows a page, or one of the browser's own. Takes effect together with its next frame.
+    #[cfg(target_os = "linux")]
+    pub fn page(&self, id: iced::window::Id, page: bool) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.compositor.send(ToCompositor::Page(id, page, tx));
         let _ = rx.recv_timeout(Duration::from_millis(100));
     }
 

@@ -44,6 +44,23 @@ extension() {
   popup() { [ "$(python3 "$K/screen.py" colour "$WORK/$1.raw" 2400 250)" = ffddee ] && echo open || echo shut; }
   check "extension popup each time; its button closes it" "$(for i in 1 2 3 4 5 6; do popup e$i; done | tr '\n' ' ')" "open open open shut open open "
 }
+# Chromium pins each extension to a toolbar of its own, which nobody sees, and laid that out anew for every frame: half a
+# processor core for nothing. At rest the engine's main thread does next to nothing, extensions or not.
+at_rest() {
+  local i ext= home="$WORK/data-r/browser/chromium/Default"; mkdir -p "$home"
+  for i in 1 2 3; do mkdir -p "$WORK/pin$i"; echo "{\"manifest_version\":3,\"name\":\"Pin $i\",\"version\":\"1\",\"action\":{}}" > "$WORK/pin$i/manifest.json"; ext+="${ext:+,}$WORK/pin$i"; done
+  # An extension's id comes from its folder's name.
+  python3 -c '
+import hashlib,json,os,sys
+print(json.dumps({"extensions":{"pinned_extensions":["".join(chr(97+int(c,16)) for c in hashlib.sha256(os.path.realpath(p).encode()).hexdigest()[:32]) for p in sys.argv[1].split(",")]}}))' "$ext" > "$home/Preferences"
+  cat > "$WORK/load" <<C
+t=\$(grep -l '^CrBrowserMain' /proc/\$(cat '$WORK/pid')/task/*/stat /proc/\$(cat '$WORK/pid')/task/*/comm | cut -d/ -f5 | head -1)
+s() { sed 's/.*) //' /proc/\$(cat '$WORK/pid')/task/\$t/stat | awk '{print \$12+\$13}'; }
+a=\$(s); sleep 2; b=\$(s); echo \$(((b - a) / 2)) >> '$WORK/loads'
+C
+  go r plain "until 15 daily loaded; wait 3500; do @/load; wait 2300; ctrl 20; wait 1500; do @/load; wait 2300" $U/daily.html --load-extension="$ext"
+  check "at rest with extensions: no load (page on screen, page hidden)" "$(awk '{print ($1 < 8) ? "quiet" : "busy " $1 "%"}' "$WORK/loads" | paste -sd' ')" "quiet quiet"
+}
 # Programs: Chromium would have Google judge them (address, name and checksum of the file), and keep them back meanwhile.
 programs() {
   mkdir -p "$WORK/release"; (cd "$WORK/release" && for f in setup.exe tool.deb run.sh app.dmg one.jar; do { printf 'MZ'; head -c 300000 /dev/urandom; } > $f; done; mkdir in; cp setup.exe in/; bsdtar -caf all.zip in/setup.exe)
@@ -76,7 +93,7 @@ typing() { local -x SETTLE=4 NO_NETLOG=1;   # measures time: only when nothing e
   for i in 1 2 3; do go a http "$T" $U/test.html; cp "$WORK/run.txt" "$WORK/kit-lat-$i.txt"; done; python3 "$K/latency.py" "$WORK/kit-lat-"
 }
 new="$new password quitting extension"; long="$long traffic password rules extension no_https unsaved"
-regress_jobs="trackers sockets rules boxes third download programs speech asks switches no_https menu fullscreen quitting password unsaved dark light extension"
+regress_jobs="trackers sockets rules boxes third download programs speech asks switches no_https menu fullscreen quitting password unsaved dark light extension at_rest"
 no_crashes() { check "no crashes" "$(coredumpctl list --since "$since" --no-pager 2>/dev/null | grep -cF -e "$B" -e gecko/engine -e browser-ladybird)" 0; }
 regress_sheet() { sheet 1100 no_https/s1 menu/s2 extension/s3 extension/s4; mv "$WORK/sheet.png" "$WORK/regress.png"; echo "Look at $WORK/regress.png: no-https question, context menu, popup, opened tab."; }
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0

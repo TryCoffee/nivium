@@ -229,6 +229,8 @@ struct UiWindow {
     /// Where the link under the pointer leads (`label.rs`).
     label: Option<Layer>,
     page: Layer,
+    /// Nothing of a page is to be seen in it, from the window's next frame on.
+    empty: bool,
     /// Makes the window known to other programs, for dialogs that belong to it.
     exported: Option<exported::ZxdgExportedV2>,
 }
@@ -374,7 +376,7 @@ impl Desktop {
         page.surface.set_opaque_region(Some(&all));
         all.destroy();
         let exported = self.exporter.as_ref().map(|e| e.export_toplevel(&surface, qh, id));
-        self.windows.insert(id, UiWindow { surface, popups: HashMap::new(), label: None, page, exported });
+        self.windows.insert(id, UiWindow { surface, popups: HashMap::new(), label: None, page, empty: false, exported });
         let _ = self.conn.flush();
         Ok(())
     }
@@ -445,6 +447,9 @@ impl Desktop {
         if popup != 0 && !win.popups.contains_key(&popup) {
             let made = layer(qh, &self.compositor, &self.subcompositor, self.viewporter.as_ref(), self.sync.as_ref(), &win.page.surface);
             win.add_popup(popup, made);
+        }
+        if popup == 0 && std::mem::take(&mut win.empty) {
+            win.page.subsurface.set_desync();
         }
         let layer = if popup == 0 { &win.page } else { &win.popups[&popup] };
         if let Some(at) = frame.at {
@@ -524,6 +529,17 @@ impl Desktop {
             win.label = Some(layer);
         }
         // A subsurface's place belongs to its parent's state.
+        win.page.surface.commit();
+        let _ = self.conn.flush();
+    }
+
+    /// The window shows something of its own instead of a page. What was shown of the last one would stick out as soon as the
+    /// window gets smaller: it goes, but together with the window's next frame, as there is still a hole above it.
+    pub fn empty(&mut self, window: WindowId) {
+        let Some(win) = self.windows.get_mut(&window).filter(|w| !w.empty) else { return };
+        win.empty = true;
+        win.page.subsurface.set_sync();
+        win.page.surface.attach(None, 0, 0);
         win.page.surface.commit();
         let _ = self.conn.flush();
     }

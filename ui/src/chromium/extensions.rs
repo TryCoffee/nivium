@@ -13,8 +13,12 @@ use std::sync::{Arc, Mutex};
 /// Where Chromium keeps what it knows about each of them.
 const SETTINGS: &str = "extensions.settings";
 
-/// Keeps the observer alive.
-static WATCH: Mutex<Option<Registration>> = Mutex::new(None);
+/// The buttons in Chromium's own toolbar, which is never seen. It puts one there for each extension installed, and then lays that
+/// toolbar out anew for every frame, on screen or not: half a processor core for nothing.
+const PINS: &str = "extensions.pinned_extensions";
+
+/// Keeps the observers alive.
+static WATCH: Mutex<Vec<Registration>> = Mutex::new(Vec::new());
 
 wrap_preference_observer! {
     struct Changed {
@@ -28,19 +32,45 @@ wrap_preference_observer! {
     }
 }
 
+wrap_preference_observer! {
+    struct Pinned {}
+
+    impl PreferenceObserver {
+        fn on_preference_changed(&self, _name: Option<&CefString>) {
+            // Not from within the change itself.
+            on_ui(|| {
+                if let Some(context) = request_context_get_global_context() {
+                    unpin(&context);
+                }
+            });
+        }
+    }
+}
+
+/// Takes the buttons out of Chromium's own toolbar. Which are in ours is our own setting.
+pub fn unpin(context: &RequestContext) {
+    let some = context.preference(Some(&PINS.into())).and_then(|v| v.list()).is_some_and(|l| l.size() > 0);
+    if some {
+        let mut none = parse_json(Some(&"[]".into()), JsonParserOptions::default());
+        context.set_preference(Some(&PINS.into()), none.as_mut(), Some(&mut CefString::from("")));
+    }
+}
+
 /// Tells the UI now and after every change.
 pub fn watch(shared: Arc<Shared>) {
     on_ui(move || {
         if let Some(context) = request_context_get_global_context() {
-            let mut observer = Changed::new(shared.clone());
-            *WATCH.lock().unwrap() = context.add_preference_observer(Some(&SETTINGS.into()), Some(&mut observer));
+            unpin(&context);
+            let changed = context.add_preference_observer(Some(&SETTINGS.into()), Some(&mut Changed::new(shared.clone())));
+            let pinned = context.add_preference_observer(Some(&PINS.into()), Some(&mut Pinned::new()));
+            *WATCH.lock().unwrap() = [changed, pinned].into_iter().flatten().collect();
         }
         tell(&shared);
     });
 }
 
 pub fn stop() {
-    on_ui(|| drop(WATCH.lock().unwrap().take()));
+    on_ui(|| drop(std::mem::take(&mut *WATCH.lock().unwrap())));
 }
 
 /// On CEF's UI thread; the files are read on another.

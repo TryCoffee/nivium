@@ -69,7 +69,10 @@ export class NiviumPageChild extends JSWindowActorChild {
     if (name === "Rest") {
       return this.#rest();
     }
-    if (name === "Command") {
+    if (name === "Fit") {
+      // Asking for a place in the page brings its layout up to date.
+      this.document?.documentElement?.getBoundingClientRect();
+    } else if (name === "Command") {
       this.docShell?.doCommand(data);
     } else if (name === "CopyImage") {
       const viewer = this.docShell?.docViewer?.QueryInterface(Ci.nsIDocumentViewerEdit);

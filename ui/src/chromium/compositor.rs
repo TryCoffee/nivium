@@ -87,6 +87,8 @@ pub enum ToCompositor {
     /// The window's own picture shows in the page area (or no longer does). Answered once the
     /// request is on its way, so that it precedes the UI's next frame.
     Beneath(WindowId, bool, std::sync::mpsc::Sender<()>),
+    /// Whether a page is on screen in this window at all, or one of the browser's own. Answered like `Beneath`.
+    Page(WindowId, bool, std::sync::mpsc::Sender<()>),
     /// The window is about to go: leave it alone, then answer.
     Detach(WindowId, std::sync::mpsc::Sender<()>),
     /// Close the page's dropdowns and menus.
@@ -114,13 +116,15 @@ struct Screen {
     /// Where the page area begins.
     place: (i32, i32),
     beneath: bool,
-    /// One of the browser's own pages is on screen in its place.
+    /// The view was told that it is not on screen.
     away: bool,
+    /// One of the browser's own pages is on screen in its place.
+    ours: bool,
 }
 
 impl Default for Screen {
     fn default() -> Self {
-        Self { view: None, place: (0, 0), beneath: true, away: false }
+        Self { view: None, place: (0, 0), beneath: true, away: false, ours: false }
     }
 }
 
@@ -539,6 +543,15 @@ impl State {
                 }
                 let _ = answer.send(());
             }
+            ToCompositor::Page(window, page, answer) => {
+                self.screen(window).ours = !page;
+                if page {
+                    self.show_page(window);
+                } else if let Some(d) = &mut self.desktop {
+                    d.empty(window);
+                }
+                let _ = answer.send(());
+            }
             ToCompositor::Detach(window, answer) => {
                 self.screens.remove(&window);
                 self.handles.remove(&window);
@@ -770,7 +783,13 @@ impl State {
 
     /// Shows a window's page again in full, after a tab switch.
     fn show_page(&mut self, window: WindowId) {
-        let Some(view) = self.screens.get(&window).and_then(|s| s.view) else { return };
+        let Some(view) = self.screens.get(&window).filter(|s| !s.ours).and_then(|s| s.view) else { return };
+        // It has drawn nothing yet: not the page before in its place, either.
+        if self.windows.get(&view).is_none_or(|w| w.layer.inflight.is_empty())
+            && let Some(d) = &mut self.desktop
+        {
+            d.empty(window);
+        }
         if let Some(win) = self.windows.get_mut(&view) {
             win.layer.damage.clear();
             let kept: Vec<u64> = win.popups.iter().filter(|p| !matches!(p.surface, Shell::Popup(_))).map(|p| p.id).collect();
@@ -784,7 +803,7 @@ impl State {
     /// Hands the latest frame of a page or popup to the desktop, if its tab is the one on screen in a
     /// window. Other tabs get no answer to their frames, so Chromium stops drawing them.
     fn show(&mut self, view: ViewId, popup: u64, all: bool) {
-        let Some(window) = self.screen_of(view) else { return };
+        let Some(window) = self.screen_of(view).filter(|w| !self.screens[w].ours) else { return };
         let at = (popup != 0).then(|| self.windows[&view].popups.iter().find(|p| p.id == popup).map(|p| p.place.loc)).flatten();
         let area: Size<i32, Logical> = self.sizes.get(&view).copied().unwrap_or((i32::MAX, i32::MAX)).into();
         // Not before the window is attached: the frame would wait for an answer that never comes.

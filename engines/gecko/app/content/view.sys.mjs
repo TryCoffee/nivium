@@ -334,8 +334,19 @@ export class View {
       this.browser.docShellIsActive = on;
       if (on) {
         this.browser.focus();
+        this.#fit();
       }
     }
+  }
+
+  /** A page out of sight puts a new size aside, and nothing reminds it once it is on screen again: one that sits still
+   *  would keep its old size, with nothing around it, until something moves. The size often comes in that very moment. */
+  #fit() {
+    // After the window has laid itself out, which is when the page is told.
+    this.window.requestAnimationFrame(() => this.window?.setTimeout(() => {
+      const page = this.#visible && this.browser?.browsingContext?.currentWindowGlobal;
+      page && page.getActor("NiviumPage").sendAsyncMessage("Fit");
+    }));
   }
 
   exitFullscreen() {
@@ -448,6 +459,7 @@ export class View {
     }
     // The mouse's buttons for that.
     window.addEventListener("AppCommand", event => this.go(event.command), true);
+    window.addEventListener("resize", () => this.#visible && Date.now() - this.seen < 2000 && this.#fit());
     // The page wants to be in front, after a click on its notification for one.
     window.addEventListener("framefocusrequested", () => this.activate());
     // Keys of the browser's that the page has seen and left alone.

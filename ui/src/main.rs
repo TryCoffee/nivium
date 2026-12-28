@@ -673,6 +673,9 @@ pub struct Browser {
     pub size: Size,
     /// The page area shows our own window, not (or not only) the page.
     covered: bool,
+    /// Whether a page is on screen at all, as the compositor was last told.
+    #[cfg(target_os = "linux")]
+    page_here: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -1826,6 +1829,8 @@ impl Browser {
             address_pending: None,
             size,
             covered: true,
+            #[cfg(target_os = "linux")]
+            page_here: None,
         }
     }
 
@@ -2538,6 +2543,17 @@ impl Browser {
         }
         // A question's own field keeps it.
         let entered = entered && tab.dialog.is_none();
+        // As `view::page` decides it.
+        #[cfg(target_os = "linux")]
+        {
+            let here = Some(page.is_some() && tab.plain.is_none());
+            if here != self.page_here
+                && let Some(c) = chromium::get()
+            {
+                self.page_here = here;
+                c.page(self.id, here == Some(true));
+            }
+        }
         if covered != self.covered {
             self.covered = covered;
             if let Some(c) = chromium::get() {

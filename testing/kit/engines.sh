@@ -2,7 +2,7 @@
 # Gecko and Ladybird, the engines that run as helpers: what each can do, in normal and private tabs.
 # usage: [WORK=dir] [B=browser] [JOBS=n] engines.sh. Exit code: how many failed.
 . "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"
-engines_jobs="ask_click site_change gk_site_change gk_trackers gk_boxes gk_foreign gk_rules gk_address gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find gk_signin gk_password gk_media gk_media_frame gk_notify gk_login gk_print gk_save gk_tools gk_protected cr_protected cr_protected_no visits gk_again still_chromium still_gecko outside gk_outside gk_certificate gk_extension held held_lady plain plain_lady back back_lady gk_size gk_size_glass size size_lady gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_lady lady_kept lady_private"
+engines_jobs="ask_click site_change gk_site_change gk_trackers gk_boxes gk_foreign gk_rules gk_address gk_kept gk_private gk_fullscreen gk_download gk_dialogs gk_find gk_signin gk_password gk_media gk_media_frame gk_notify gk_login gk_print gk_save gk_tools gk_protected cr_protected cr_protected_no visits gk_again still_chromium still_gecko outside gk_outside gk_certificate gk_extension held held_lady plain plain_lady back back_lady gk_size gk_size_glass gk_still size size_lady gk_storm gk_finger lady_finger keys_all keys_lady gk_use use use_lady lady_kept lady_private"
 # Every run ends by quitting: killed with the browser, Gecko aborts, which counts as a crash.
 bye="ctrl 16; gone 8"
 S() { python3 "$K/screen.py" "$@"; }
@@ -268,6 +268,14 @@ site_change() {   # [ENGINE]
 gk_site_change() { site_change Gecko; }
 size() { size_in Chromium a; }
 gk_size() { size_in Gecko a; }; gk_size_glass() { size_in Gecko a "glass = true\n"; }
+# A page that sits still, while the window gets another size behind one of our own pages: it still fills its area once it is
+# back. (Gecko forgot that about one time in four, so several times.)
+gk_still() {
+  config g 'default_engine = "Gecko"\n'; window 1500 900; echo "swaymsg \"[pid=\$(cat '$WORK/pid')] floating disable\" > /dev/null" > "$WORK/large"; local i s=
+  for i in 1 2 3 4 5 6; do s+="ctrl 20; wait 500; do @/window-1500-900; wait 500; ctrl 17; wait 600; ctrl 20; wait 500; do @/large; wait 700; ctrl 17; wait 900; shot @/s$i.raw; "; done
+  go a g "until 15 Alpha loaded; wait 900; ${s}ctrl 16; wait 1500" "$U/side.html?n=Alpha"
+  check "Gecko: a still page fills its area after the window grew behind another tab" "$(for i in 1 2 3 4 5 6; do python3 "$K/screen.py" colour "$WORK/s$i.raw" 2400 1300; done | sort | uniq -c | xargs)" "6 f4b6b6"
+}
 size_lady() { local WORK="${XDG_RUNTIME_DIR:-/tmp}/ns-$BASHPID"; mkdir -p "$WORK"; configs; serve; size_in Ladybird q; unserve; rm -rf "${WORK:?}"; }   # a short path, as in `cookies_stay`
 # Everyday use of several tabs: what is typed, clicked and scrolled reaches the tab on screen, after switching, closing,
 # reopening and loading anew.
