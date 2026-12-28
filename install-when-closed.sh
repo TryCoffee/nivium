@@ -7,7 +7,8 @@
 set -eu
 here=$(dirname "$(realpath "$0")"); from=$(realpath "$1"); source=$(realpath "${2:-$here}")
 cd "$here/target/release"; new=$here/target/new
-open() { pgrep -f "^$here/target/release/browser" > /dev/null; }
+# Until every process of it is gone. Wakes at once: whoever closes the browser may open it again within a second.
+closed() { while pidwait -f "^$here/target/release/browser" > /dev/null; do :; done; }
 mkdir -p "$new"
 # Gecko, if it is laid out here (engines/gecko/layout.sh target/gecko): with our layer as it is now.
 gecko=; [ ! -x "$here/target/gecko/browser-gecko" ] || gecko=$here/target/gecko
@@ -21,15 +22,12 @@ engine=(libcef.so libvk_swiftshader.so libvulkan.so.1 vk_swiftshader_icd.json v8
 for f in "${engine[@]}"; do cp -L --reflink=auto "$from/$f" "$new/$f"; done
 cp -rL --reflink=auto "$from/locales" "$new/"
 cp --reflink=auto "$from/browser" "$new/browser"
-while open; do sleep 2; done
-sleep 1
-while open; do sleep 2; done
+closed
 mv "$new"/locales/* locales/
 for f in "${engine[@]}" browser; do mv "$new/$f" "$f"; done
-rm -f browser-servo   # of versions before 0.4.0
-rmdir "$new/locales" "$new"
 if [ -n "$gecko" ]; then
-  rm -rf "$gecko"; mv "$gecko.new" "$gecko"; ln -sfn ../gecko/browser-gecko browser-gecko
+  rm -rf "$gecko.old"; mv "$gecko" "$gecko.old"; mv "$gecko.new" "$gecko"; ln -sfn ../gecko/browser-gecko browser-gecko
 fi
 [ -z "$ladybird" ] || ln -sfn "../${ladybird#"$here"/target/}" browser-ladybird
+rm -rf "${gecko:+$gecko.old}" "$new"
 echo "installed $(date '+%F %T')"
