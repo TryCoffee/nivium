@@ -58,7 +58,12 @@ fn run(from: mpsc::Receiver<(ViewId, String)>) {
             match from.recv_timeout(REST) {
                 Ok(next) => now = next,
                 Err(_) => {
-                    show(now.0, Some(draw(&now.1, super::compositor::scale(now.0) as f32, &mut cache)));
+                    #[cfg(target_os = "linux")]
+                    let scale = super::compositor::scale(now.0) as f32;
+                    // Not shown there yet.
+                    #[cfg(not(target_os = "linux"))]
+                    let scale = 1.0;
+                    show(now.0, Some(draw(&now.1, scale, &mut cache)));
                     shown = true;
                     break;
                 }
