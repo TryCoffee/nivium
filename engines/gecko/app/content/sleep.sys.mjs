@@ -1,5 +1,6 @@
-// What brings a page back that has given its memory back (view.sys.mjs, sleep()): its history, its place, what stood in
-// its fields, and what the site keeps for this tab alone. As Firefox does it for the tabs of the last session.
+// What brings a page back that has given its memory back (view.sys.mjs, sleep()), maybe in the next run of the engine: its
+// history, its place, what stood in its fields, and what the site keeps for this tab alone. As Firefox does it for the tabs
+// of the last session.
 
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
@@ -42,17 +43,34 @@ export async function keep(browser) {
   return history.entries.length ? { ...page, storage, history } : null;
 }
 
-/** Puts it into a new <browser>, which has shown nothing yet. `load`: and goes there. */
-export function bring(browser, { form, scroll, storage, history }, load) {
+/** Puts it into a new <browser>, which has shown nothing yet, and goes there. */
+export function bring(browser, { form, scroll, storage, history }) {
   const context = browser.browsingContext;
   lazy.SessionHistory.restoreFromParent(context.sessionHistory, history);
   if (Object.keys(storage).length) {
     SessionStoreUtils.restoreSessionStorageFromParent(context, storage);
   }
-  if (load) {
-    if (form || scroll) {
-      SessionStoreUtils.initializeRestore(context, lazy.SessionStoreHelper.buildRestoreData(form, scroll));
+  if (form || scroll) {
+    SessionStoreUtils.initializeRestore(context, lazy.SessionStoreHelper.buildRestoreData(form, scroll));
+  }
+  context.sessionHistory.reloadCurrentEntry();
+}
+
+/** The cookies that live until the browser ends. The engine keeps them in its memory only, and may end before that. */
+export function cookies() {
+  // Their time never comes. (The engine's own number for that is too large for a script: the cookie would be over at once.)
+  const never = Number.MAX_SAFE_INTEGER;
+  const kept = ({ host, path, name, value, isSecure, isHttpOnly, originAttributes, sameSite, schemeMap, isPartitioned }) =>
+    [host, path, name, value, isSecure, isHttpOnly, true, never, originAttributes, sameSite, schemeMap, isPartitioned];
+  return JSON.stringify(Services.cookies.sessionCookies.map(kept));
+}
+
+export function bringCookies(all) {
+  for (const cookie of JSON.parse(all)) {
+    try {
+      Services.cookies.add(...cookie);
+    } catch (e) {
+      console.error("gecko: a cookie is lost:", e.message);
     }
-    context.sessionHistory.reloadCurrentEntry();
   }
 }

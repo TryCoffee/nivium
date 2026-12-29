@@ -281,7 +281,8 @@ export function register(tell) {
   }
   // The browser lists the downloads.
   const running = new Map();
-  let count = 0;
+  // The browser still has those of an engine before this one in its list.
+  let count = Math.floor(Date.now() / 1000);
   const report = download => {
     let id = [...running].find(([, d]) => d === download)?.[0];
     if (!id) {
@@ -296,5 +297,5 @@ export function register(tell) {
     onDownloadAdded: d => d.startTime >= began && report(d),
     onDownloadChanged: d => d.startTime >= began && report(d),
   }));
-  return { cancelDownload: id => running.get(id)?.cancel() };
+  return { cancelDownload: id => running.get(id)?.cancel(), downloading: () => [...running.values()].some(d => !d.stopped) };
 }

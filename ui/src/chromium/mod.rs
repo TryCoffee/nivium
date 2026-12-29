@@ -1980,7 +1980,7 @@ impl Chromium {
                         if let Some(v) = shared.views.lock().unwrap().get_mut(&view) {
                             v.asleep = true;
                         }
-                        shared.send(view, Event::Slept);
+                        shared.send(view, Event::Slept(None));
                     }
                 });
             }

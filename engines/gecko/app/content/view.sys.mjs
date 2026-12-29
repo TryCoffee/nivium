@@ -24,14 +24,16 @@ let count = 0;
 let mac = null;
 /** On Windows: what makes a page's window a part of the browser's. */
 let win = null;
-let numbers = 0;
+/** The browser may have seen some of an engine before this one. */
+let numbers = Math.floor(Date.now() / 1000);
 
 /** Everything the engine keeps of what it has drawn goes, of all pages: one on screen is drawn anew with its next frame.
- *  The engine does that when it is told that memory is short, and then a lot more: it drops the pages kept for "Back" and
- *  cleans up in all its processes. Whoever does that listens for something else, too, and is not told. */
+ *  The engine does that when it is told that memory is short, and then a lot more: it drops the pages kept for "Back" and the
+ *  processes it has ready for the next site, and cleans up in all others. Whoever does that listens for something else, too,
+ *  and is not told. */
 function forgetDrawn() {
   const listening = topic => [...Services.obs.enumerateObservers(topic)];
-  const others = new Set(["cacheservice:empty-cache", "child-gc-request", "user-interaction-inactive", "last-pb-context-exited"].flatMap(listening));
+  const others = new Set(["cacheservice:empty-cache", "child-gc-request", "user-interaction-inactive", "last-pb-context-exited", "profile-change-teardown", "ipc:content-shutdown"].flatMap(listening));
   for (const each of listening("memory-pressure")) {
     if (!others.has(each)) {
       each.observe(null, "memory-pressure", "heap-minimize");
@@ -86,8 +88,8 @@ export class View {
   #closed = false;
   /// When the page came.
   #since = 0;
-  /// While its page sleeps: what brings it back.
-  #rest = null;
+  /// What brings a page back that had given its memory back, until its window is there.
+  #kept = null;
   #input = null;
   #lent = null;
   #place = null;
@@ -116,9 +118,6 @@ export class View {
   navigate(url) {
     this.#wanted = url;
     [this.#going, this.#told] = [true, url];
-    if (this.#rest) {
-      this.wake(false);
-    }
     if (this.browser) {
       this.#load();
     } else if (!this.window) {
@@ -188,10 +187,6 @@ export class View {
     this.browser.fixupAndLoadURIString(url, { triggeringPrincipal: system });
   }
 
-  get asleep() {
-    return !!this.#rest;
-  }
-
   /** Something here would be lost, or missed, if the page went. */
   get #busy() {
     const { browser } = this;
@@ -211,38 +206,31 @@ export class View {
   /** Nobody has looked at it for long: the page gives its memory back, if nothing is lost by that. */
   async sleep() {
     const { browser } = this;
-    const kept = this.asleep || this.#busy ? null : await sleep.keep(browser).catch(e => console.error("gecko: sleep:", e));
+    const kept = this.#busy ? null : await sleep.keep(browser).catch(e => console.error("gecko: sleep:", e));
     if (kept && this.browser === browser && !this.#busy) {
-      const { currentURI, documentURI, contentTitle, contentPrincipal } = browser;
-      this.#rest = kept;
-      browser.remove();
-      // Extensions still ask it for these.
-      for (const [name, value] of Object.entries({ currentURI, documentURI, contentTitle, contentPrincipal, isRemoteBrowser: false, webProgress: null })) {
-        Object.defineProperty(browser, name, { value, configurable: true });
-      }
-      tabs.emit("changed", this, "discarded");
-      tell("Slept", this.id);
+      tell("Slept", { view: this.id, kept: JSON.stringify({ ...kept, container: this.userContextId, apart: this.apart }) });
     }
   }
 
-  /** It is there again, where it was. `load`: not if it goes elsewhere at once. */
-  wake(load = true) {
-    const kept = this.#rest;
-    if (!kept) {
-      return;
+  /** Brings such a page back, in a view of its own. */
+  restore(kept) {
+    this.#kept = JSON.parse(kept);
+    ({ container: this.userContextId, apart: this.apart } = this.#kept);
+    this.open();
+  }
+
+  async #bring() {
+    await rules.ready();
+    const kept = this.#kept;
+    this.#kept = null;
+    // Unless it is to go elsewhere by now.
+    if (this.browser && this.#wanted === null) {
+      sleep.bring(this.browser, kept);
     }
-    this.#rest = null;
-    this.#renew(true);
-    sleep.bring(this.browser, kept, load);
-    tabs.emit("changed", this, "discarded");
   }
 
   /** `fresh`: nothing kept from before is used. */
   reload(fresh) {
-    if (this.#rest) {
-      this.wake();
-      return;
-    }
     // Until the page has answered whether it may go.
     this.reloading = true;
     this.window?.setTimeout(() => (this.reloading = false), 1000);
@@ -270,7 +258,7 @@ export class View {
   }
 
   get mayObject() {
-    return !!this.browser && !this.#rest && !this.browser.crashed && this.browser.hasBeforeUnload;
+    return !!this.browser && !this.browser.crashed && this.browser.hasBeforeUnload;
   }
 
   /** Tells when the page may go: at once, or once the user agrees to leave what is not saved. */
@@ -331,7 +319,7 @@ export class View {
 
   zoom(zoom) {
     this.#zoom = zoom;
-    if (this.browser?.browsingContext && !this.#rest) {
+    if (this.browser?.browsingContext) {
       this.browser.fullZoom = zoom;
     }
   }
@@ -350,7 +338,6 @@ export class View {
     this.#visible = on;
     if (on) {
       this.seen = Date.now();
-      this.wake();
     }
     if (!on) {
       this.popup?.close();
@@ -593,10 +580,12 @@ export class View {
     for (const type of ["mousedown", "keydown"]) {
       window.addEventListener(type, event => (win && this.#taken(event)) || (this.#touched = ChromeUtils.now()), true);
     }
-    this.#renew();
+    this.#renew(!!this.#kept);
     this.#leave();
     tabs.emit("created", this);
-    if (this.#wanted !== null) {
+    if (this.#kept) {
+      this.#bring();
+    } else if (this.#wanted !== null) {
       this.#load();
     }
     if (mac) {
@@ -673,8 +662,8 @@ export class View {
   }
 
   #settle() {
-    // Late, of one that is closed already, or sleeps.
-    if (!this.browser || this.#rest) {
+    // Late, of one that is closed already.
+    if (!this.browser) {
       return;
     }
     this.browser.docShellIsActive = this.#visible;

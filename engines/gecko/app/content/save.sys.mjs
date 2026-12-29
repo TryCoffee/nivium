@@ -17,6 +17,7 @@ const KINDS = new Map([["text/html", ".html"], ["application/xhtml+xml", ".xhtml
 /** Being put together, by the question about where. */
 const running = new Map();
 
+export const saving = () => running.size > 0;
 export const cancel = id => running.get(id)?.cancelSave();
 
 /** The page with what belongs to it, which goes into a folder beside `path`. */

@@ -41,7 +41,20 @@ pub fn after(minutes: f32) -> Option<Duration> {
 
 /// When to look for such tabs. `seconds`: how long they must not have been looked at.
 pub fn rounds(seconds: &u64) -> impl Stream<Item = ()> + use<> {
-    let every = Duration::from_secs((seconds / 4).clamp(1, 60));
+    ticks(Duration::from_secs((seconds / 4).clamp(1, 60)))
+}
+
+/// How long an engine stays without a page, in seconds: the next one may come soon.
+pub fn patience(minutes: f32) -> u64 {
+    if minutes > 0.0 { (minutes * 60.0).clamp(1.0, 60.0) as u64 } else { 60 }
+}
+
+/// When to ask it whether it may end.
+pub fn idle(patience: &u64) -> impl Stream<Item = ()> + use<> {
+    ticks(Duration::from_secs(*patience))
+}
+
+fn ticks(every: Duration) -> impl Stream<Item = ()> + use<> {
     iced::stream::channel(1, async move |mut output| {
         loop {
             let (done, wait) = iced::futures::channel::oneshot::channel();
@@ -58,7 +71,7 @@ pub fn rounds(seconds: &u64) -> impl Stream<Item = ()> + use<> {
 
 /// Whether the computer has less than a tenth of its memory left.
 #[cfg(target_os = "linux")]
-fn low() -> bool {
+pub fn low() -> bool {
     std::fs::read_to_string("/proc/meminfo").is_ok_and(|all| short(&all))
 }
 
@@ -70,7 +83,7 @@ fn short(meminfo: &str) -> bool {
 
 /// Whether macOS calls memory short.
 #[cfg(target_os = "macos")]
-fn low() -> bool {
+pub fn low() -> bool {
     let (mut level, mut size) = (0i32, size_of::<i32>());
     // SAFETY: it writes at most `size` bytes to `level`.
     let ok = unsafe { libc::sysctlbyname(c"kern.memorystatus_vm_pressure_level".as_ptr(), (&raw mut level).cast(), &mut size, std::ptr::null_mut(), 0) } == 0;
@@ -80,7 +93,7 @@ fn low() -> bool {
 
 /// Whether the computer has less than a tenth of its memory left.
 #[cfg(windows)]
-fn low() -> bool {
+pub fn low() -> bool {
     use ::windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let mut state = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
     // SAFETY: it fills `state`, whose size it was told.

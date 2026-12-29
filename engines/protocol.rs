@@ -23,9 +23,14 @@ pub enum ToHelper {
     // What the browser asks only of helpers that can do it (Gecko's): from here ...
     ReloadFresh(u64),
     Stop(u64),
-    /// The page gives its memory back, if nothing is lost by that: a [`FromHelper::Slept`] tells. It comes back as soon as
-    /// it is visible.
+    /// The page gives its memory back, if nothing is lost by that: a [`FromHelper::Slept`] tells, and it is closed.
     Sleep(u64),
+    /// Instead of an address for a new view: what such a page has left behind.
+    Restore { view: u64, kept: String },
+    /// Nothing is open: is anything still going on? A [`FromHelper::Rested`] says that it may end.
+    Rest,
+    /// The cookies from such a message, for the next one.
+    Cookies(String),
     Mute(u64, bool),
     ExitFullscreen(u64),
     /// Searches in the page; answered by [`FromHelper::Found`].
@@ -181,8 +186,10 @@ pub enum FromHelper {
     Permissions { view: u64, list: Vec<(Wish, bool)> },
     /// The page uses the camera or the microphone.
     Recording(u64, bool),
-    /// See [`ToHelper::Sleep`].
-    Slept(u64),
+    /// See [`ToHelper::Sleep`]. `kept`: for a [`ToHelper::Restore`].
+    Slept { view: u64, kept: String },
+    /// See [`ToHelper::Rest`]. The cookies that sites have set until the browser ends: only the engine's memory has them.
+    Rested(String),
     /// Linux: the page has been out of sight for some seconds, and keeps its size whatever its window's is: that may be
     /// tiny until the page is shown again, and what the window has drawn goes.
     Small(u64),

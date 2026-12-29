@@ -191,6 +191,13 @@ export async function manage(id, what) {
   }
 }
 
+/** Whether one is being added or updated. */
+export async function busy() {
+  const { AddonManager } = lazy;
+  const busy = [AddonManager.STATE_DOWNLOADING, AddonManager.STATE_CHECKING_UPDATE, AddonManager.STATE_DOWNLOADED, AddonManager.STATE_INSTALLING];
+  return (await AddonManager.getAllInstalls()).some(i => busy.includes(i.state));
+}
+
 // ---------------------------------------------------------------- questions
 
 function question(browser, title, text, yes, no = "Cancel") {

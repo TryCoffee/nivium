@@ -357,6 +357,8 @@ pub struct Tab {
     /// Its page is not loaded: it has given its memory back, or not been loaded since the browser started (then there is
     /// no view either). It loads when the tab is shown.
     pub asleep: bool,
+    /// What its engine needs to bring the page back as it was (`EngineEvent::Slept`).
+    kept: Option<String>,
     /// When it was last on screen, or refused to sleep.
     idle: Instant,
     /// Its page has changed its title since: a message that came, an upload that is done. It stays, so as not to miss more.
@@ -819,6 +821,8 @@ pub enum Message {
     Minute,
     /// Time to look for tabs that nobody has looked at for long.
     Rest,
+    /// Gecko has had no tab for some time.
+    Idle,
     ForgetVisit(String),
     ForgetHistory,
     /// A saved login picked under a login field; `None`: a new password.
@@ -1215,6 +1219,7 @@ impl App {
                     self.shared.engines.rest();
                 }
             }
+            Message::Engine(_, EngineEvent::Rested(cookies)) => self.shared.engines.rested(cookies),
             Message::Engine(_, EngineEvent::WouldAsk(pages)) => {
                 // For the window that waits for it.
                 if let Some((&id, w)) = self.windows.iter_mut().find(|(_, w)| w.quitting.as_ref().is_some_and(|q| q.left.is_none())) {
@@ -1270,6 +1275,14 @@ impl App {
             Message::SystemDark(dark) => {
                 self.shared.system_dark = dark;
                 self.shared.configure_engines();
+            }
+            // It takes a second and a half to start again: only if nobody is about to need it, or the computer needs the memory.
+            Message::Idle => {
+                let tabs = self.windows.values().flat_map(|w| &w.tabs);
+                let wanted = self.shared.settings.default_engine == EngineKind::Gecko || tabs.into_iter().any(|t| t.page == Page::Web && t.engine == EngineKind::Gecko && !t.private);
+                if !wanted || sleep::low() {
+                    self.shared.engines.rest();
+                }
             }
             Message::Rest => {
                 if let Some(after) = sleep::after(self.shared.settings.sleep_after) {
@@ -1547,6 +1560,7 @@ impl App {
                 (Ok(after), true) if !after.is_zero() => Subscription::run_with(after.as_secs(), sleep::rounds).map(|()| Message::Rest),
                 _ => Subscription::none(),
             },
+            if self.shared.engines.is_idle() { Subscription::run_with(sleep::patience(self.shared.settings.sleep_after), sleep::idle).map(|()| Message::Idle) } else { Subscription::none() },
             // Off: not a single request.
             if self.shared.settings.check_updates { Subscription::run(updates::watch).map(Message::UpdateFound) } else { Subscription::none() },
             Subscription::run(less_motion).map(Message::LessMotion),
@@ -2075,6 +2089,7 @@ impl Browser {
             private,
             view: None,
             asleep: false,
+            kept: None,
             idle: Instant::now(),
             news: false,
             engine: app.engine_for("", None),
@@ -2377,6 +2392,7 @@ impl Browser {
         let shown = index == self.active;
         let scale = self.page_scale();
         let tab = &mut self.tabs[index];
+        let mut kept = tab.kept.take().filter(|_| tab.view.is_none() && tab.engine == engine && tab.url == url);
         if tab.view.is_none() || tab.engine != engine || tab.crashed.is_some() {
             if let Some(old) = tab.view.take() {
                 app.engines.send(old, Command::Close);
@@ -2392,7 +2408,7 @@ impl Browser {
             // On the very first start the filter lists are still on their way: the page is loaded once they are there
             // (`wake`), or nothing on it would be blocked. (Chromium itself holds back its requests until then.)
             if engine != EngineKind::Chromium && blocker::pending(&url) {
-                (tab.page, tab.asleep, tab.progress) = (Page::Web, true, Some(0.0));
+                (tab.page, tab.asleep, tab.progress, tab.kept) = (Page::Web, true, Some(0.0), kept);
                 (tab.shown, tab.url) = (address::display(&url), url);
                 tab.title.clear();
                 return;
@@ -2422,7 +2438,7 @@ impl Browser {
         if shown {
             app.engines.send(view, Command::Visible(Some(self.id)));
         }
-        app.engines.send(view, Command::Navigate(url));
+        app.engines.send(view, kept.take().map_or(Command::Navigate(url), Command::Restore));
         if !shown {
             app.engines.send(view, Command::Visible(None));
         }
@@ -2644,7 +2660,14 @@ impl Browser {
                     EngineEvent::Progress(p) => tab.progress = p.filter(|_| !tab.leaving && !tab.asleep),
                     EngineEvent::Connection(c) => tab.connection = c,
                     // One that is on screen again meanwhile wakes at once (`settle`).
-                    EngineEvent::Slept => (tab.asleep, tab.progress) = (true, None),
+                    EngineEvent::Slept(None) => (tab.asleep, tab.progress) = (true, None),
+                    // One that is on screen again meanwhile has never been away.
+                    EngineEvent::Slept(kept) => {
+                        if !shown {
+                            (tab.asleep, tab.progress, tab.kept, tab.view) = (true, None, kept, None);
+                            app.engines.send(view, Command::Close);
+                        }
+                    }
                     EngineEvent::Unused(key) => {
                         return self.handle(app, match key {
                             engine::PageKey::Print => Message::Print,
@@ -2741,7 +2764,7 @@ impl Browser {
                     EngineEvent::Recording(on) => tab.recording = on,
                     EngineEvent::Fetching(on) => tab.fetching = on,
                     EngineEvent::Permissions(list) => tab.permissions = list,
-                    EngineEvent::Widevine(_) | EngineEvent::Download(_) | EngineEvent::OpenedAgain(_) | EngineEvent::Extensions(..) | EngineEvent::Opened { .. } | EngineEvent::Rules | EngineEvent::WouldAsk(_) | EngineEvent::NewWindow(_) => {}
+                    EngineEvent::Widevine(_) | EngineEvent::Rested(_) | EngineEvent::Download(_) | EngineEvent::OpenedAgain(_) | EngineEvent::Extensions(..) | EngineEvent::Opened { .. } | EngineEvent::Rules | EngineEvent::WouldAsk(_) | EngineEvent::NewWindow(_) => {}
                     #[cfg(target_os = "macos")]
                     EngineEvent::Quit => {}
                     #[cfg(not(target_os = "linux"))]
@@ -3624,7 +3647,7 @@ impl Browser {
                 app.save();
             }
             // The App's.
-            Message::In(..) | Message::NewWindow | Message::CloseWindow | Message::PagesGone | Message::Ended | Message::Stayed | Message::Quit | Message::LessMotion(_) | Message::SystemDark(_) | Message::Minute | Message::Rest | Message::Scene(..) | Message::ScenePacked(..) | Message::SceneShown | Message::Backdrop(..) | Message::SyncNews(_) | Message::UpdateFound(_) | Message::GetUpdate | Message::Updating(_) | Message::Restart => {}
+            Message::In(..) | Message::NewWindow | Message::CloseWindow | Message::PagesGone | Message::Ended | Message::Stayed | Message::Quit | Message::LessMotion(_) | Message::SystemDark(_) | Message::Minute | Message::Rest | Message::Idle | Message::Scene(..) | Message::ScenePacked(..) | Message::SceneShown | Message::Backdrop(..) | Message::SyncNews(_) | Message::UpdateFound(_) | Message::GetUpdate | Message::Updating(_) | Message::Restart => {}
             Message::GripPress => self.grip_held = Some(self.grip_at),
             Message::GripRelease => self.grip_held = None,
             Message::GripMove(at) => {
@@ -4060,12 +4083,31 @@ mod tests {
         assert_eq!((app.windows[&a].active, loaded(&app)), (1, vec![true, true, false]));
         // One that sleeps wakes when it is shown, with the view it had.
         let view = app.windows[&a].tabs[0].view.unwrap();
-        for event in [EngineEvent::Progress(Some(0.1)), EngineEvent::Slept, EngineEvent::Progress(Some(0.1))] {
+        for event in [EngineEvent::Progress(Some(0.1)), EngineEvent::Slept(None), EngineEvent::Progress(Some(0.1))] {
             let _ = app.update(Message::Engine(view, event));
         }
         assert_eq!((loaded(&app), app.windows[&a].tabs[0].progress), (vec![false, true, false], None));
         send(&mut app, a, Message::TabPress(first));
         assert_eq!((app.windows[&a].tab().view, loaded(&app)), (Some(view), vec![true, true, false]));
+    }
+
+    #[test]
+    fn a_page_that_hands_itself_over_is_closed_and_kept() {
+        let mut app = browser();
+        let a = window(&mut app, &["https://a.example/", "https://b.example/"]);
+        let [behind, shown] = [0, 1].map(|i| app.windows[&a].tabs[i].view.unwrap());
+        for view in [behind, shown] {
+            let _ = app.update(Message::Engine(view, EngineEvent::Slept(Some("all of it".into()))));
+        }
+        let state = |app: &App, i: usize| { let t = &app.windows[&a].tabs[i]; (t.view, t.asleep, t.kept.clone()) };
+        assert_eq!(state(&app, 0), (None, true, Some("all of it".into())));
+        // One that is on screen again meanwhile stays.
+        assert_eq!(state(&app, 1), (Some(shown), false, None));
+        // It comes back in another view, and what was kept is used up.
+        let first = app.windows[&a].tabs[0].id;
+        send(&mut app, a, Message::TabPress(first));
+        let (view, asleep, kept) = state(&app, 0);
+        assert!(view.is_some_and(|v| v != behind) && !asleep && kept.is_none());
     }
 
     #[test]

@@ -10,9 +10,10 @@ import * as extensions from "chrome://nivium/content/extensions.sys.mjs";
 import * as logins from "chrome://nivium/content/logins.sys.mjs";
 import * as protectedMedia from "chrome://nivium/content/protected.sys.mjs";
 import { print } from "chrome://nivium/content/print.sys.mjs";
-import { cancel as cancelSave, save } from "chrome://nivium/content/save.sys.mjs";
+import { cancel as cancelSave, save, saving } from "chrome://nivium/content/save.sys.mjs";
 import { register } from "chrome://nivium/content/services.sys.mjs";
 import * as tools from "chrome://nivium/content/tools.sys.mjs";
+import * as sleep from "chrome://nivium/content/sleep.sys.mjs";
 import * as rules from "chrome://nivium/content/rules.sys.mjs";
 
 /** The browser numbers downloads and saved pages in one list (`SAVED` in ui/src/remote.rs). */
@@ -30,6 +31,13 @@ function quit() {
   }
   views.clear();
   Services.startup.quit(Ci.nsIAppStartup.eForceQuit);
+}
+
+/** No page is open: the browser may end this, unless something still goes on. */
+async function rest() {
+  if (!services.downloading() && !saving() && !(await extensions.busy()) && !views.size) {
+    pipe.tell("Rested", sleep.cookies());
+  }
 }
 
 function receive(message) {
@@ -97,6 +105,12 @@ function receive(message) {
     case "Open":
       tabs.add(value);
       return;
+    case "Rest":
+      rest().catch(e => console.error("gecko: rest:", e));
+      return;
+    case "Cookies":
+      sleep.bringCookies(value);
+      return;
     case "Chords":
       tabs.chords = new Set(value.map(({ key, keys }) => `${keys} ${key}`));
       return;
@@ -132,6 +146,10 @@ function receive(message) {
       break;
     case "Sleep":
       view.sleep();
+      break;
+    case "Restore":
+      rules.refresh();
+      view.restore(value.kept);
       break;
     case "Window":
       // An extension's own window stays one for it.
@@ -219,8 +237,8 @@ function listen() {
       try {
         receive(JSON.parse(line));
       } catch (e) {
-        // Never a password.
-        console.error(`gecko: ${/^{"(Login|Answered)"/.exec(line)?.[0] ?? line.slice(0, 200)}:`, e);
+        // Never a password, or a cookie.
+        console.error(`gecko: ${/^{"(Login|Answered|Restore|Cookies)"/.exec(line)?.[0] ?? line.slice(0, 200)}:`, e);
       }
     }
   };

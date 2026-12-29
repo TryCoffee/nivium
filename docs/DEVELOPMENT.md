@@ -333,9 +333,25 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   whether something would be lost, and answers `Event::Slept` only if the page is gone; else it is asked again after the
   same time. Chromium: `SleepPage` in our CEF patch discards the page with the checks of Chromium's own Memory Saver, which
   cannot be used itself (it knows 2, 4 and 6 hours, and never touches a window's active tab: every tab of ours is one).
-  An engine without the patch leaves the pages awake. Gecko: `sleep.sys.mjs` keeps history, scroll position, fields and
-  session storage as Firefox's session restore does, `View.#busy` and `NiviumPageChild.#rest` say what must stay awake.
-  Ladybird's tabs never sleep: its helper has no way to give a history back. Tests: `testing/kit/sleep.sh`.
+  An engine without the patch leaves the pages awake. Gecko: `sleep.sys.mjs` collects history, scroll position, fields and
+  session storage as Firefox's session restore does, `View.#busy` and `NiviumPageChild.#rest` say what must stay awake. The
+  browser gets all that as text (`Tab::kept`), closes the tab in Gecko, and gives it to a new one when it is shown
+  (`Command::Restore`), so extensions do not see tabs that sleep. Ladybird's tabs never sleep: its helper has no way to give
+  a history back. Tests: `testing/kit/sleep.sh`.
+- Gecko ends when it has had no tab for a minute (`Message::Idle`, `Remotes::rest`), unless it is the engine for new pages,
+  has tabs that sleep (it takes 1.5 s to start again: a tab is back after 1.9 s instead of 0.45), or something still goes on in
+  it: a download, an extension being added. If memory is short it ends in the first two cases, too. Session cookies exist only
+  in its memory: the
+  browser holds them until the next one starts (`ToHelper::Cookies`). The Gecko for private tabs never ends early, as all
+  that they have stored goes with it.
+- Linux, Gecko tabs out of sight: the engine keeps what it has drawn of a page on the graphics card as long as the page's
+  window has its size, 150 MB each at 2560x1440. Hiding or minimizing the window changes nothing. So ten seconds after a tab was
+  left our compositor makes its window tiny (`ToCompositor::Small`), while the page inside is held at its size and notices
+  nothing (`View.#shrink`); then Gecko is told to drop its caches of drawn things (`forgetDrawn`) and the page's process to
+  clean up (`#slim`). Five tabs: 221 MB on the card instead of 931, RAM 914 MB instead of 1005.
+- Gecko draws one blank frame as a page is hidden, and more when it is shown again, until the page has drawn itself. The
+  compositor shows the last picture from before (`Held`) until Gecko says `Whole`: after 9 ms instead of a white flash and the
+  page after 55. Tests: `shown_again`, `gk_shown_again`.
 - Memory of the main process: large blocks go back to the system when they are freed (`give_back` in `main.rs`: glibc
   keeps them otherwise), and the start page's picture is kept packed once the graphics card has it (`scene::packed`).
   With five small pages it has 112 MB of its own (139 before); of these the filter lists are 11, the graphics driver 25,

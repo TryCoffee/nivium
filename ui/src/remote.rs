@@ -65,14 +65,19 @@ pub struct Rules {
     pub protected_media: bool,
 }
 
+/// Gecko, but for private tabs.
+const GECKO_ITSELF: (EngineKind, bool) = (EngineKind::Gecko, false);
+
 pub struct Remotes {
     events: mpsc::UnboundedSender<(ViewId, Event)>,
     /// By engine, and whether for private tabs.
     helpers: HashMap<(EngineKind, bool), Helper>,
     views: HashMap<ViewId, (EngineKind, bool)>,
     rules: Rules,
-    /// Told to end without the browser ending: nobody needed it any more. The next one waits for it, as it has the data.
-    resting: Option<Helper>,
+    /// It ends without the browser ending: nobody needed it any more. The next one waits for it, as it has the data.
+    resting: Option<std::thread::JoinHandle<()>>,
+    /// What that one had only in its memory.
+    cookies: Option<String>,
 }
 
 /// To a helper: messages, a line each. A thread writes them, so that one that has stopped listening holds up nobody.
@@ -550,7 +555,8 @@ fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe
         FromHelper::Fetching(v, on) => (v, Event::Fetching(on)),
         FromHelper::Permissions { view, list } => (view, Event::Permissions(list.into_iter().map(|(w, given)| (permission(w), given)).collect())),
         FromHelper::Recording(v, on) => (v, Event::Recording(on)),
-        FromHelper::Slept(v) => (v, Event::Slept),
+        FromHelper::Slept { view, kept } => (view, Event::Slept(Some(kept))),
+        FromHelper::Rested(cookies) => (0, Event::Rested(cookies)),
         #[cfg(target_os = "linux")]
         FromHelper::Notify { id, site, title, text, icon, silent, stays } => {
             let to = to.clone();
@@ -719,7 +725,7 @@ fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe
 
 impl Remotes {
     pub fn new(events: mpsc::UnboundedSender<(ViewId, Event)>) -> Self {
-        Self { events, helpers: HashMap::new(), views: HashMap::new(), rules: Rules::default(), resting: None }
+        Self { events, helpers: HashMap::new(), views: HashMap::new(), rules: Rules::default(), resting: None, cookies: None }
     }
 
     /// Whether it was a helper's download.
@@ -748,10 +754,14 @@ impl Remotes {
             self.helpers.remove(&key);
         }
         if !self.helpers.contains_key(&key) {
-            if let Some(mut before) = self.resting.take_if(|_| key == (EngineKind::Gecko, false)) {
-                before.wait(Instant::now() + Duration::from_secs(3));
+            let again = key == GECKO_ITSELF;
+            if let Some(before) = self.resting.take_if(|_| again) {
+                let _ = before.join();
             }
             let helper = Helper::start(key.0, key.1, &self.rules, self.events.clone())?;
+            if let Some(cookies) = self.cookies.take_if(|_| again) {
+                helper.send(&ToHelper::Cookies(cookies));
+            }
             self.helpers.insert(key, helper);
         }
         Ok(&self.helpers[&key])
@@ -792,12 +802,24 @@ impl Remotes {
         }
     }
 
-    /// Ends Gecko if it has no tab: it was only there to look for Widevine.
+    /// Whether Gecko runs without a tab. (The one for private tabs stays: what they have stored goes with it.)
+    pub fn is_idle(&self) -> bool {
+        self.helpers.get(&GECKO_ITSELF).is_some_and(|h| h.views.lock().unwrap().is_empty() && !h.fetching.load(Relaxed))
+    }
+
+    /// Asks it then whether it may end: an [`Event::Rested`] says so.
     pub fn rest(&mut self) {
-        let key = (EngineKind::Gecko, false);
-        if self.helpers.get(&key).is_some_and(|h| h.views.lock().unwrap().is_empty() && !h.fetching.load(Relaxed)) && let Some(helper) = self.helpers.remove(&key) {
+        if self.is_idle() {
+            self.helpers[&GECKO_ITSELF].send(&ToHelper::Rest);
+        }
+    }
+
+    pub fn rested(&mut self, cookies: String) {
+        // Unless there is a tab again by now.
+        if self.is_idle() && let Some(mut helper) = self.helpers.remove(&GECKO_ITSELF) {
             helper.send(&ToHelper::Quit);
-            self.resting = Some(helper);
+            self.cookies = Some(cookies);
+            self.resting = Some(std::thread::spawn(move || helper.wait(Instant::now() + Duration::from_secs(3))));
         }
     }
 
@@ -858,6 +880,7 @@ impl Remotes {
                 ToHelper::Login { view: v, origin, username: name, password }
             }
             Command::Navigate(url) => ToHelper::Navigate(v, url),
+            Command::Restore(kept) if gecko => ToHelper::Restore { view: v, kept },
             Command::Back => ToHelper::Back(v),
             Command::Forward => ToHelper::Forward(v),
             Command::Reload => ToHelper::Reload(v),
@@ -904,9 +927,14 @@ impl Remotes {
     /// their data may be deleted next.
     /// What is returned waits until they have ended.
     pub fn quit(&mut self) -> impl FnOnce() + Send + 'static {
-        let mut helpers: Vec<Helper> = self.helpers.drain().map(|(_, h)| h).chain(self.resting.take()).collect();
+        let mut helpers: Vec<Helper> = self.helpers.drain().map(|(_, h)| h).collect();
+        let resting = self.resting.take();
+        self.cookies = None;
         helpers.iter().for_each(|h| h.send(&ToHelper::Quit));
         let patience = Instant::now() + Duration::from_secs(3);
-        move || helpers.iter_mut().for_each(|h| h.wait(patience))
+        move || {
+            helpers.iter_mut().for_each(|h| h.wait(patience));
+            resting.map(|r| r.join());
+        }
     }
 }

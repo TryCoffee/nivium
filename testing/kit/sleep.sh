@@ -3,7 +3,7 @@
 # (sleep_after: here three seconds). What must not sleep, and that a page comes back where it was. Page: pages/nap.html.
 # usage: [WORK=dir] [B=browser] [JOBS=n] sleep.sh. Exit code: how many failed.
 . "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"
-sleep_jobs="shown_again gk_shown_again nap gk_nap nap_not gk_nap_not nap_load gk_nap_load late gk_late nap_never"
+sleep_jobs="shown_again gk_shown_again nap gk_nap nap_not gk_nap_not nap_load gk_nap_load late gk_late nap_never gk_ends gk_stays"
 bye="ctrl 16; gone 8"
 # nap_tab NAME: a command that loads the page of that name in a new tab.
 nap_tab() { echo "ctrl 20; wait 400; type ${U#http://}/nap.html?$1; key 28; until 15 ^nap $1 there; wait 300"; }
@@ -41,6 +41,22 @@ nap_load_in() {   # a download goes on to its end: in Chromium the tab stays awa
   check "$1: a download in a tab nobody looks at arrives whole (the tab awake: $2)" "$(alive A asleep still) $(stat -c %s "$WORK/downloads/"* | paste -sd' ')" "$2 40000000"
 }
 nap_load() { nap_load_in Chromium yes; }; gk_nap_load() { nap_load_in Gecko no; }
+# geckos NAME: a command that notes how many of Gecko's processes there are now.
+geckos() { printf 'n=0; for e in /proc/[0-9]*/environ; do p=${e//[!0-9]/}; tr "\\0" "\\n" 2>/dev/null < $e | grep -qxF "XDG_DATA_HOME=%s" && grep -q firefox /proc/$p/cmdline && n=$((n + 1)); done; echo "geckos %s $n" >> "%s"\n' "$WORK/data-a" "$1" "$WORK/log" > "$WORK/geckos-$1"; echo "do @/geckos-$1"; }
+gecko_says() { grep -a ^geckos "$WORK/log" | awk '{print ($3 > 0 ? "runs" : "gone")}' | paste -sd' '; }
+gk_ends() {   # short of memory, Gecko ends once its last tab sleeps, and the tab comes back as it was, in a new one: with its history, its place and the cookies that live as long as the browser
+  config nap "https_only = false\ndefault_engine = \"Gecko\"\nsleep_after = 0.05\n[site_engines]\n\"127.0.0.1\" = \"Chromium\"\n"
+  sed -E 's/^(MemAvailable: *)[0-9]+/\11000/' /proc/meminfo > "$WORK/meminfo"; printf '#!/bin/bash\nexec bwrap --dev-bind / / --ro-bind "%s" /proc/meminfo "%s" "$@"\n' "$WORK/meminfo" "$B" > "$WORK/short"; chmod +x "$WORK/short"; local B=$WORK/short
+  go a nap "until 20 ^nap A there; key 49; until 10 ^nap B there; move 1200 900; scroll 20; until 5 ^nap B scrolled; $(geckos one); ctrl 20; wait 400; type 127.0.0.1:$PORT/nap.html?C; key 28; until 15 ^nap C there; wait 11000; $(geckos two); $(mark back); ctrl 15; until 20 2x ^nap B there; wait 700; shot @/woken.raw; move 28 66; click; until 15 2x ^nap A there; $(geckos three); $(mark end); $bye" "$U/nap.html?A"
+  check "Short of memory, Gecko ends when its last tab sleeps, and runs again for it" "$(gecko_says)" "runs gone runs"
+  check "The tab is where it was, with its history and what the site kept for it" "$(between back end | grep -a '^nap B there')" "nap B there, below, 2 pages, kept A, field empty"
+  check "And with the cookies that live as long as the browser" "$(between back end | grep -a '^nap . cookie' | sort -u | paste -sd'|')" "nap A cookie A|nap B cookie A"
+}
+gk_stays() {   # with memory enough it stays for a tab that sleeps, as it would take long to start; without a tab it stays for a download, and ends after it
+  config nap "https_only = false\nsleep_after = 0.05\n[site_engines]\n\"news.localhost\" = \"Gecko\"\n\"sub.news.localhost\" = \"Gecko\"\n"
+  go a nap "until 20 ^nap A there; ctrl 20; wait 400; type 127.0.0.1:$PORT/nap.html?C; key 28; until 15 ^nap C there; wait 10000; $(mark asleep); $(geckos one); wait 1500; $(mark still); ctrl 15; until 15 2x ^nap A there; key 32; until 5 ^nap A key d; wait 500; ctrl 17; wait 5000; $(geckos two); wait 11000; $(geckos three); $bye" "$U/nap.html?A"
+  check "Gecko stays for a tab that sleeps, and for a download after its last tab has been closed; then it ends" "$(alive A asleep still) $(gecko_says) $(stat -c %s "$WORK/downloads/"* | paste -sd' ')" "no runs runs gone 40000000"
+}
 nap_never() {   # switched off
   nap_config Gecko 0
   go a nap "until 20 ^nap A there; $(nap_tab C); wait 8000; $(mark asleep); wait 2000; $(mark still); $bye" "$U/nap.html?A"
@@ -58,6 +74,6 @@ late_in() {   # after a restart only the tab on screen loads, the same one as be
 }
 late() { late_in Chromium; }; gk_late() { late_in Gecko; }
 sleep_sheet() { sheet 1100 nap/asleep nap/woken gk_nap/asleep gk_nap/woken nap_not/awake late/late; mv "$WORK/sheet.png" "$WORK/sleep.png"; echo "Look at $WORK/sleep.png: Chromium: a tab asleep (fainter mark), awake; Gecko: the same; pages that stay awake; after a restart."; }
-long="nap_not gk_nap_not late gk_late $long"
+long="gk_ends gk_stays nap_not gk_nap_not late gk_late $long"
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 together $sleep_jobs; sleep_sheet; echo "$fails failed."; exit "$fails"

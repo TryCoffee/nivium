@@ -271,6 +271,8 @@ pub enum Command {
     /// Nobody has looked at the page for long: it gives its memory back, if nothing is lost by that ([`Event::Slept`]).
     /// It comes back when it is shown, or loaded again.
     Sleep,
+    /// Instead of an address for a new view: what [`Event::Slept`] has brought.
+    Restore(String),
     /// The user clicked outside the page: its dropdowns and menus close.
     DismissPopups,
     /// Stay with the page there is.
@@ -404,8 +406,10 @@ pub enum Event {
     Ended { update: bool },
     /// The page uses the camera, the microphone or the screen right now, or has stopped.
     Recording(bool),
-    /// See [`Command::Sleep`].
-    Slept,
+    /// See [`Command::Sleep`]. With what is left of the page if its view is to be closed: a new one brings it back.
+    Slept(Option<String>),
+    /// An engine without a page may end (`Remotes::rest`), with its cookies.
+    Rested(String),
     /// What protected media needs is being downloaded for the page, or no longer.
     Fetching(bool),
     /// What the page's site has been given (`true`) or refused.
@@ -471,9 +475,18 @@ impl Engines {
         self.remotes.fetch_widevine();
     }
 
-    /// Ends Gecko if it has no tab.
+    /// Whether Gecko runs without a tab.
+    pub fn is_idle(&self) -> bool {
+        self.remotes.is_idle()
+    }
+
+    /// Ends Gecko if it has no tab and nothing else to do.
     pub fn rest(&mut self) {
         self.remotes.rest();
+    }
+
+    pub fn rested(&mut self, cookies: String) {
+        self.remotes.rested(cookies);
     }
 
     pub fn manage(&mut self, id: String, what: Manage) {
