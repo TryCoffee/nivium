@@ -3,7 +3,7 @@
 # (sleep_after: here three seconds). What must not sleep, and that a page comes back where it was. Page: pages/nap.html.
 # usage: [WORK=dir] [B=browser] [JOBS=n] sleep.sh. Exit code: how many failed.
 . "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"
-sleep_jobs="nap gk_nap nap_not gk_nap_not nap_load gk_nap_load late gk_late nap_never"
+sleep_jobs="shown_again gk_shown_again nap gk_nap nap_not gk_nap_not nap_load gk_nap_load late gk_late nap_never"
 bye="ctrl 16; gone 8"
 # nap_tab NAME: a command that loads the page of that name in a new tab.
 nap_tab() { echo "ctrl 20; wait 400; type ${U#http://}/nap.html?$1; key 28; until 15 ^nap $1 there; wait 300"; }
@@ -20,6 +20,14 @@ nap_in() {   # it sleeps, and comes back where it was
   check "$1: asleep, its mark is a faint dot ($dim on $bar, awake $awake)" "$([ "$dim" != "$bar" ] && [ "$dim" != "$awake" ] && echo yes)" yes
   check "$1: and it goes back" "$(between back end | grep -c '^nap A there')" 1
 }
+shown_again_in() {   # a tab that was left long ago (in Gecko its window is tiny by then, and what it had drawn is gone): there at once, and it noticed nothing
+  config "$1" "https_only = false\ndefault_engine = \"$1\"\n"; local i shots=
+  for i in 1 2 3 4 5 6 7 8 9; do shots="$shots; shot @/back$i.raw"; done
+  go a "$1" "until 20 ^left One there; wait 300; ctrl 20; wait 400; type ${U#http://}/left.html?Two:b5d3ff; key 28; until 20 ^left Two there; wait 12500; $(mark back); move 60 25; click$shots; until 5 ^left One visible; wait 700; shot @/back.raw; $(mark end); $bye" "$U/left.html?One:cfeccf"
+  check "$1: shown again, a page is there at once: nothing blank in between" "$(for i in 1 2 3 4 5 6 7 8 9 ''; do python3 "$K/screen.py" near "$WORK/back$i.raw" 8 700 before:b5d3ff there:cfeccf white:ffffff ours:fafafb black:000000 dark:1c1b22; done | grep -v before | uniq | paste -sd' ')" there
+  check "$1: and it noticed nothing" "$(sed '1,/^left One there/d' "$WORK/log" | grep -acE '^left One (resized|media|scrolled|box)')" 0
+}
+shown_again() { shown_again_in Chromium; }; gk_shown_again() { shown_again_in Gecko; }
 nap() { nap_in Chromium; }; gk_nap() { nap_in Gecko; }
 nap_not_in() {   # what must not sleep: typed text, a page that would ask, sound, a pinned tab, a page that has news
   nap_config "$1"

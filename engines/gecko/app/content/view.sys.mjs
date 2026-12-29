@@ -1,5 +1,6 @@
 // One page of the browser's: a window with a <browser> in it, and what the browser wants to know of it.
 
+import { DeferredTask } from "resource://gre/modules/DeferredTask.sys.mjs";
 import { tell } from "chrome://nivium/content/pipe.sys.mjs";
 import { tabs } from "chrome://nivium/content/tabs.sys.mjs";
 import * as fullscreen from "chrome://nivium/content/fullscreen.sys.mjs";
@@ -14,12 +15,30 @@ const MIXED = Ci.nsIWebProgressListener.STATE_LOADED_MIXED_ACTIVE_CONTENT | Ci.n
 const PROGRESS = Ci.nsIWebProgress.NOTIFY_STATE_NETWORK | Ci.nsIWebProgress.NOTIFY_STATE_WINDOW | Ci.nsIWebProgress.NOTIFY_LOCATION;
 const PROTOCOLS = ["SSL 3", "TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"];
 const system = Services.scriptSecurityManager.getSystemPrincipal();
+/** How long after the user has left it a page counts as left (ms). */
+const LEFT = 10000;
+/** Linux: the width of a window nobody sees (../../../../ui/src/chromium/compositor.rs). */
+const SMALL = 64;
 let count = 0;
 /** On macOS: what stands in for a window of the browser's compositor. */
 let mac = null;
 /** On Windows: what makes a page's window a part of the browser's. */
 let win = null;
 let numbers = 0;
+
+/** Everything the engine keeps of what it has drawn goes, of all pages: one on screen is drawn anew with its next frame.
+ *  The engine does that when it is told that memory is short, and then a lot more: it drops the pages kept for "Back" and
+ *  cleans up in all its processes. Whoever does that listens for something else, too, and is not told. */
+function forgetDrawn() {
+  const listening = topic => [...Services.obs.enumerateObservers(topic)];
+  const others = new Set(["cacheservice:empty-cache", "child-gc-request", "user-interaction-inactive", "last-pb-context-exited"].flatMap(listening));
+  for (const each of listening("memory-pressure")) {
+    if (!others.has(each)) {
+      each.observe(null, "memory-pressure", "heap-minimize");
+    }
+  }
+}
+let forgetting = null;
 
 export const hex = bytes => Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
 
@@ -75,6 +94,12 @@ export class View {
   /** Windows: the page's window, and where it belongs. */
   #native = 0;
   #put = null;
+  /** Until it counts as left. */
+  #leaving = 0;
+  /** Shown, and not drawn yet. */
+  #blank = false;
+  /** Once the window is drawn in its own size again. */
+  #grown = null;
 
   constructor(id, dark) {
     this.id = id;
@@ -330,13 +355,102 @@ export class View {
     if (!on) {
       this.popup?.close();
     }
+    this.#leave();
+    this.#blank = on;
     if (this.browser?.browsingContext) {
       this.browser.docShellIsActive = on;
       if (on) {
         this.browser.focus();
         this.#fit();
+        this.#whole();
       }
     }
+  }
+
+  /** Linux: the window of a page that is shown again is blank until the page has drawn itself anew. The browser shows its
+   *  last picture until it hears from here that the new one is on its way. */
+  #whole() {
+    const { window, browser } = this;
+    const tab = browser?.frameLoader?.remoteTab;
+    // Again as soon as that has changed.
+    if (mac || win || !this.#blank || window.innerWidth <= SMALL || (tab && !tab.hasLayers)) {
+      return;
+    }
+    this.#blank = false;
+    const actor = tab && browser.browsingContext.currentWindowGlobal?.getActor("NiviumPage");
+    const page = actor?.sendQuery("Drawn").catch(() => {});
+    Promise.all([this.#grown, page]).then(() => this.#visible && tell("Whole", this.id));
+  }
+
+  /** Some time after the user has left the page, it gives back what it can have again at once. */
+  #leave() {
+    const { window } = this;
+    if (!this.browser) {
+      return;
+    }
+    window.clearTimeout(this.#leaving);
+    if (!this.#visible) {
+      this.#leaving = window.setTimeout(() => {
+        if (!this.#visible && !this.#closed) {
+          this.#slim();
+          this.#shrink();
+        }
+      }, LEFT);
+    }
+  }
+
+  /** Its process cleans up: unpacked pictures, compiled scripts, what is not used any more. Not if a page on screen is in
+   *  the same one, nor while there is something to hear. */
+  #slim() {
+    const process = view => view.browser?.browsingContext?.currentWindowGlobal?.domProcess?.childID;
+    const own = process(this);
+    if (own && !this.audible && !this.#recording.size && ![...tabs.views.values()].some(v => v.visible && process(v) === own)) {
+      this.browser.browsingContext.currentWindowGlobal.getActor("NiviumPage").sendAsyncMessage("Slim");
+    }
+  }
+
+  /** Linux: what the engine has drawn of a page lies on the graphics card as long as its window is there, 150 MB of it for
+   *  a large one. The browser makes the window tiny until the page is shown again, and that goes. The page itself keeps its
+   *  size, so that it never notices. */
+  #shrink() {
+    const { document, innerWidth } = this.window;
+    if (mac || win || innerWidth <= SMALL || document.fullscreenElement || tools.open(this)) {
+      return;
+    }
+    const page = document.getElementById("page");
+    const { width, height } = page.getBoundingClientRect();
+    page.style.cssText = `flex:none;min-width:${width}px;min-height:${height}px`;
+    tell("Small", this.id);
+  }
+
+  /** The window has another size: its own again, if it was tiny. */
+  #sized() {
+    if (!this.window) {
+      return;
+    }
+    const { window } = this;
+    const { style } = window.document.getElementById("page");
+    if (style.flex && window.innerWidth > SMALL) {
+      style.cssText = "min-width:0;min-height:0";
+      const before = window.windowUtils.lastTransactionId;
+      this.#grown = new Promise(done => {
+        window.addEventListener("MozAfterPaint", function drawn(event) {
+          if (event.transactionId > before) {
+            window.removeEventListener("MozAfterPaint", drawn);
+            done();
+          }
+        });
+      });
+    } else if (style.flex) {
+      // Once for all that were left together, and after they have drawn themselves in the new size.
+      forgetting ??= new DeferredTask(async () => forgetDrawn(), 300);
+      forgetting.disarm();
+      forgetting.arm();
+    }
+    if (this.#visible && Date.now() - this.seen < 2000) {
+      this.#fit();
+    }
+    this.#whole();
   }
 
   /** A page out of sight puts a new size aside, and nothing reminds it once it is on screen again: one that sits still
@@ -459,7 +573,8 @@ export class View {
     }
     // The mouse's buttons for that.
     window.addEventListener("AppCommand", event => this.go(event.command), true);
-    window.addEventListener("resize", () => this.#visible && Date.now() - this.seen < 2000 && this.#fit());
+    window.addEventListener("resize", () => this.#sized());
+    window.addEventListener("MozLayerTreeReady", () => this.#whole(), true);
     // The page wants to be in front, after a click on its notification for one.
     window.addEventListener("framefocusrequested", () => this.activate());
     // Keys of the browser's that the page has seen and left alone.
@@ -479,6 +594,7 @@ export class View {
       window.addEventListener(type, event => (win && this.#taken(event)) || (this.#touched = ChromeUtils.now()), true);
     }
     this.#renew();
+    this.#leave();
     tabs.emit("created", this);
     if (this.#wanted !== null) {
       this.#load();

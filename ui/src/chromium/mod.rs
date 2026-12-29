@@ -1822,6 +1822,12 @@ impl Chromium {
         self.compositor.send(ToCompositor::Forget(view));
     }
 
+    /// See `ToCompositor::Whole` and `ToCompositor::Small`.
+    #[cfg(target_os = "linux")]
+    pub fn drawn(&self, view: ViewId, whole: bool) {
+        self.compositor.send(if whole { ToCompositor::Whole(view) } else { ToCompositor::Small(view) });
+    }
+
     /// The part of a command that our compositor carries out, for the pages of any engine; `true` if
     /// there is nothing left to do.
     pub fn compose(&self, view: ViewId, command: &Command) -> bool {

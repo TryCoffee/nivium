@@ -1,0 +1,13 @@
+<!doctype html><meta charset=utf-8><title>left</title><style>html{height:100%}body{margin:0;font:17px/1.5 sans-serif;columns:4;padding:20px 20px 4000px}#b{position:fixed;left:1200px;top:500px;width:120px;height:120px;background:#fff}img{width:150px;height:100px}</style>
+<div id=b></div><script>
+// For sleep.sh: a page that is left and shown again. Its box is black from the first moment it draws again, for a second. It
+// says whether it noticed anything meanwhile: another size, a scroll, a change of its media queries. ?NAME:COLOUR
+const [name,colour]=location.search.slice(1).split(':'),tell=t=>navigator.sendBeacon('/log',`left ${name} ${t}`);document.title=name;document.body.style.background='#'+colour;
+const c=document.createElement('canvas');c.width=450;c.height=300;const x=c.getContext('2d');let all='';
+for(let i=0;i<60;i++){x.fillStyle=`hsl(${i*37%360} 60% 60%)`;x.fillRect(0,0,450,300);x.fillStyle='#000';x.font='90px serif';x.fillText(name+i,60,190);all+=`<p><img src="${c.toDataURL('image/png')}"> ${`Paragraph ${i} of ${name}. `.repeat(18)}`}
+document.body.insertAdjacentHTML('beforeend',all);
+const size=()=>`${innerWidth}x${innerHeight} ${outerWidth}x${outerHeight} at ${scrollY}`;
+onresize=()=>tell('resized '+size());onscroll=()=>tell('scrolled '+size());matchMedia('(min-width:200px)').onchange=()=>tell('media');new ResizeObserver(()=>tell('box '+size())).observe(document.documentElement);
+document.onvisibilitychange=()=>{tell(document.visibilityState+' '+size());if(!document.hidden){b.style.background='#000';setTimeout(()=>b.style.background='#fff',1000)}};
+onclick=()=>tell('clicked');onload=()=>setTimeout(()=>tell('there '+size()),400)
+</script>

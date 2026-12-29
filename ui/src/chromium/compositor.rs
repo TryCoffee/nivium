@@ -69,6 +69,11 @@ pub enum ToCompositor {
     Refocus(ViewId),
     /// The view is no longer on screen: without the keyboard, until it is again.
     Hidden(ViewId),
+    /// The window of a page out of sight may be tiny until it is shown: its engine then gives back what it has drawn. The
+    /// last picture stays here, and is on screen until the first new one.
+    Small(ViewId),
+    /// A page shown again has drawn itself (`Window::held`).
+    Whole(ViewId),
     /// The desktop gave this window of the UI's the keyboard.
     Focus(WindowId),
     /// This window has something to ask: to the front with it, if the desktop allows.
@@ -108,6 +113,9 @@ pub static EXTENSION_POPUPS: Mutex<Vec<ViewId>> = Mutex::new(Vec::new());
 
 /// The scale each page is drawn at, for others who draw something over it.
 static SCALES: Mutex<BTreeMap<u64, f64>> = Mutex::new(BTreeMap::new());
+
+/// The width and height of a window that nobody sees (`ToCompositor::Small`). In Gecko's layer, too (`view.sys.mjs`).
+const SMALL: i32 = 64;
 
 pub fn scale(view: ViewId) -> f64 {
     SCALES.lock().unwrap().get(&view.0).copied().unwrap_or(1.0)
@@ -150,10 +158,26 @@ struct Window {
     painted: Option<(i32, i32)>,
     /// See `State::pace`.
     answered: Option<Instant>,
+    /// See `ToCompositor::Small`.
+    small: bool,
+    /// Its engine says when the page has drawn itself (`ToCompositor::Whole`): Gecko does.
+    tells: bool,
+    held: Option<Held>,
     layer: Layer,
     /// Dropdowns, menus, tooltips; later ones lie on top.
     popups: Vec<PagePopup>,
 }
+
+/// Gecko draws nothing of a page out of sight: its window is blank from the moment it is hidden until the page has drawn
+/// itself anew. The picture from before stays the one to show until then, or for `HOLD` at most.
+struct Held {
+    /// Since when it is shown again; nothing: out of sight.
+    since: Option<Instant>,
+    /// The newest frame that came since.
+    next: Option<InFlight>,
+}
+
+const HOLD: Duration = Duration::from_millis(400);
 
 /// The frames of one surface.
 struct Layer {
@@ -173,8 +197,11 @@ impl Layer {
     }
 
     /// Gives back every frame but the latest that the desktop does not hold.
-    fn retire(&mut self, now: u32) {
+    /// Returns which of them the engine has destroyed since: nobody else tells the desktop that those are gone.
+    #[must_use]
+    fn retire(&mut self, now: u32) -> Vec<(u64, u64)> {
         let latest = self.next_frame - 1;
+        let mut gone = vec![];
         self.inflight.retain_mut(|f| {
             if f.id == latest || f.uses > 0 {
                 return true;
@@ -182,8 +209,12 @@ impl Layer {
             f.callbacks.drain(..).for_each(|c| c.done(now));
             f.feedback.drain(..).for_each(|f| f.discarded());
             give_back(&f.buffer, &f.release);
+            if !f.buffer.is_alive() {
+                gone.push(f.key);
+            }
             false
         });
+        gone
     }
 }
 
@@ -353,7 +384,8 @@ impl State {
     }
 
     fn configure(&self, toplevel: &ToplevelSurface, view: ViewId) {
-        let size = self.sizes.get(&view).copied().unwrap_or((1280, 800));
+        let small = self.windows.get(&view).is_some_and(|w| w.small);
+        let size = if small { (SMALL, SMALL) } else { self.sizes.get(&view).copied().unwrap_or((1280, 800)) };
         toplevel.with_pending_state(|s| {
             s.size = Some(size.into());
             s.states.set(xdg_toplevel::State::Activated);
@@ -384,11 +416,62 @@ impl State {
         if toplevel.is_initial_configure_sent() {
             toplevel.send_pending_configure();
         }
-        self.windows.insert(view, Window { toplevel, page: None, painted: None, answered: None, layer: Layer::new(), popups: vec![] });
+        self.windows.insert(view, Window { toplevel, page: None, painted: None, answered: None, small: false, tells: false, held: None, layer: Layer::new(), popups: vec![] });
         self.rescale(view);
         if self.active == Some(view) || (self.active.is_none() && self.screens.values().any(|s| s.view == Some(view) && !s.away)) {
             self.active = Some(view);
             self.focus();
+        }
+    }
+
+    /// See `Held`.
+    fn hold(&mut self, view: ViewId, shown: bool) {
+        let since = shown.then(Instant::now);
+        let Some(win) = self.windows.get_mut(&view).filter(|w| w.tells && !w.layer.inflight.is_empty()) else { return };
+        if let Some(frame) = win.held.replace(Held { since, next: None }).and_then(|h| h.next) {
+            self.set_aside(view, frame);
+        }
+        if shown {
+            let _ = self.handle.insert_source(Timer::from_duration(HOLD), move |_, _, state: &mut State| {
+                if state.windows.get(&view).and_then(|w| w.held.as_ref()).is_some_and(|h| h.since == since) {
+                    state.whole(view);
+                }
+                TimeoutAction::Drop
+            });
+        }
+    }
+
+    /// The page has drawn itself: its newest frame takes the place of the last picture.
+    fn whole(&mut self, view: ViewId) {
+        // (It may have been hidden again in the meantime.)
+        let Some(win) = self.windows.get_mut(&view).filter(|w| w.held.as_ref().is_some_and(|h| h.since.is_some())) else { return };
+        let Some(mut frame) = win.held.take().and_then(|h| h.next) else { return };
+        frame.id = win.layer.next_frame;
+        win.layer.next_frame += 1;
+        win.layer.damage.clear();
+        win.layer.inflight.push(frame);
+        let gone = win.layer.retire(self.start.elapsed().as_millis() as u32);
+        self.forget(gone);
+        self.show(view, 0, true);
+    }
+
+    /// Gives back a frame that is not to be shown.
+    fn set_aside(&mut self, view: ViewId, frame: InFlight) {
+        give_back(&frame.buffer, &frame.release);
+        frame.feedback.into_iter().for_each(|f| f.discarded());
+        self.pace(view, frame.callbacks);
+        if !frame.buffer.is_alive() {
+            self.forget(vec![frame.key]);
+        }
+    }
+
+    /// See `ToCompositor::Small`.
+    fn resize(&mut self, view: ViewId, small: bool) {
+        if let Some(win) = self.windows.get_mut(&view).filter(|w| w.small != small) {
+            win.small = small;
+            let win = &self.windows[&view];
+            self.configure(&win.toplevel, view);
+            win.toplevel.send_pending_configure();
         }
     }
 
@@ -491,6 +574,8 @@ impl State {
                 self.screen(window).away = false;
                 self.homes.insert(view, window);
                 self.rescale(view);
+                self.resize(view, false);
+                self.hold(view, true);
                 self.show_page(window);
                 if self.focused.is_none_or(|f| f == window) {
                     self.active = Some(view);
@@ -509,9 +594,22 @@ impl State {
                 if let Some(window) = self.screen_of(view) {
                     self.screen(window).away = true;
                 }
+                self.hold(view, false);
                 if self.active == Some(view) {
                     self.active = None;
                     self.focus();
+                }
+            }
+            ToCompositor::Whole(view) => {
+                if let Some(win) = self.windows.get_mut(&view) {
+                    win.tells = true;
+                }
+                self.whole(view);
+            }
+            // Unless it is shown again already.
+            ToCompositor::Small(view) => {
+                if self.screen_of(view).is_none_or(|w| self.screens[&w].away) {
+                    self.resize(view, true);
                 }
             }
             ToCompositor::Focus(window) => {
@@ -630,6 +728,9 @@ impl State {
                 }
                 if let (Some(win), Some(d)) = (self.windows.remove(&view), &mut self.desktop) {
                     win.popups.iter().for_each(|p| d.close_popup(p.id));
+                    // (The others go as the engine destroys them.)
+                    let layers = win.popups.iter().map(|p| &p.layer).chain([&win.layer]);
+                    layers.flat_map(|l| &l.inflight).filter(|f| !f.buffer.is_alive()).for_each(|f| d.forget(f.key));
                 }
                 self.sizes.remove(&view);
                 self.homes.remove(&view);
@@ -763,7 +864,8 @@ impl State {
         p.place = place;
         p.layer.picture = Some(picture);
         p.layer.next_frame += 1;
-        p.layer.retire(now);
+        let gone = p.layer.retire(now);
+        self.forget(gone);
         if first {
             self.send(view, Event::PopupOpened(popup));
         }
@@ -944,8 +1046,16 @@ impl State {
                 if let Some(f) = layer.inflight.iter_mut().find(|f| f.id == id.frame) {
                     f.uses = f.uses.saturating_sub(1);
                 }
-                layer.retire(now);
+                let gone = layer.retire(now);
+                self.forget(gone);
             }
+        }
+    }
+
+    /// These pictures are gone for good.
+    fn forget(&mut self, keys: Vec<(u64, u64)>) {
+        if let Some(desktop) = &mut self.desktop {
+            keys.into_iter().for_each(|k| desktop.forget(k));
         }
     }
 
@@ -1203,12 +1313,29 @@ impl CompositorHandler for State {
             return;
         };
         let cut = cut((dmabuf.size().w, dmabuf.size().h));
+        // See `ToCompositor::Small`: not to be shown, also if it comes late.
+        if popup == 0 && cut.size.w <= SMALL && cut.size.h <= SMALL {
+            give_back(&buffer, &release);
+            self.pace(view, callbacks);
+            feedback.into_iter().for_each(|f| f.discarded());
+            return;
+        }
         let damage = damage.into_iter().map(|d| match d {
             Damage::Surface(r) => cut.pixels(r),
             Damage::Buffer(r) => r,
         });
         let corner = (popup != 0).then(|| self.popup_corner(view, popup, surface, cut.size.into()));
         let win = self.windows.get_mut(&view).unwrap();
+        if let Some(held) = win.held.as_mut().filter(|_| popup == 0) {
+            // Answered, or the page would not draw on.
+            let frame = InFlight { id: 0, buffer, dmabuf, cut, key, uses: 0, release, callbacks: vec![], feedback };
+            let before = if held.since.is_some() { held.next.replace(frame) } else { Some(frame) };
+            self.pace(view, callbacks);
+            if let Some(before) = before {
+                self.set_aside(view, before);
+            }
+            return;
+        }
         let layer = match win.popups.iter_mut().find(|p| p.id == popup) {
             Some(p) => {
                 p.place = Rectangle::new(corner.unwrap(), cut.size);
@@ -1221,7 +1348,8 @@ impl CompositorHandler for State {
         layer.next_frame += 1;
         layer.damage.extend(damage);
         layer.inflight.push(InFlight { id: frame, buffer, dmabuf, cut, key, uses: 0, release, callbacks, feedback });
-        layer.retire(self.start.elapsed().as_millis() as u32);
+        let gone = layer.retire(self.start.elapsed().as_millis() as u32);
+        self.forget(gone);
         if popup != 0 && frame == 1 {
             self.send(view, Event::PopupOpened(popup));
         }

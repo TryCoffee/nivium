@@ -183,6 +183,11 @@ pub enum FromHelper {
     Recording(u64, bool),
     /// See [`ToHelper::Sleep`].
     Slept(u64),
+    /// Linux: the page has been out of sight for some seconds, and keeps its size whatever its window's is: that may be
+    /// tiny until the page is shown again, and what the window has drawn goes.
+    Small(u64),
+    /// Linux: the page is shown again, and has drawn itself: its window was blank until now.
+    Whole(u64),
     /// A page's or an extension's notification. `site`: where it is from, empty for an extension; `icon`: a PNG,
     /// hexadecimal, or nothing; `stays`: until the user closes it.
     Notify { id: u64, site: String, title: String, text: String, icon: String, silent: bool, stays: bool },

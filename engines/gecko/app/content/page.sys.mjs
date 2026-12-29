@@ -5,6 +5,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   ContentDOMReference: "resource://gre/modules/ContentDOMReference.sys.mjs",
   BrowserUtils: "resource://gre/modules/BrowserUtils.sys.mjs",
   SelectionUtils: "resource://gre/modules/SelectionUtils.sys.mjs",
+  setTimeout: "resource://gre/modules/Timer.sys.mjs",
 });
 
 const MAC = Services.appinfo.OS === "Darwin";
@@ -65,11 +66,34 @@ export class NiviumPageChild extends JSWindowActorChild {
     return { form: SessionStoreUtils.collectFormData(window), scroll: SessionStoreUtils.collectScrollPosition(window), storage };
   }
 
+  /** Once the picture it has just drawn is on the screen. */
+  #drawn() {
+    const { windowUtils } = this.contentWindow;
+    const { chromeEventHandler } = this.docShell;
+    const last = windowUtils.lastTransactionId;
+    return new Promise(done => {
+      const over = event => {
+        if (!event || event.transactionId >= last) {
+          chromeEventHandler.removeEventListener("MozAfterPaint", over, true);
+          done();
+        }
+      };
+      chromeEventHandler.addEventListener("MozAfterPaint", over, true);
+      // It may have been there already.
+      lazy.setTimeout(over, 100);
+    });
+  }
+
   receiveMessage({ name, data }) {
     if (name === "Rest") {
       return this.#rest();
     }
-    if (name === "Fit") {
+    if (name === "Drawn") {
+      return this.#drawn();
+    }
+    if (name === "Slim") {
+      Services.obs.notifyObservers(null, "memory-pressure", "heap-minimize");
+    } else if (name === "Fit") {
       // Asking for a place in the page brings its layout up to date.
       this.document?.documentElement?.getBoundingClientRect();
     } else if (name === "Command") {

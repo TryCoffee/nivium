@@ -523,6 +523,15 @@ fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe
             let connection = crate::certificate::Connection::new(protocol, problem, mixed, chain.iter().map(|c| hex(c)));
             (view, Event::Connection(encrypted.then(|| Box::new(connection))))
         }
+        #[cfg(target_os = "linux")]
+        FromHelper::Small(v) | FromHelper::Whole(v) => {
+            if let Some(chromium) = crate::chromium::get() {
+                chromium.drawn(ViewId(v), matches!(message, FromHelper::Whole(_)));
+            }
+            return;
+        }
+        #[cfg(not(target_os = "linux"))]
+        FromHelper::Small(_) | FromHelper::Whole(_) => return,
         FromHelper::Link(v, address) => return crate::chromium::label::hover(ViewId(v), address),
         FromHelper::LoginField { view, origin, at, typed, fresh } => {
             let Some(site) = passwords::origin(&origin) else { return };
