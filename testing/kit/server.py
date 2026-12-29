@@ -27,7 +27,7 @@ class H(http.server.SimpleHTTPRequestHandler):
         if s.path.startswith('/gpc'):   # whether the wish not to be tracked comes with a request
             log.write(f"server got {s.path[1:]} header={s.headers.get('Sec-GPC') or 'none'}\n")
             s.send_response(200); s.send_header('Content-Type','text/plain'); s.send_header('Access-Control-Allow-Origin','*'); s.send_header('Cache-Control','no-store'); s.send_header('Content-Length','0'); s.end_headers(); return
-        if s.path=='/redir': s.send_response(302); s.send_header('Location','https://www.google-analytics.com/analytics.js?r'); s.end_headers(); return
+        if s.path=='/redir': s.send_response(302); s.send_header('Location','https://static.hotjar.com/c/hotjar-1.js?r'); s.end_headers(); return
         if s.path.startswith('/ck'):   # what cookies come with a request, and one set by the server
             log.write(f"server got {s.path[3:]}={s.headers.get('Cookie') or 'none'}\n")
             s.send_response(200); s.send_header('Content-Type','text/javascript'); s.send_header('Cache-Control','no-store'); s.send_header('Set-Cookie','http=1; Max-Age=999; Path=/'); s.send_header('Set-Cookie','marked=1; Max-Age=999; Path=/; SameSite=None; Secure'); s.send_header('Content-Length','0'); s.end_headers(); return
