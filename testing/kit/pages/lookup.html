@@ -1,0 +1,8 @@
+<!doctype html><title>lookup</title><script>
+// Something stands in for these; their server's address is not even to be looked up, nor at the second time (gk_lookup).
+const A='http://ads.invalid/',say=(k,v)=>navigator.sendBeacon('/log','lookup '+k+'='+v);
+const script=()=>new Promise(f=>{const e=document.createElement('script');e.onload=()=>f('came');e.onerror=()=>f('failed');e.src=A+'noop.js';document.head.append(e)});
+const get=()=>fetch(A+'data.json').then(x=>x.text()).then(t=>t.trim(),e=>'failed '+e.message);
+(async()=>{for(const time of [1,2,3]){say('script '+time,await script());say('fetch '+time,await get())}
+await fetch('http://seen.invalid/').catch(()=>{});say('end',1)})();
+</script>
