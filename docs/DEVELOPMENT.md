@@ -17,7 +17,8 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   own**, `browser-chromium` (`engines/chromium/`, made of the same files): `mod.rs` and what belongs to it run there under
   `far.rs`, and what the browser has as `crate::chromium` is `near.rs`, which offers the UI the same. They talk in JSON
   lines (`wire.rs`: mostly the contract's own `Command`s and `Event`s); input and pictures do not go that way but over
-  Wayland, as before, so typing takes as long as it did (median 9.4 ms against 9.2). It starts with the first page, unless
+  Wayland, as before, so typing takes as long as it did (median 9.4 ms against 9.2). The first Chromium tab
+  runs after 253 ms instead of 232, the next ones after 90 as before. It starts with the first page, unless
   Chromium is the engine for new pages, and ends a minute after the last one (`Message::Idle`, `Chromium::rest`), once its downloads are
   there. If it crashes, its tabs say so and come back with Reload; the others notice nothing. What belongs to the user stays with the
   browser: the passwords (a page's program is told one login, when it is picked), the filter lists' download, the profile's lock.
