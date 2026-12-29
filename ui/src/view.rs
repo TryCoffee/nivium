@@ -901,7 +901,9 @@ impl Browser {
     fn held_page<'a>(&self, look: Look, held: &Held) -> Element<'a, Message> {
         let site = address::site(&held.url).unwrap_or_default();
         let choice = |label: &'static str, yes: bool| button(text(label).size(13)).padding(10).on_press(Message::OpenHeld(yes));
-        let (title, why) = if held.barred {
+        let (title, why) = if held.barred && blocker::follows(&held.url) {
+            (format!("{site} is on a list of trackers"), "Links lead through it so that it learns who goes where.")
+        } else if held.barred {
             (format!("{site} is on a list of harmful sites"), "It may be a scam, try to steal passwords, spread malware, or show nothing but ads.")
         } else {
             (format!("{site} has no encrypted connection"), "Others on the network could read what you do there, and change what you see.")

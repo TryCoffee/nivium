@@ -10,6 +10,13 @@ const el=(n,f,p)=>{const e=document.createElement(n);e.onload=()=>f(e,1);e.onerr
 el('script',(e,ok)=>set('script',ok?typeof window.google?.ima?.AdsLoader:'failed'),{src:A+'ima.js'});
 el('script',(e,ok)=>set('script for all to read',ok?'came':'failed'),{src:A+'noop.js?1',crossOrigin:'anonymous'});
 el('script',(e,ok)=>set('blocked script',ok?'came':'failed'),{src:A+'none.js'});
+el('script',(e,ok)=>set('bare script',ok?'came':'failed'),{src:A+'bare.js'});
+Promise.all(['same','other'].flatMap(q=>['','http://www.news.localhost:8123'].map(h=>new Promise(d=>el('img',(e,ok)=>d(ok?'came':'failed'),{src:h+'/picture.svg?'+q}))))).then(a=>set('by server',a.join(' ')));
+el('script',(e,ok)=>set('own script',ok?'came':'failed'),{src:'/nothing-here/own.js'});
+for(const [k,s] of [['one server','t.other'],['let through','t.stars']])el('img',(e,ok)=>set(k,ok?'came':'failed'),{src:`http://${s}.localhost:8123/picture.svg?${k}`});
+fetch('http://t.stars.localhost:8123/log',{method:'POST',mode:'no-cors',body:'shield posted=came'}).catch(say('posted'));
+const w=new WebSocket('ws://in.frames.localhost:8123/ws?shield');w.onopen=()=>set('socket','open');w.onerror=()=>set('socket','failed');
+const box=el('div',()=>{},{className:'ad-wrapper',textContent:'a box'});setTimeout(()=>set('box',getComputedStyle(box).display==='none'?'hidden':'shown'),2500);
 el('img',(e,ok)=>set('picture',ok?e.naturalWidth+'x'+e.naturalHeight:'failed'),{src:A+'pixel.gif'});
 el('iframe',e=>set('frame','came'),{src:A+'frame.html'});
 fetch(A+'data.json').then(x=>x.text()).then(t=>set('fetch',t.trim()),say('fetch'));

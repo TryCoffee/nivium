@@ -95,7 +95,10 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   `$popup`: a tab that a page opens and that is an ad, at once or by where it leads within 5 s (`opens_ad`, `became_ad`
   in `main.rs`), is closed; the shield's menu lists it and can open it. `$urlskip`: a link by way of a tracker goes
   straight to its goal; only from trusted lists. `denyallow` becomes `to=~...`. The crate refuses `$csp` together
-  with a type, so the type goes. Still unknown to it: `replace`, `uritransform`, `permissions`, `header`, `strict3p`.
+  with a type, so the type goes. `strict1p`/`strict3p` (the page's very own server, or any but that), exceptions with
+  `$cname` or a nameless `$redirect-rule`: small sets of their own, asked in `blocker::check`. `$reason`: taken off; "tracker"
+  changes what the warning says. `#@#x` for all sites takes `##x` out of every list. Still unknown to the crate: `replace`,
+  `uritransform`, `permissions`, `header`, `ipaddress`, HTML filters (`##^`).
 - `ui/src/chromium/uncover.rs`: what only our own CEF tells. WebSockets of pages and workers come by the rules
   before they open (`cef_set_socket_check`). And the real names of servers (`cef_find_host_names`): a tracker
   may stand behind a name of the site itself, which DNS gives away with an alias (CNAME); each alias is checked
@@ -156,13 +159,17 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
     size inside the larger window. `View.#fit` asks it to lay itself out once it is back.
   - Messages come through a worker that calls `read` itself: the engine's own streams wait until 32 KB are there.
     They go out through a pipe of their own (3), as pages can print.
-  - **Trackers:** Gecko has a blocker of its own (Brave's `adblock` crate, as ours) that takes our `combined.txt` under
-    the name of its test list. It loads the list only when told to while running (`onListsChanged`), and says when
-    it is ready only with the pref for tests; pages wait for that. It compares with the tab's page, not the frame's.
-    `address.sys.mjs` asks the browser (`Address`) about every page and frame before it goes out, and about each request that
-    Gecko refuses. One with a stand-in is asked for once more and then answered by us (`setResponseOverride`).
-    Two dead ends: a redirect to a "data:" address fails for everything the page may read (CORS wants http), and leaving
-    refused requests to us from the start (`replace()`) makes Gecko look up the tracker's address first.
+  - **Trackers:** `address.sys.mjs` asks the browser about every request before it goes out (`Address`), so that all engines
+    follow the same rules. It costs about 0.5 ms for one, 5 ms when 20 start together. Gecko has a blocker of its own (Brave's
+    `adblock` crate, as ours), but that never looks at what a site asks of itself (on purpose, `ContentClassifierEngine.cpp`),
+    and gets servers only as sites: a third of all rules, those like `||stats.a.test^`, never fit. It is only a head start:
+    what it refuses is not even looked up. It takes `gecko.txt` (`for_gecko`: such rules without their anchor, no hiding)
+    under the name of its test list, only when told to while running (`onListsChanged`), and says when it is ready only
+    with the pref for tests; pages wait for that. A request it has refused is asked for once more if something stands in for it
+    (answered by us, `setResponseOverride`) or if it was wrong.
+    Dead ends: a redirect to a "data:" address fails for everything the page may read (CORS wants http); leaving
+    refused requests to us from the start (`replace()`) makes Gecko look up the tracker's address first; its lists that only
+    mark requests skip a site's own, too; asking earlier (`http-on-opening-request`) saves 0.3 ms at most.
   - **Ad boxes, the user's own rules, the lists' scripts:** `hide.sys.mjs` holds back each document
     (`blockParsing`) until the browser has answered (`Page` in `protocol.rs`, about 4 ms), then runs the lists' script in the page and
     Chromium's `hide.js` beside it. CSS goes in as a user sheet, which the page cannot see.

@@ -661,19 +661,24 @@ fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe
             let (to, uploads) = (to.clone(), uploads.join(view.to_string()));
             return pick::pick(wanted, move |paths| send(&to, &ToHelper::Files { view, id, paths: hand_over(paths, &uploads, id) }));
         }
-        FromHelper::Address { ask, view, page, url, source, kind } => {
-            use crate::blocker::Verdict;
-            let limits = matches!(&*kind, "document" | "sub_frame").then(|| crate::blocker::limits(&page, &url, kind == "sub_frame")).flatten();
-            let (instead, stop) = match crate::blocker::check(&url, &page, &source, &kind, "GET") {
-                Verdict::Instead(other) | Verdict::StandIn(other) => (Some(other), false),
-                Verdict::Barred => (None, true),
-                _ => (None, false),
+        FromHelper::Address { ask, view, page, url, source, kind, method } => {
+            use crate::blocker::{Verdict, check, limits, when_ready};
+            let (to, events) = (to.clone(), events.clone());
+            let itself = kind == "document";
+            let answer = move || {
+                let limits = if itself || kind == "sub_frame" { limits(&page, &url, !itself) } else { None };
+                let (instead, stop) = match check(&url, &page, &source, &kind, &method) {
+                    Verdict::Instead(other) | Verdict::StandIn(other) => (Some(other), false),
+                    Verdict::Barred | Verdict::Block => (None, true),
+                    _ => (None, false),
+                };
+                send(&to, &ToHelper::Address { ask, url: instead, stop, limits });
+                if let Some(view) = view.filter(|_| stop && itself) {
+                    let _ = events.unbounded_send((ViewId(view), Event::Barred(url)));
+                }
             };
-            send(to, &ToHelper::Address { ask, url: instead, stop, limits });
-            match view.filter(|_| stop) {
-                Some(view) => (view, Event::Barred(url)),
-                None => return,
-            }
+            // A page itself is not kept waiting at the start, all it asks for is.
+            return if itself { answer() } else { when_ready(answer) };
         }
         FromHelper::Page { ask, page, url, classes, ids } => {
             let to = to.clone();

@@ -10,7 +10,7 @@ import * as rules from "chrome://nivium/content/rules.sys.mjs";
 import * as sleep from "chrome://nivium/content/sleep.sys.mjs";
 import * as tools from "chrome://nivium/content/tools.sys.mjs";
 
-const { STATE_START, STATE_STOP, STATE_IS_NETWORK, STATE_BLOCKED_TRACKING_CONTENT, LOCATION_CHANGE_ERROR_PAGE } = Ci.nsIWebProgressListener;
+const { STATE_START, STATE_STOP, STATE_IS_NETWORK, LOCATION_CHANGE_ERROR_PAGE } = Ci.nsIWebProgressListener;
 const MIXED = Ci.nsIWebProgressListener.STATE_LOADED_MIXED_ACTIVE_CONTENT | Ci.nsIWebProgressListener.STATE_LOADED_MIXED_DISPLAY_CONTENT;
 const PROGRESS = Ci.nsIWebProgress.NOTIFY_STATE_NETWORK | Ci.nsIWebProgress.NOTIFY_STATE_WINDOW | Ci.nsIWebProgress.NOTIFY_LOCATION;
 const PROTOCOLS = ["SSL 3", "TLS 1.0", "TLS 1.1", "TLS 1.2", "TLS 1.3"];
@@ -77,7 +77,8 @@ export class View {
   #muted = false;
   #dark;
   #progress = null;
-  #blocked = 0;
+  /** Servers that the page did not get something of, by the browser's rules (address.sys.mjs). */
+  #refused = new Set();
   #icon = "";
   /// What the page waits on: number -> function that takes the browser's answer.
   #waiting = new Map();
@@ -743,7 +744,7 @@ export class View {
       return;
     }
     if (!(flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT)) {
-      this.#blocked = 0;
+      this.#refused.clear();
       this.#since = ChromeUtils.now();
       this.#icon = this.iconUrl = "";
       this.popup?.close();
@@ -790,19 +791,17 @@ export class View {
     tell("Connection", { view: this.id, protocol: PROTOCOLS[info.protocolVersion] ?? "TLS", chain: chain.map(c => hex(c.getRawDER())), mixed: !!(state & MIXED), problem });
   }
 
-  onContentBlockingEvent(progress, request, event) {
-    if (!(event & STATE_BLOCKED_TRACKING_CONTENT)) {
-      return;
-    }
-    const log = JSON.parse(this.browser.browsingContext.currentWindowGlobal?.contentBlockingLog ?? "{}");
-    const hosts = Object.entries(log).filter(([, entries]) => entries.some(([state, blocked]) => blocked && state === STATE_BLOCKED_TRACKING_CONTENT));
-    if (hosts.length !== this.#blocked) {
-      this.#blocked = hosts.length;
-      tell("Blocked", [this.id, hosts.length]);
+  /** Something of this server was kept from the page. */
+  refused(server) {
+    const before = this.#refused.size;
+    if (this.#refused.add(server).size !== before) {
+      tell("Blocked", [this.id, this.#refused.size]);
     }
   }
 
   onStatusChange() {}
+
+  onContentBlockingEvent() {}
 
   /** `candidates`: the page's icons, best first. */
   async icon(candidates, principal) {

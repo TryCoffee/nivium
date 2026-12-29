@@ -66,13 +66,14 @@ impl Asked {
 
     /// The server's name, if there may be another one behind it. Not that of the page itself.
     fn host_to_look_up(&self) -> Option<String> {
-        if FIND.is_none() || !blocker::applies(&self.page) || crate::site::is_local(&self.url) {
+        if FIND.is_none() || crate::site::is_local(&self.url) {
             return None;
         }
         let url = url::Url::parse(&self.url).ok()?;
         let host = url.domain()?;
         let page = url::Url::parse(&self.page).ok();
-        (page.as_ref().and_then(|p| p.host_str()) != Some(host)).then(|| host.to_owned())
+        let other = page.as_ref().and_then(|p| p.host_str()) != Some(host);
+        (other && blocker::wants_names(&self.url, &self.page, &self.source, self.kind)).then(|| host.to_owned())
     }
 }
 

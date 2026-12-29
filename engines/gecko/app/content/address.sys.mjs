@@ -1,5 +1,6 @@
-// What the browser's rules say about a request, beyond whether it is blocked (that the engine does itself: rules.sys.mjs).
-// Pages: tracking codes in their addresses ("?utm_source=...") are taken out before anything is sent, some are not to be
+// What the browser's rules say about a request, before it goes out. The engine has a blocker of its own (rules.sys.mjs), but
+// that never looks at what a site asks of itself, and knows other servers only by their site. It gives us a head start: what it
+// refuses is not even looked up. Pages: tracking codes in their addresses ("?utm_source=...") are taken out, some are not to be
 // opened, and some may not load everything. And in place of some things that are blocked, a page gets something harmless.
 
 import { ask } from "chrome://nivium/content/pipe.sys.mjs";
@@ -11,14 +12,16 @@ const KINDS = new Map([
   [types.TYPE_DOCUMENT, "document"], [types.TYPE_SUBDOCUMENT, "sub_frame"], [types.TYPE_SCRIPT, "script"], [types.TYPE_STYLESHEET, "stylesheet"],
   [types.TYPE_IMAGE, "image"], [types.TYPE_IMAGESET, "image"], [types.TYPE_FONT, "font"], [types.TYPE_MEDIA, "media"], [types.TYPE_OBJECT, "object"],
   [types.TYPE_XMLHTTPREQUEST, "xmlhttprequest"], [types.TYPE_FETCH, "xmlhttprequest"], [types.TYPE_BEACON, "ping"], [types.TYPE_PING, "ping"],
+  [types.TYPE_WEBSOCKET, "websocket"], [types.TYPE_CSP_REPORT, "csp_report"],
 ]);
 const LIMITS = "nivium-limits";
 const STAND_IN = "nivium-stand-in";
 
 /** The numbers of requests that the engine refuses, and whether that is left to us. It says so just before `starting` sees them. */
 const refused = new Map();
-/** Addresses for which something stands in. What the engine has refused cannot be answered any more: it is asked for once
- * more, and that request is left to us. Not all are from the start: the engine would look up the servers' addresses. */
+/** Addresses for which something stands in, or that the engine was wrong about. What it has refused cannot be answered any
+ * more: it is asked for once more, and that request is left to us. Not all are from the start: the engine would look up the
+ * servers' addresses. */
 const again = new Set();
 const refusing = {
   observe(blocked) {
@@ -52,6 +55,28 @@ function standIn(channel, data, origin) {
 
 const readable = origin => [["Access-Control-Allow-Origin", origin], ["Access-Control-Allow-Credentials", "true"]];
 
+/** What there is to ask the browser about a request; `null`: nothing. */
+function question(channel, blocked) {
+  const { externalContentPolicyType: type, triggeringPrincipal: from, loadingPrincipal, browsingContext } = channel.loadInfo;
+  const itself = type === types.TYPE_DOCUMENT;
+  const framed = type === types.TYPE_SUBDOCUMENT;
+  const asking = itself || framed ? from : (loadingPrincipal ?? from);
+  // A form that is sent cannot be led elsewhere. The browser and extensions may ask for what they like.
+  if (!blocked && (itself ? channel.requestMethod !== "GET" : !framed && (!asking || asking.isSystemPrincipal || asking.isAddonOrExpandedAddonPrincipal))) {
+    return null;
+  }
+  const kind = KINDS.get(type) ?? "other";
+  const url = kind === "websocket" ? channel.URI.spec.replace(/^http/, "ws") : channel.URI.spec;
+  const asker = asking?.isContentPrincipal ? asking.spec : null;
+  // Some workers belong to no page.
+  const page = (!itself && (browsingContext?.top.currentWindowGlobal?.documentURI?.spec ?? asker)) || url;
+  const view = viewOf(browsingContext);
+  return {
+    itself, framed, view, origin: asker ? asking.originNoSuffix : "null",
+    value: { view: view?.id ?? null, url, page, source: asker ?? page, kind, method: channel.requestMethod },
+  };
+}
+
 function starting(channel) {
   if (!(channel instanceof Ci.nsIHttpChannel)) {
     return;
@@ -60,41 +85,43 @@ function starting(channel) {
   const blocked = refused.has(channelId);
   const ours = refused.get(channelId);
   refused.delete(channelId);
-  const { externalContentPolicyType: type, triggeringPrincipal: from, loadingPrincipal, browsingContext } = channel.loadInfo;
-  const itself = type === types.TYPE_DOCUMENT;
-  if (!blocked && (channel.requestMethod !== "GET" || !(itself || type === types.TYPE_SUBDOCUMENT))) {
+  const about = question(channel, blocked);
+  if (!about) {
     return;
   }
-  const url = channel.URI.spec;
-  const page = (!itself && browsingContext?.top.currentWindowGlobal?.documentURI?.spec) || url;
-  const asking = itself || type === types.TYPE_SUBDOCUMENT ? from : (loadingPrincipal ?? from);
-  const source = asking?.isContentPrincipal ? asking.spec : page;
-  const origin = asking?.isContentPrincipal ? asking.originNoSuffix : "null";
+  const { itself, framed, view, origin } = about;
   const bag = channel.QueryInterface(Ci.nsIWritablePropertyBag2).QueryInterface(Ci.nsIPropertyBag2);
   if (ours && bag.hasKey(STAND_IN)) {
     standIn(channel, bag.getPropertyAsAUTF8String(STAND_IN), origin);
     return;
   }
-  const refuse = () => ours && channel.cancel(Cr.NS_ERROR_TRACKING_URI);
+  // Whether it goes out unless we stop it.
+  const free = !blocked || ours;
+  const refuse = () => free && channel.cancel(itself ? Cr.NS_BINDING_ABORTED : Cr.NS_ERROR_TRACKING_URI);
+  const askAgain = () => {
+    again.add(channel.URI.spec);
+    channel.redirectTo(channel.URI);
+  };
   channel.suspend();
-  ask("Address", { view: viewOf(browsingContext)?.id ?? null, url, page, source, kind: KINDS.get(type) ?? "other" }).then(answer => {
+  ask("Address", about.value).then(answer => {
+    const instead = answer.url?.startsWith("data:");
+    if (!itself && (answer.stop || instead)) {
+      view?.refused(channel.URI.prePath);
+    }
     if (answer.stop) {
-      channel.cancel(Cr.NS_BINDING_ABORTED);
-    } else if (answer.url?.startsWith("data:")) {
-      if (ours) {
-        standIn(channel, answer.url, origin);
-        return;
-      }
-      again.add(url);
+      refuse();
+    } else if (instead && free) {
+      standIn(channel, answer.url, origin);
+    } else if (instead) {
       bag.setPropertyAsAUTF8String(STAND_IN, answer.url);
       channel.loadFlags |= Ci.nsIRequest.LOAD_NO_NETWORK_IO;
-      channel.redirectTo(channel.URI);
+      askAgain();
       for (const [name, value] of readable(origin)) {
         channel.setResponseHeader(name, value, false);
       }
-    } else if (blocked) {
-      refuse();
-    } else if (answer.url) {
+    } else if (!free) {
+      askAgain();
+    } else if (answer.url && (itself || framed)) {
       channel.redirectTo(Services.io.newURI(answer.url));
     } else if (answer.limits) {
       bag.setPropertyAsAUTF8String(LIMITS, answer.limits);

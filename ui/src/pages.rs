@@ -1,15 +1,17 @@
-//! What filter lists say about whole pages that the `adblock` crate does not know: ads that open as a page of their own
-//! (`$popup`), and links that lead to their goal only by way of a tracker, with the goal in the address (`$urlskip`).
+//! What filter lists say that the `adblock` crate does not know. About whole pages: ads that open as a page of their own
+//! (`$popup`), links that lead to their goal only by way of a tracker, with the goal in the address (`$urlskip`), and
+//! whether a page to warn of is just such a tracker (`$reason`). About single requests: rules for the page's very own server,
+//! or for any but that (`$strict1p`, `$strict3p`), and what is to be left alone (`$cname`, `$redirect-rule` without a name,
+//! `#@#` for all sites).
 //!
-//! [`Sorter`] takes those out of the lists, and turns them into rules the crate does know: two small sets of their own, for
-//! requests of the type "document". The rest it hands back, with the options for which the crate would drop a whole rule
-//! said in its own words.
+//! [`Sorter`] takes those out of the lists, and turns them into rules the crate does know, in small sets of their own. The
+//! rest it hands back, with the options for which the crate would drop a whole rule said in its own words.
 
 use adblock::Engine;
 use adblock::lists::{FilterSet, ParseOptions};
 use adblock::request::Request;
 use base64::Engine as _;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// What a rule can be for, as options of it.
 const KINDS: [&str; 26] = [
@@ -17,8 +19,8 @@ const KINDS: [&str; 26] = [
     "popunder", "popup", "script", "stylesheet", "subdocument", "websocket", "xhr", "xmlhttprequest", "webrtc", "genericblock", "elemhide",
 ];
 /// With one of these a rule does something else than block.
-const CHANGES: [&str; 13] =
-    ["csp", "removeparam", "redirect", "redirect-rule", "rewrite", "replace", "uritransform", "permissions", "reason", "urlskip", "generichide", "ghide", "cname"];
+const CHANGES: [&str; 12] =
+    ["csp", "removeparam", "redirect", "redirect-rule", "rewrite", "replace", "uritransform", "permissions", "urlskip", "generichide", "ghide", "cname"];
 
 /// Who a list is from.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -34,6 +36,12 @@ pub struct Sorter {
     popups: String,
     detours: String,
     steps: HashMap<String, Vec<Step>>,
+    trackers: String,
+    same: String,
+    other: String,
+    named: String,
+    bare: String,
+    shown: HashSet<String>,
 }
 
 pub struct Pages {
@@ -41,6 +49,15 @@ pub struct Pages {
     detours: Engine,
     /// By the rule in `detours`.
     steps: HashMap<String, Vec<Step>>,
+    /// Pages to warn of only because they follow people.
+    trackers: Engine,
+    /// For requests to the very server that the page came from; and to any other.
+    same: Engine,
+    other: Engine,
+    /// What is not looked at behind its name.
+    named: Engine,
+    /// What gets nothing in its place when it is blocked.
+    bare: Engine,
 }
 
 impl Sorter {
@@ -60,8 +77,26 @@ impl Sorter {
         rest
     }
 
+    /// The list without what others say is not to be hidden anywhere: often it is only there to see whether it gets hidden.
+    pub fn without_shown(&self, text: String) -> String {
+        if self.shown.is_empty() {
+            return text;
+        }
+        let everywhere = |sites: &str| sites.is_empty() || sites.split(',').all(|s| s.starts_with('~'));
+        let shown = |line: &str| {
+            line.starts_with(['#', '~']) && line.split_once("##").is_some_and(|(sites, what)| everywhere(sites) && self.shown.contains(what))
+        };
+        let mut rest = String::with_capacity(text.len());
+        text.lines().filter(|line| !shown(line)).for_each(|line| add(&mut rest, &[line]));
+        rest
+    }
+
     /// `None`: it stays as it is.
     fn rule(&mut self, line: &str, from: Source) -> Option<String> {
+        if let Some(what) = line.strip_prefix("#@#") {
+            self.shown.insert(what.to_owned());
+            return Some(String::new());
+        }
         // Most lines hide something, or have no options.
         if line.starts_with('!') || !line.contains('$') || ["##", "#@", "#?", "#$"].iter().any(|s| line.contains(s)) {
             return None;
@@ -81,16 +116,35 @@ impl Sorter {
             }
             return Some(String::new());
         }
-        let options: Vec<&str> = options.split(',').collect();
+        // Why, in words for the user, with commas maybe.
+        let (options, reason) = without_reason(options);
+        let options: Vec<&str> = options.split(',').filter(|o| !o.is_empty()).collect();
         let has = |names: &[&str]| options.iter().any(|o| names.contains(&o.split('=').next().unwrap_or_default()));
         if has(&["popup", "all"]) && !has(&CHANGES) {
             add(&mut self.popups, &[&for_pages(pattern, &options)]);
         }
+        if reason.is_some_and(|r| r == "tracker") {
+            add(&mut self.trackers, &[&for_pages(pattern, &options)]);
+        }
+        if let Some(pattern) = pattern.strip_prefix("@@") {
+            // Without a name: for whatever would be put there.
+            if let Some(word) = options.iter().find(|o| ["cname", "redirect-rule", "redirect"].contains(o)) {
+                let others: Vec<&str> = options.iter().copied().filter(|o| o != word).collect();
+                add(if *word == "cname" { &mut self.named } else { &mut self.bare }, &[&with_options(pattern, &others)]);
+                return Some(String::new());
+            }
+        }
+        let strict = |o: &str| match o {
+            "strict1p" | "strict-first-party" => Some(true),
+            "strict3p" | "strict-third-party" => Some(false),
+            _ => None,
+        };
+        let server = options.iter().find_map(|o| strict(o));
         let pop = has(&["popup", "popunder"]);
         // What a page may load is said of pages anyway.
         let limits = has(&["csp"]) && has(&["doc", "document"]);
-        if !pop && !limits && !has(&["denyallow", "ehide"]) {
-            return None;
+        if !pop && !limits && server.is_none() && !has(&["denyallow", "ehide"]) {
+            return reason.map(|_| with_options(pattern, &options));
         }
         // Without its last kind it would be for all of them.
         if pop && !options.iter().any(|o| KINDS.contains(&o.trim_start_matches('~')) && !["popup", "popunder"].contains(o)) {
@@ -104,13 +158,19 @@ impl Sorter {
                 Some(("to", hosts)) => to.extend(hosts.split('|').map(str::to_owned)),
                 Some(("denyallow", hosts)) => to.extend(hosts.split('|').map(|h| format!("~{h}"))),
                 _ if ["popup", "popunder"].contains(&option) || limits && ["doc", "document"].contains(&option) => {}
+                _ if strict(option).is_some() => {}
                 _ if option == "ehide" => kept.push("ghide"),
                 _ => kept.push(option),
             }
         }
         let to = (!to.is_empty()).then(|| format!("to={}", to.join("|")));
         kept.extend(to.as_deref());
-        Some(format!("{pattern}${}", kept.join(",")))
+        let rule = with_options(pattern, &kept);
+        match server {
+            Some(same) => add(if same { &mut self.same } else { &mut self.other }, &[&rule]),
+            None => return Some(rule),
+        }
+        Some(String::new())
     }
 
     pub fn done(self) -> Pages {
@@ -120,8 +180,41 @@ impl Sorter {
             set.add_filter_list(text, ParseOptions::default());
             Engine::new_with_filter_set(set)
         };
-        Pages { popups: engine(self.popups, false), detours: engine(self.detours, true), steps: self.steps }
+        Pages {
+            popups: engine(self.popups, false),
+            detours: engine(self.detours, true),
+            steps: self.steps,
+            trackers: engine(self.trackers, false),
+            same: engine(self.same, false),
+            other: engine(self.other, false),
+            named: engine(self.named, false),
+            bare: engine(self.bare, false),
+        }
     }
+}
+
+/// The options without `reason=...`, and what it says. In quotes, it may have commas.
+fn without_reason(options: &str) -> (std::borrow::Cow<'_, str>, Option<&str>) {
+    const WORD: &str = "reason=";
+    let Some(at) = options.find(WORD).filter(|at| *at == 0 || options[..*at].ends_with(',')) else { return (options.into(), None) };
+    let text = &options[at + WORD.len()..];
+    let end = match text.strip_prefix('"') {
+        Some(inner) => inner.find('"').map_or(text.len(), |end| end + 2),
+        None => text.find(',').unwrap_or(text.len()),
+    };
+    ([&options[..at], &text[end..]].concat().into(), Some(text[..end].trim_matches('"')))
+}
+
+fn with_options(pattern: &str, options: &[&str]) -> String {
+    if options.is_empty() { pattern.to_owned() } else { format!("{pattern}${}", options.join(",")) }
+}
+
+/// The server in an address, without its port.
+fn server(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let rest = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    let host = rest.rsplit_once('@').map_or(rest, |(_, host)| host);
+    host.rsplit_once(':').filter(|(_, port)| port.bytes().all(|b| b.is_ascii_digit())).map_or(host, |(host, _)| host)
 }
 
 fn add(to: &mut String, parts: &[&str]) {
@@ -141,6 +234,29 @@ impl Pages {
     /// Whether the page `url`, which one at `from` opens in a new tab or window, is an ad.
     pub fn popup(&self, url: &str, from: &str) -> bool {
         Request::new(url, from, "document", "GET").is_ok_and(|r| self.popups.check_network_request(&r).should_block())
+    }
+
+    /// Whether a page to warn of is one that only sees who comes by, and sends them on.
+    pub fn follows(&self, url: &str) -> bool {
+        Request::new(url, url, "document", "GET").is_ok_and(|r| self.trackers.check_network_request(&r).should_block())
+    }
+
+    /// What the rules say that go by the very server of the page at `source`: whether to block this, and whether to let it
+    /// through although others would block it.
+    pub fn by_server(&self, request: &Request, url: &str, source: &str) -> (bool, bool) {
+        let rules = if server(url) == server(source) { &self.same } else { &self.other };
+        let result = rules.check_network_request_subset(request, false, true);
+        (result.should_block(), result.exception.is_some())
+    }
+
+    /// Whether it does not matter what other names the server of this has.
+    pub fn as_named(&self, request: &Request) -> bool {
+        self.named.check_network_request(request).should_block()
+    }
+
+    /// Whether this gets nothing in its place when it is blocked.
+    pub fn bare(&self, request: &Request) -> bool {
+        self.bare.check_network_request(request).should_block()
     }
 
     /// Where the page `url` only leads on to. `barred`: it is not to be opened itself, which few rules pass over.
@@ -309,6 +425,47 @@ mod tests {
         let goes = |url: &str| !engine.check_network_request(&Request::new(url, "https://site.test/", "script", "GET").unwrap()).should_block();
         assert!(goes("https://a.test/x.js") && goes("https://cdn.b.test/x.js") && goes("https://site.test/x.js"));
         assert!(!goes("https://ads.test/x.js"));
+    }
+
+    #[test]
+    fn takes_notes_for_what_they_are() {
+        let list = "||bad.test^$doc,reason=malicious\n||fake.test^$all,reason=\"Not, by far, the real one\"\n||hop.test^$doc,reason=tracker\n||say.test^$reason=x,script\n||a.test^$doc";
+        let (pages, rest) = sorted(list, TRUSTED);
+        assert_eq!(rest, ["||bad.test^$doc", "||fake.test^$all", "||hop.test^$doc", "||say.test^$script", "||a.test^$doc"]);
+        assert!(pages.follows("https://go.hop.test/x?y") && !pages.follows("https://bad.test/") && !pages.follows("https://a.test/"));
+        assert!(pages.popup("https://fake.test/", "https://news.test/"));
+    }
+
+    #[test]
+    fn knows_what_is_to_be_left_alone() {
+        let list = "@@||shop.test^$cname\n@@||ads.test/a.js$script,redirect-rule,domain=news.test\n@@||ads.test/b.js$redirect-rule=noopjs\n@@||x.test^$script";
+        let (pages, rest) = sorted(list, TRUSTED);
+        assert_eq!(rest, ["@@||ads.test/b.js$redirect-rule=noopjs", "@@||x.test^$script"]);
+        let ask = |url: &str, source: &str| Request::new(url, source, "script", "GET").unwrap();
+        assert!(pages.as_named(&ask("https://cdn.shop.test/a.js", "https://shop.test/")) && !pages.as_named(&ask("https://x.test/", "https://shop.test/")));
+        assert!(pages.bare(&ask("https://ads.test/a.js", "https://news.test/")) && !pages.bare(&ask("https://ads.test/a.js", "https://b.test/")));
+    }
+
+    #[test]
+    fn tells_the_same_server_from_the_same_site() {
+        let list = "/\\/z-\\d+$/$script,1p,strict1p\n*$script,1p,strict3p,domain=video.test\n@@||video.test/fine.js$script,strict3p";
+        let (pages, rest) = sorted(list, TRUSTED);
+        assert!(rest.is_empty());
+        let ask = |url: &str, source: &str| pages.by_server(&Request::new(url, source, "script", "GET").unwrap(), url, source);
+        assert_eq!(ask("https://www.news.test/z-12", "https://www.news.test/a?b=https://x.test/"), (true, false));
+        assert_eq!(ask("https://cdn.news.test/z-12", "https://www.news.test/a"), (false, false));
+        assert_eq!(ask("https://cdn.video.test/x.js", "https://video.test"), (true, false));
+        assert_eq!(ask("https://video.test/x.js", "https://video.test/a"), (false, false));
+        assert_eq!(ask("https://video.test/fine.js", "https://www.video.test/a"), (false, true));
+        assert_eq!(["https://a.test", "https://u:p@a.test:8/x@y", "a.test?x"].map(server), ["a.test"; 3]);
+    }
+
+    #[test]
+    fn hides_no_bait() {
+        let mut sorter = Sorter::default();
+        let list = sorter.sort("##.ad-slot\n~a.test,~b.test##.ad-slot\nc.test##.ad-slot\n##.other\n||x.test^", Source::default());
+        assert_eq!(sorter.sort("#@#.ad-slot\nd.test#@#.other", TRUSTED), "d.test#@#.other\n");
+        assert_eq!(sorter.without_shown(list), "c.test##.ad-slot\n##.other\n||x.test^\n");
     }
 
     #[test]

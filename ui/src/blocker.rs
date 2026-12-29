@@ -58,8 +58,10 @@ impl File {
 const CHOSEN_PREFIX: &str = "list-";
 /// Which of the files here are in use, and the user's own rules: for engine helpers, too.
 const INDEX: &str = "in-use.json";
-/// All the rules in use as one list, for Ladybird and Gecko, which block with their own copies of the same library.
+/// All lists as one: Ladybird reads it.
 const COMBINED: &str = "combined.txt";
+/// What Gecko reads.
+const GECKO: &str = "gecko.txt";
 /// What the lists break and have not mended. Google's page that asks about cookies takes no answer it could not report
 /// (EasyPrivacy: `||google.com/log^`), so nobody in the EU got past it. It has an address for each country that wants it.
 fn ours() -> String {
@@ -203,7 +205,12 @@ pub fn check(url: &str, page: &str, source: &str, kind: &str, method: &str) -> V
     let itself = kind == "document";
     let Ok(request) = Request::new(url, if itself { url } else { source }, kind, method) else { return Verdict::Allow };
     let result = rules.engine.check_network_request(&request);
-    let blocked = result.should_block();
+    let mut blocked = result.should_block();
+    if !itself {
+        let (block, pass) = rules.pages.by_server(&request, url, source);
+        // An exception holds for rules of both sorts.
+        blocked = if blocked { result.important || !pass } else { block && rules.engine.check_network_request_subset(&request, false, true).exception.is_none() };
+    }
     let get = method.eq_ignore_ascii_case("GET");
     if itself {
         if get && let Some(goal) = rules.pages.goal(url, blocked) {
@@ -213,7 +220,7 @@ pub fn check(url: &str, page: &str, source: &str, kind: &str, method: &str) -> V
             return Verdict::Barred;
         }
     } else if blocked {
-        return result.redirect.map_or(Verdict::Block, Verdict::StandIn);
+        return result.redirect.filter(|_| !rules.pages.bare(&request)).map_or(Verdict::Block, Verdict::StandIn);
     }
     result.rewritten_url.filter(|new| get && new != url).map_or(Verdict::Allow, Verdict::Instead)
 }
@@ -222,6 +229,12 @@ pub fn check(url: &str, page: &str, source: &str, kind: &str, method: &str) -> V
 #[allow(dead_code)] // not in engine helpers
 pub fn barred(url: &str) -> bool {
     check(url, url, url, "document", "GET") == Verdict::Barred
+}
+
+/// Whether that page is only a tracker that links lead through.
+#[allow(dead_code)] // not in engine helpers
+pub fn follows(url: &str) -> bool {
+    rules_for(url).is_some_and(|rules| rules.pages.follows(url))
 }
 
 /// Whether the page `url`, which one at `from` opens in a new tab or window, is an ad.
@@ -258,10 +271,10 @@ pub fn limits(page: &str, url: &str, frame: bool) -> Option<String> {
     rules.engine.get_csp_directives(&request.ok()?).filter(|limits| !limits.is_empty())
 }
 
-/// Whether anything is to be blocked on this page.
-#[allow(dead_code)] // not in engine helpers
-pub fn applies(page: &str) -> bool {
-    STATE.read().unwrap().applies(page)
+/// Whether to ask for the other names of a request's server at all.
+#[allow(dead_code)] // only Chromium asks
+pub fn wants_names(url: &str, page: &str, source: &str, kind: &str) -> bool {
+    rules_for(page).is_some_and(|rules| !Request::new(url, source, kind, "GET").is_ok_and(|r| rules.pages.as_named(&r)))
 }
 
 /// Whether a request that [`check`] allows goes to a tracker all the same: `names` are the other names
@@ -573,8 +586,7 @@ fn load(dir: &Path) {
             if from.trusted { &mut trusted } else { &mut lists }.push(sorter.sort(&for_us(&text), from));
         }
     }
-    lists.push(sorter.sort(&rules.join("\n"), Source::default()));
-    lists.push(ours());
+    let own = sorter.sort(&rules.join("\n"), Source::default());
     let mut names: Vec<String> = UBLOCK.map(str::to_owned).into();
     while let Some(name) = names.pop() {
         if let Some(text) = read(&format!("{UBLOCK_PREFIX}{name}")) {
@@ -582,6 +594,9 @@ fn load(dir: &Path) {
             trusted.push(sorter.sort(&for_us(&text), Source { trusted: true, harmful: false }));
         }
     }
+    let [mut lists, trusted] = [lists, trusted].map(|all| all.into_iter().map(|list| sorter.without_shown(list)).collect::<Vec<_>>());
+    lists.extend([own, ours()]);
+    let _ = save(&dir.join(GECKO), for_gecko(lists.iter().chain(&trusted)).as_bytes());
     let _ = save(&dir.join(COMBINED), [lists.join("\n"), trusted.join("\n")].join("\n").as_bytes());
     let mut engine = build(lists, trusted);
     if let Some(scripts) = read(SCRIPTS).and_then(|s| serde_json::from_str::<Vec<Resource>>(&s).ok()) {
@@ -657,6 +672,22 @@ fn for_us(text: &str) -> String {
     kept
 }
 
+/// What Gecko's own blocker takes of the lists, for a head start: it asks us about every request, but what it refuses itself it
+/// does not even look up. It hides nothing, and knows servers only by their sites (a.test for www.a.test), so that rules for
+/// "||www.a.test" would never fit. Without the anchor they do, now and then more than they should: then we say so.
+fn for_gecko<'a>(lists: impl Iterator<Item = &'a String>) -> String {
+    let mut kept = String::new();
+    for line in lists.flat_map(|list| list.lines()) {
+        if line.starts_with(['!', '[']) || ["##", "#@", "#?", "#$"].iter().any(|s| line.contains(s)) || line.ends_with("$document") {
+            continue;
+        }
+        let (exception, rule) = line.strip_prefix("@@").map_or(("", line), |rule| ("@@", rule));
+        let long = rule.strip_prefix("||").filter(|rule| rule[..rule.find(['/', '^', '$', '*']).unwrap_or(rule.len())].matches('.').count() > 1);
+        [exception, long.unwrap_or(rule), "\n"].iter().for_each(|part| kept.push_str(part));
+    }
+    kept
+}
+
 /// `a && !b || c`, without brackets: the lists have none.
 fn applies_to_us(condition: &str) -> bool {
     let one = |word: &str| match word.trim() {
@@ -686,7 +717,8 @@ mod tests {
     fn blocks_by_rule_site_and_setting() {
         let mut sorter = Sorter::default();
         let list = "||tracker.test^$third-party\n||frames.test^$subdocument\n@@||tracker.test/ok.js\n||ads.test/player.js$script,redirect=noopjs\n||shop.test^$popup\n||scam.test^$all\n\
-            ||own.test^$csp=script-src 'self',document";
+            ||own.test^$csp=script-src 'self',document\n||bait.test^$script,redirect=noopjs\n@@||bait.test^$redirect-rule,domain=news.test\n\
+            /self.js$script,strict1p\n@@/self.js?fine$script\n@@||tracker.test/t.js$image,strict3p\n||hop.test^$doc,reason=tracker";
         let mut engine = build(vec![sorter.sort(list, Source::default())], vec![]);
         engine.use_resources(serde_json::from_str::<Vec<Resource>>(r#"[{"name":"noop.js","aliases":["noopjs"],"kind":{"mime":"application/javascript"},"content":"MQ=="}]"#).unwrap());
         STATE.write().unwrap().rules = Some(Arc::new(Rules { engine, pages: sorter.done() }));
@@ -702,11 +734,18 @@ mod tests {
         assert_eq!(check("https://frames.test/", page, "sub_frame"), Verdict::Block);
         assert_eq!(check("https://frames.test/", page, "image"), Verdict::Allow);
         assert_eq!(check("https://ads.test/player.js", page, "script"), Verdict::StandIn("data:application/javascript;base64,MQ==".into()));
+        assert_eq!(check("https://bait.test/a.js", page, "script"), Verdict::Block);
+        assert_eq!(check("https://www.news.test/self.js", page, "script"), Verdict::Block);
+        assert_eq!(check("https://www.news.test/self.js?fine", page, "script"), Verdict::Allow);
+        assert_eq!(check("https://news.test/self.js", page, "script"), Verdict::Allow);
+        assert_eq!(check("https://tracker.test/t.js", page, "image"), Verdict::Allow);
 
         // Pages: of some the user is warned, until they say otherwise; of trackers' own only if a rule says so.
         let open = |url: &str| super::check(url, url, page, "document", "GET");
         assert_eq!(open("https://scam.test/win"), Verdict::Barred);
         assert_eq!(open("https://tracker.test/"), Verdict::Allow);
+        assert_eq!(open("https://hop.test/x"), Verdict::Barred);
+        assert!(follows("https://hop.test/x") && !follows("https://scam.test/win"));
         assert!(popup("https://scam.test/win", page) && popup("https://shop.test/", page) && !popup("https://news.test/b", page));
         open_anyway("https://scam.test/win");
         assert_eq!(open("https://scam.test/lose"), Verdict::Allow);
@@ -738,6 +777,12 @@ mod tests {
         std::fs::write(dir.join(INDEX), r#"{"files":[["list-1.txt",true]],"rules":[]}"#).unwrap();
         assert!(read_index(&dir).0[0].1 == Source { trusted: true, harmful: false });
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn gives_gecko_what_it_understands() {
+        let lists = ["! x\n||ads.test^\n||a.ads.test^$script\n@@||b.ads.test/x.js\n##.ad\nnews.test#@#.ad\n||bad.test^$document".to_owned(), "/ad.js$1p\n||two.co.uk^\n".to_owned()];
+        assert_eq!(for_gecko(lists.iter()), "||ads.test^\na.ads.test^$script\n@@b.ads.test/x.js\n/ad.js$1p\ntwo.co.uk^\n");
     }
 
     #[test]
