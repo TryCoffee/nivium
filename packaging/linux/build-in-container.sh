@@ -20,9 +20,11 @@ CARGO_TARGET_DIR=/target/ui nice cargo build --release --locked
 
 root=/out/root; lib=$root/usr/lib/nivium
 rm -rf /out/root /out/debug; mkdir -p "$lib/locales" /out/debug "$root/usr/bin"
-# The program, without its debug information; that goes into debug/, found by its build id.
-objcopy --only-keep-debug --compress-debug-sections=zstd /target/ui/release/browser /out/debug/browser.debug
-objcopy --strip-debug --strip-unneeded --add-gnu-debuglink=/out/debug/browser.debug /target/ui/release/browser "$lib/browser"
+# The program, and the one that runs Chromium, without their debug information; that goes into debug/, found by the build id.
+for p in browser browser-chromium; do
+    objcopy --only-keep-debug --compress-debug-sections=zstd "/target/ui/release/$p" "/out/debug/$p.debug"
+    objcopy --strip-debug --strip-unneeded --add-gnu-debuglink="/out/debug/$p.debug" "/target/ui/release/$p" "$lib/$p"
+done
 # Chromium's engine as our CEF build has it. Its function names (half of its size) go into debug/ as well.
 objcopy --only-keep-debug /cef/Release/libcef.so /out/debug/libcef.so.debug
 objcopy --strip-unneeded --add-gnu-debuglink=/out/debug/libcef.so.debug /cef/Release/libcef.so "$lib/libcef.so"
@@ -30,7 +32,7 @@ cp /cef/Release/{libvk_swiftshader.so,libvulkan.so.1,vk_swiftshader_icd.json,v8_
 strip --strip-unneeded "$lib/libvk_swiftshader.so" "$lib/libvulkan.so.1" "$lib/chrome-sandbox"
 cp /cef/Resources/{icudtl.dat,resources.pak,chrome_100_percent.pak,chrome_200_percent.pak} "$lib/"
 cp /cef/Resources/locales/*.pak "$lib/locales/"
-chmod 755 "$lib"/browser "$lib"/*.so* "$lib"/chrome-sandbox
+chmod 755 "$lib"/browser "$lib"/browser-chromium "$lib"/*.so* "$lib"/chrome-sandbox
 chmod 644 "$lib"/*.json "$lib"/*.bin "$lib"/*.dat "$lib"/*.pak "$lib"/locales/*.pak
 ln -s ../lib/nivium/browser "$root/usr/bin/nivium"
 
@@ -78,7 +80,7 @@ needs "$lib" "$lib/gecko" | sort -u - /out/needed-gecko.txt > /out/needed.txt
 # Those we bring ourselves, for all but Gecko.
 find "$lib" -path "$lib/gecko" -prune -o -name '*.so*' -printf '%f\n' | sort -u > /out/bundled.txt
 # The oldest C library the programs run on.
-for f in "$lib"/browser "$lib"/*.so* "$lib"/ladybird/{bin,libexec}/* "$lib"/ladybird/lib/*.so* "$lib"/gecko/engine/{firefox-bin,*.so}; do
+for f in "$lib"/browser "$lib"/browser-chromium "$lib"/*.so* "$lib"/ladybird/{bin,libexec}/* "$lib"/ladybird/lib/*.so* "$lib"/gecko/engine/{firefox-bin,*.so}; do
     [ -f "$f" ] || continue
     echo "$(basename "$f") $(objdump -T "$f" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)"
 done > /out/glibc.txt

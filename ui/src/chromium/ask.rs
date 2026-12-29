@@ -2,7 +2,7 @@
 //! (its proxy, its certificates), without cookies, and never on to another address.
 
 use super::*;
-use crate::sync::server::{Answer, Request as Wanted};
+use crate::http::{Answer, Request as Wanted};
 use std::sync::mpsc::{RecvTimeoutError, Sender};
 
 /// Those under way: the browser cannot end while Chromium works on them.
@@ -67,13 +67,6 @@ pub fn ask(wanted: Wanted) -> Result<Answer, String> {
     if ENDING.load(std::sync::atomic::Ordering::SeqCst) {
         return Err(CLOSING.into());
     }
-    #[cfg(target_os = "linux")]
-    if !is_up()
-        && let Some(answer) = crate::net::ask(&wanted, 0)
-    {
-        return answer;
-    }
-    need();
     let (done, result) = std::sync::mpsc::channel();
     let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let patience = wanted.patience;
@@ -83,11 +76,11 @@ pub fn ask(wanted: Wanted) -> Result<Answer, String> {
         }
         let Some(mut request) = request_create() else { return };
         request.set_url(Some(&wanted.url.as_str().into()));
-        request.set_method(Some(&wanted.method.into()));
+        request.set_method(Some(&wanted.method.as_str().into()));
         use cef::sys::cef_urlrequest_flags_t as F;
         request.set_flags((F::UR_FLAG_SKIP_CACHE.0 | F::UR_FLAG_NO_RETRY_ON_5XX.0 | F::UR_FLAG_STOP_ON_REDIRECT.0) as _);
         for (name, value) in &wanted.headers {
-            request.set_header_by_name(Some(&(*name).into()), Some(&value.as_str().into()), 1);
+            request.set_header_by_name(Some(&name.as_str().into()), Some(&value.as_str().into()), 1);
         }
         if !wanted.body.is_empty()
             && let (Some(mut data), Some(mut element)) = (post_data_create(), post_data_element_create())

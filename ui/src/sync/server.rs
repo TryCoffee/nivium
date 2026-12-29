@@ -6,21 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-#[derive(Debug, Clone, Default)]
-pub struct Request {
-    pub method: &'static str,
-    pub url: String,
-    pub headers: Vec<(&'static str, String)>,
-    pub body: Vec<u8>,
-    pub patience: Duration,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct Answer {
-    pub status: u16,
-    pub etag: String,
-    pub body: Vec<u8>,
-}
+pub use crate::http::{Answer, Request};
 
 /// How a request gets to the server and its answer back: Chromium's network stack, or a test's. An error is what
 /// went wrong in words.
@@ -85,11 +71,12 @@ pub enum Put {
 }
 
 impl Server {
-    fn ask(&self, method: &'static str, place: &str, more: Vec<(&'static str, String)>, body: Vec<u8>, patience: u64) -> Result<Answer, Trouble> {
+    fn ask(&self, method: &str, place: &str, more: Vec<(&str, String)>, body: Vec<u8>, patience: u64) -> Result<Answer, Trouble> {
         let mut headers = vec![("Authorization", format!("Bearer {}", self.secret.token()))];
         headers.extend(more);
         let url = format!("{}v1/{}{place}", self.address, self.secret.vault());
-        let answer = (self.wire)(Request { method, url, headers, body, patience: Duration::from_secs(patience) }).map_err(Trouble::Offline)?;
+        let headers = headers.into_iter().map(|(name, value)| (name.to_owned(), value)).collect();
+        let answer = (self.wire)(Request { method: method.to_owned(), url, headers, body, patience: Duration::from_secs(patience) }).map_err(Trouble::Offline)?;
         match answer.status {
             401 => Err(Trouble::Gone),
             507 => Err(Trouble::Full),

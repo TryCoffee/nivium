@@ -40,7 +40,7 @@ enum File {
 }
 
 fn file() -> std::path::PathBuf {
-    crate::chromium::data_dir().with_file_name("session.json")
+    crate::profile::data_dir().with_file_name("session.json")
 }
 
 /// What comes back at the next start: the windows open at the end, and those closed before, which only

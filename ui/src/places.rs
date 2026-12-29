@@ -482,7 +482,7 @@ static STATE: Mutex<State> = Mutex::new(State { places: Places { history: vec![]
 const MOST: usize = 50_000;
 
 fn file() -> PathBuf {
-    crate::chromium::data_dir().with_file_name("places.json")
+    crate::profile::data_dir().with_file_name("places.json")
 }
 
 fn now() -> u64 {

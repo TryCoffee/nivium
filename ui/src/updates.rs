@@ -134,7 +134,7 @@ struct Kept {
 
 impl Kept {
     fn file() -> std::path::PathBuf {
-        crate::chromium::data_dir().with_file_name("updates.json")
+        crate::profile::data_dir().with_file_name("updates.json")
     }
 
     fn load() -> Self {

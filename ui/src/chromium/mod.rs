@@ -1,15 +1,18 @@
-//! The Chromium engine: CEF in this process, drawing into our own Wayland compositor
-//! (`compositor.rs`), which passes its finished GPU buffers on to the desktop (`desktop.rs`): no
-//! capture, no copy, no UI redraw.
+//! The Chromium engine: CEF. Each page is a window of Chromium's, made part of ours without a capture or a copy, and without a
+//! redraw of the UI.
 //!
-//! Start-up order matters: `subprocess()` first in `main` (CEF runs its helper processes from this
-//! binary), then `start()` (compositor, then CEF pointed at it), then the UI.
+//! On Linux all this is a program of its own (`far.rs`; the browser's end of it is `near.rs`), whose windows go to our own Wayland
+//! compositor. On macOS and Windows it is part of the browser's process, and the windows become parts of the browser's (`mac.rs`,
+//! `win.rs`).
+//!
+//! Start-up order matters: `subprocess()` first in `main` (CEF runs its helper processes from the same binary), then CEF itself,
+//! then the UI.
 
 pub mod ask;
 mod asks;
-#[cfg(target_os = "linux")]
-pub mod compositor;
-// The same orders, carried out with AppKit.
+#[cfg(not(target_os = "linux"))]
+mod compose;
+// What our compositor does on Linux, carried out with AppKit.
 #[cfg(target_os = "macos")]
 #[path = "mac.rs"]
 pub mod compositor;
@@ -17,7 +20,9 @@ pub mod compositor;
 #[path = "win.rs"]
 pub mod compositor;
 #[cfg(target_os = "linux")]
-mod desktop;
+pub mod far;
+#[cfg(target_os = "linux")]
+use far::{self as compositor, self as label};
 #[cfg(target_os = "macos")]
 mod mac_app;
 #[cfg(target_os = "macos")]
@@ -36,24 +41,31 @@ mod extensions;
 pub mod fetch;
 mod hide;
 mod leave;
+#[cfg(not(target_os = "linux"))]
 pub mod label;
-#[cfg(target_os = "linux")]
-pub mod life;
 mod logins;
 pub mod protected;
 pub mod privacy;
 mod uncover;
+#[cfg(target_os = "linux")]
+mod wire;
 
-use crate::engine::{Command, EngineKind, Event, Input, MouseButton, ViewId};
-use crate::profile;
+use crate::engine::{Command, Event, ViewId};
+use crate::profile::data_dir;
+#[cfg(not(target_os = "linux"))]
+use crate::{engine::EngineKind, profile};
 use cef::{args::Args, *};
 use compositor::ToCompositor;
+#[cfg(not(target_os = "linux"))]
+use compose::LAST_SIZE;
+#[cfg(not(target_os = "linux"))]
 use iced::futures::channel::mpsc;
 use crate::blocker::{self, Verdict};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+#[cfg(not(target_os = "linux"))]
 type Events = Arc<Mutex<Option<mpsc::UnboundedSender<(ViewId, Event)>>>>;
 
 static CHROMIUM: OnceLock<Chromium> = OnceLock::new();
@@ -61,28 +73,29 @@ static CHROMIUM: OnceLock<Chromium> = OnceLock::new();
 /// Chromium is shutting down: no new requests of ours (starting one then crashes it).
 static ENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The size the last page was told, width << 32 | height.
-static LAST_SIZE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// Browsers (CEF's) that exist: ours and Chromium's own. CEF must not shut down before all are gone.
 static ALIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// See `compose.rs`: the browser says it.
+#[cfg(target_os = "linux")]
+static LAST_SIZE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(not(target_os = "linux"))]
 static FAILURE: OnceLock<String> = OnceLock::new();
 
-/// Why there is no Chromium, if there is none.
-pub fn failure() -> Option<&'static str> {
-    FAILURE.get().map(String::as_str)
-}
-
+/// Why there is no Chromium.
+#[cfg(not(target_os = "linux"))]
 pub fn failed(why: String) {
     let _ = FAILURE.set(why);
 }
 
 /// The data folders of all engines.
+#[cfg(not(target_os = "linux"))]
 fn data_dirs() -> impl Iterator<Item = std::path::PathBuf> {
     let others = EngineKind::ALL.into_iter().filter(|e| *e != EngineKind::Chromium);
     std::iter::once(data_dir()).chain(others.map(crate::remote::data_dir))
 }
 
 /// Before the engines start: deletes what is not to be there any more.
+#[cfg(not(target_os = "linux"))]
 fn clear_old(clear: bool) -> Result<(), String> {
     for dir in data_dirs() {
         let cleared = if clear { profile::clear(&dir) } else { profile::finish_clearing(&dir) };
@@ -101,10 +114,13 @@ pub fn get() -> Option<&'static Chromium> {
 pub struct Chromium {
     compositor: compositor::Handle,
     shared: Arc<Shared>,
+    #[cfg(not(target_os = "linux"))]
     lock: Mutex<Option<profile::Lock>>,
 }
 
+#[derive(Default)]
 struct Shared {
+    #[cfg(not(target_os = "linux"))]
     events: Events,
     views: Mutex<HashMap<ViewId, View>>,
     downloads: Mutex<Vec<download::Active>>,
@@ -151,6 +167,12 @@ struct View {
 }
 
 impl Shared {
+    #[cfg(target_os = "linux")]
+    fn send(&self, view: ViewId, event: Event) {
+        far::tell(wire::FromChromium::Event(view, event));
+    }
+
+    #[cfg(not(target_os = "linux"))]
     fn send(&self, view: ViewId, event: Event) {
         if let Some(tx) = self.events.lock().unwrap().as_ref() {
             let _ = tx.unbounded_send((view, event));
@@ -168,6 +190,13 @@ impl Shared {
     fn owns(&self, view: ViewId, browser: &Browser) -> bool {
         let own = self.views.lock().unwrap().get(&view).map(|v| v.browser.as_ref().map(|b| b.identifier()));
         own.is_some_and(|own| own.is_none_or(|id| id == browser.identifier()))
+    }
+
+    /// Nothing is open, nor going on.
+    #[cfg(target_os = "linux")]
+    fn rests(&self) -> bool {
+        let none = ALIVE.load(std::sync::atomic::Ordering::SeqCst) == 0 && self.views.lock().unwrap().is_empty();
+        none && self.downloads.lock().unwrap().is_empty() && self.asks.lock().unwrap().is_empty() && self.parting.lock().unwrap().is_empty()
     }
 
     /// The tab has another page (`new`: certainly, even at the same address): its count of blocked
@@ -354,99 +383,14 @@ pub fn subprocess() -> Option<i32> {
     (code >= 0).then_some(code)
 }
 
-#[cfg(target_os = "macos")]
-pub fn data_dir() -> std::path::PathBuf {
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    home.join("Library/Application Support").join(crate::ID).join("chromium")
-}
-
-#[cfg(target_os = "linux")]
-pub fn data_dir() -> std::path::PathBuf {
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share")))
-        .unwrap_or_else(std::env::temp_dir);
-    base.join(crate::ID).join("chromium")
-}
-
-#[cfg(windows)]
-pub fn data_dir() -> std::path::PathBuf {
-    crate::windows::folder().join("chromium")
-}
-
+#[cfg(not(target_os = "linux"))]
 pub enum Started {
     Here,
     /// The browser was running already; it has the address now.
     Elsewhere,
 }
 
-/// Starts our compositor and CEF. `clear`: nothing of earlier sessions may remain (the last one may
-/// have ended without clearing). `at_once`: CEF, too, which else waits until something needs it (Linux). Without a Wayland desktop or a usable GPU, Chromium is not
-/// available and its tabs say why.
-#[cfg(target_os = "linux")]
-pub fn start(clear: bool, at_once: bool) -> Result<Started, String> {
-    let root = data_dir();
-    let home = root.parent().unwrap();
-    let file = root.with_file_name("lock");
-    let mut lock;
-    let patience = std::time::Instant::now() + Duration::from_secs(15);
-    loop {
-        lock = profile::Lock::take(&file).map_err(|e| format!("no access to its data folder: {e}"))?;
-        // An earlier version is told by Chromium, below.
-        if lock.is_some() || !profile::Lock::takes(&file) {
-            break;
-        }
-        match crate::again::tell(home, crate::given().as_deref()) {
-            Ok(()) => return Ok(Started::Elsewhere),
-            // It may be just starting, or ending.
-            Err(_) if std::time::Instant::now() < patience => std::thread::sleep(Duration::from_millis(50)),
-            Err(e) => {
-                eprintln!("the browser is running, but does not answer: {e}");
-                return Ok(Started::Elsewhere);
-            }
-        }
-    }
-    let real = std::env::var_os("WAYLAND_DISPLAY").ok_or("not a Wayland session")?;
-    let info = desktop::info()?;
-    if lock.is_some() {
-        clear_old(clear)?;
-        // Of helpers that did not end properly.
-        let _ = std::fs::remove_dir_all(root.with_file_name("uploads"));
-    }
-    // Not under a browser that is running: this one only hands it an address.
-    if lock.is_some() {
-        privacy::prepare(&root);
-        protected::module::prepare();
-    }
-    let events: Events = Arc::new(Mutex::new(None));
-    if let Err(e) = devtools::prepare() {
-        eprintln!("extension buttons will not work: {e}");
-    }
-    let compositor = compositor::start(info, events.clone())?;
-    life::prepare(compositor.socket.clone(), real, root.clone());
-    if at_once || lock.is_none() {
-        let began = life::start();
-        if !matches!(began, Ok(true)) {
-            compositor.quit();
-            return began.map(|_| Started::Elsewhere);
-        }
-    }
-    if lock.is_none() {
-        // The other browser ended just now.
-        lock = profile::Lock::take(&root.with_file_name("lock")).ok().flatten();
-    }
-    let shared = Arc::new(Shared { events, views: Default::default(), downloads: Default::default(), next_download: Default::default(), asks: Default::default(), questions: Default::default(), parting: Default::default(), next_ask: Default::default() });
-    let told = shared.clone();
-    blocker::on_load(move || told.send(ViewId(0), Event::Rules));
-    let again = shared.clone();
-    if let Err(e) = crate::again::listen(home, move |address| again.send(ViewId(0), Event::OpenedAgain(address))) {
-        eprintln!("addresses from other programs will not open here: {e}");
-    }
-    let _ = CHROMIUM.set(Chromium { compositor, shared, lock: Mutex::new(lock) });
-    blocker::start(root.with_file_name("filters"), fetch, crate::scriptlets::renew);
-    Ok(Started::Here)
-}
-
+/// Starts CEF. `clear`: nothing of earlier sessions may remain (the last one may have ended without clearing).
 #[cfg(target_os = "macos")]
 pub fn start(clear: bool, _at_once: bool) -> Result<Started, String> {
     mac_app::create();
@@ -482,7 +426,7 @@ pub fn start(clear: bool, _at_once: bool) -> Result<Started, String> {
     if lock.is_none() {
         lock = profile::Lock::take(&root.with_file_name("lock")).ok().flatten();
     }
-    let shared = Arc::new(Shared { events, views: Default::default(), downloads: Default::default(), next_download: Default::default(), asks: Default::default(), questions: Default::default(), parting: Default::default(), next_ask: Default::default() });
+    let shared = Arc::new(Shared { events, ..Default::default() });
     let told = shared.clone();
     blocker::on_load(move || told.send(ViewId(0), Event::Rules));
     let _ = CHROMIUM.set(Chromium { compositor, shared, lock: Mutex::new(lock) });
@@ -526,7 +470,7 @@ pub fn start(clear: bool, _at_once: bool) -> Result<Started, String> {
         // The other browser ended just now.
         lock = profile::Lock::take(&root.with_file_name("lock")).ok().flatten();
     }
-    let shared = Arc::new(Shared { events, views: Default::default(), downloads: Default::default(), next_download: Default::default(), asks: Default::default(), questions: Default::default(), parting: Default::default(), next_ask: Default::default() });
+    let shared = Arc::new(Shared { events, ..Default::default() });
     let told = shared.clone();
     blocker::on_load(move || told.send(ViewId(0), Event::Rules));
     let _ = CHROMIUM.set(Chromium { compositor, shared, lock: Mutex::new(lock) });
@@ -619,38 +563,19 @@ fn page_scripts() {
     }
 }
 
-#[cfg(target_os = "linux")]
-/// Runs GLib's main loop. Parts of Chromium (screen sharing, for one) wait for their D-Bus answers
-/// there; Chromium's own browser runs it on its main thread, which here belongs to our UI.
-fn run_glib() {
-    #[link(name = "glib-2.0")]
-    unsafe extern "C" {
-        fn g_main_loop_new(context: *mut libc::c_void, is_running: libc::c_int) -> *mut libc::c_void;
-        fn g_main_loop_run(main_loop: *mut libc::c_void);
-    }
-    let run = || {
-        // SAFETY: plain GLib calls; no context means the default one. The loop runs for as long as
-        // the process does.
-        unsafe { g_main_loop_run(g_main_loop_new(std::ptr::null_mut(), 0)) }
-    };
-    std::thread::Builder::new().name("glib".into()).spawn(run).expect("glib thread");
-}
-
-/// After the UI has closed: closes the pages, stops the compositor, shuts CEF down and, if asked,
-/// deletes all that pages have left.
-pub fn shutdown(clear: bool) {
+/// After the UI has closed: closes the pages, shuts CEF down and, if asked, deletes all that pages have left. (On Linux that is
+/// for the browser, once this program has ended.)
+pub fn shutdown(#[cfg_attr(target_os = "linux", allow(unused_variables))] clear: bool) {
     #[cfg(target_os = "macos")]
     if ENDING.load(std::sync::atomic::Ordering::SeqCst) {
         return;
     }
     let Some(c) = get() else { return };
     ENDING.store(true, std::sync::atomic::Ordering::SeqCst);
-    #[cfg(target_os = "linux")]
-    let up = life::last_call();
-    #[cfg(not(target_os = "linux"))]
-    let up = true;
     on_ui(ask::stop);
+    #[cfg(not(target_os = "linux"))]
     let mut lock = c.lock.lock().unwrap().take();
+    #[cfg(not(target_os = "linux"))]
     if let Some(lock) = &mut lock {
         lock.closing();
     }
@@ -664,13 +589,15 @@ pub fn shutdown(clear: bool) {
             let _ = flushed.send(());
         }
     });
-    wait(Duration::from_secs(if up { 3 } else { 0 }), || wait_flushed.try_recv().is_ok());
+    wait(Duration::from_secs(3), || wait_flushed.try_recv().is_ok());
     let browsers: Vec<Browser> = c.shared.views.lock().unwrap().values().filter_map(|v| v.browser.clone()).collect();
     browsers.into_iter().for_each(leave::shut);
     // Every browser gone first: CEF requires it.
     wait(Duration::from_secs(5), || ALIVE.load(std::sync::atomic::Ordering::SeqCst) == 0);
     // The lock goes with the process (it is a file lock): only whether it was ours matters here.
+    #[cfg(not(target_os = "linux"))]
     let ours = lock.is_some();
+    #[cfg(not(target_os = "linux"))]
     std::mem::forget(lock);
     let finish = Arc::new(std::sync::Once::new());
     let last = {
@@ -678,10 +605,13 @@ pub fn shutdown(clear: bool) {
         move || {
             finish.call_once(|| {
                 c.shared.drop_downloads();
+                #[cfg(not(target_os = "linux"))]
                 c.compositor.quit();
+                #[cfg(not(target_os = "linux"))]
                 if ours {
                     profile::forget_visits(&data_dir());
                 }
+                #[cfg(not(target_os = "linux"))]
                 if clear && ours {
                     for dir in data_dirs() {
                         if let Err(e) = profile::clear(&dir) {
@@ -712,9 +642,6 @@ pub fn shutdown(clear: bool) {
     // CEF first: its windows still talk to our compositor while they close.
     #[cfg(target_os = "macos")]
     mac_app::stop();
-    #[cfg(target_os = "linux")]
-    life::end();
-    #[cfg(not(target_os = "linux"))]
     cef::shutdown();
     ended.store(true, std::sync::atomic::Ordering::SeqCst);
     last();
@@ -748,34 +675,18 @@ wrap_task! {
     }
 }
 
-/// Once Chromium runs, if it does not yet: this does not start it.
 fn on_ui(f: impl FnOnce() + Send + 'static) {
-    #[cfg(target_os = "linux")]
-    life::post(Box::new(f));
-    #[cfg(not(target_os = "linux"))]
-    post_now(Box::new(f));
+    post_task(ThreadId::UI, Some(&mut Run::new(Arc::new(Mutex::new(Some(Box::new(f)))))));
 }
 
-/// Has Chromium start, if it does not run.
-pub fn need() {
-    #[cfg(target_os = "linux")]
-    life::need();
-}
-
-fn is_up() -> bool {
-    #[cfg(target_os = "linux")]
-    return life::is_up();
-    #[cfg(not(target_os = "linux"))]
-    true
-}
+/// Has Chromium start, if it does not run: here it always does.
+#[cfg(not(target_os = "linux"))]
+pub fn need() {}
 
 /// What a page says that waits for a Chromium that cannot run.
+#[cfg(not(target_os = "linux"))]
 pub fn unavailable() -> Event {
-    Event::Crashed(format!("Chromium is not available: {}", failure().unwrap_or("it did not start")))
-}
-
-fn post_now(f: Box<dyn FnOnce() + Send>) {
-    post_task(ThreadId::UI, Some(&mut Run::new(Arc::new(Mutex::new(Some(f))))));
+    Event::Crashed(format!("Chromium is not available: {}", FAILURE.get().map_or("it did not start", String::as_str)))
 }
 
 /// Something that only our own build of CEF can do (`engines/cef/fingerprint.patch`: `SleepPage`); whether it did.
@@ -976,32 +887,26 @@ wrap_urlrequest_client! {
 }
 
 /// Downloads something public (no cookies) over Chromium's network stack, off the UI thread.
+#[cfg(not(target_os = "linux"))]
 pub fn fetch_public(url: &str) -> Option<Vec<u8>> {
     get()?;
     fetch(url)
 }
 
 /// The same, saying who asks (some services want that).
+#[cfg(not(target_os = "linux"))]
 pub fn fetch_public_as(url: &str, agent: &str) -> Option<Vec<u8>> {
     get()?;
     fetch_with(url, Some(agent.to_owned()))
 }
 
 /// Downloads a file over Chromium's network stack, without cookies.
+#[cfg(not(target_os = "linux"))]
 fn fetch(url: &str) -> Option<Vec<u8>> {
     fetch_with(url, None)
 }
 
 fn fetch_with(url: &str, agent: Option<String>) -> Option<Vec<u8>> {
-    #[cfg(target_os = "linux")]
-    if !is_up() {
-        let headers = agent.iter().map(|a| ("User-Agent", a.clone())).collect();
-        let wanted = crate::sync::server::Request { method: "GET", url: url.to_owned(), headers, body: vec![], patience: Duration::from_secs(120) };
-        if let Some(answer) = crate::net::ask(&wanted, 10) {
-            return answer.ok().filter(|a| a.status == 200).map(|a| a.body);
-        }
-    }
-    need();
     let (done, result) = std::sync::mpsc::channel();
     let url = url.to_owned();
     on_ui(move || {
@@ -1211,7 +1116,7 @@ wrap_load_handler! {
 impl Shared {
     /// Whether this is a link for another program. The user is asked about it then, and the page stays as it is.
     fn outside(&self, view: ViewId, url: &str, browser: Option<&Browser>, frame: Option<&Frame>, clicked: bool) -> bool {
-        if crate::outside::scheme(url).is_none() {
+        if crate::site::scheme(url).is_none() {
             return false;
         }
         let host = |frame: &Frame| url::Url::parse(&CefString::from(&frame.url()).to_string()).ok().and_then(|u| Some(u.host_str()?.to_owned()));
@@ -1655,10 +1560,6 @@ wrap_window_delegate! {
 }
 
 fn create_page(view: ViewId, url: String, private: bool, shared: Arc<Shared>) {
-    if failure().is_some() {
-        return shared.send(view, unavailable());
-    }
-    need();
     on_ui(move || {
         let mut client = PageClient::new(view, shared);
         let mut network = Network::new();
@@ -1685,200 +1586,50 @@ fn create_page(view: ViewId, url: String, private: bool, shared: Arc<Shared>) {
     });
 }
 
-/// The numbers of Linux. The last two as mice send them (BTN_SIDE, BTN_EXTRA): BTN_BACK and BTN_FORWARD would say it better,
-/// but GTK and Qt take those for buttons without a meaning.
-const BUTTONS: [(MouseButton, u32); 5] = [
-    (MouseButton::Left, 0x110),
-    (MouseButton::Right, 0x111),
-    (MouseButton::Middle, 0x112),
-    (MouseButton::Back, 0x113),
-    (MouseButton::Forward, 0x114),
-];
-
 impl Chromium {
-    /// A window of the UI's exists: pages can be shown in it.
-    #[cfg(target_os = "linux")]
-    pub fn attach(&self, id: iced::window::Id, window: &dyn iced::window::Window) {
-        use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
-        let handles = (window.display_handle().map(|h| h.as_raw()), window.window_handle().map(|h| h.as_raw()));
-        if let (Ok(RawDisplayHandle::Wayland(d)), Ok(RawWindowHandle::Wayland(w))) = handles {
-            self.compositor.send(ToCompositor::Attach(id, d.display.as_ptr() as usize, w.surface.as_ptr() as usize));
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    pub fn attach(&self, id: iced::window::Id, window: &dyn iced::window::Window) {
-        use raw_window_handle::RawWindowHandle;
-        if let Ok(RawWindowHandle::AppKit(w)) = window.window_handle().map(|h| h.as_raw()) {
-            self.compositor.send(ToCompositor::Attach(id, 0, w.ns_view.as_ptr() as usize));
-        }
-    }
-
-    #[cfg(windows)]
-    pub fn attach(&self, id: iced::window::Id, window: &dyn iced::window::Window) {
-        use raw_window_handle::RawWindowHandle;
-        if let Ok(RawWindowHandle::Win32(w)) = window.window_handle().map(|h| h.as_raw()) {
-            crate::windows::fill(w.hwnd.get());
-            self.compositor.send(ToCompositor::Attach(id, 0, w.hwnd.get() as usize));
-        }
-    }
-
-    /// The UI wants the keyboard: the page's window has it otherwise.
-    #[cfg(not(target_os = "linux"))]
-    pub fn keys_to_ui(&self, id: iced::window::Id) {
-        self.compositor.send(ToCompositor::KeysToUi(id));
-    }
-
-    /// A shortcut pressed on the page has been carried out, and the page is still the one in use.
-    #[cfg(windows)]
-    pub fn keys_to_page(&self, id: iced::window::Id) {
-        self.compositor.send(ToCompositor::KeysToPage(id));
-    }
-
-    /// The layer a helper process draws this page on, or its window there.
-    #[cfg(not(target_os = "linux"))]
-    pub fn layer(&self, view: ViewId, context: u32) {
-        self.compositor.send(ToCompositor::Layer(view, context));
-    }
-
-    /// A page of a helper's was pressed, in its own window.
-    #[cfg(windows)]
-    pub fn pressed(&self, view: ViewId) {
-        self.compositor.send(ToCompositor::Pressed(view));
-    }
-
-    /// Where the page area begins in the window, in pixels.
-    pub fn place(&self, id: iced::window::Id, x: i32, y: i32) {
-        self.compositor.send(ToCompositor::Place(id, x, y));
-    }
-
-    /// The scale of the monitor the window is on.
-    #[cfg(target_os = "linux")]
-    pub fn scale(&self, id: iced::window::Id, scale: f32) {
-        self.compositor.send(ToCompositor::Scale(id, scale as f64));
-    }
-
-    /// This window has something to ask: to the front with it, if the desktop allows.
-    pub fn activate(&self, id: iced::window::Id) {
-        self.compositor.send(ToCompositor::Activate(id));
-    }
-
-    /// The desktop gave this window the keyboard: its page gets it.
-    pub fn focused(&self, id: iced::window::Id) {
-        self.compositor.send(ToCompositor::Focus(id));
-    }
-
     /// Closing has been decided: a browser started from here on waits for this one to end, instead of
     /// handing it addresses that nobody would see.
+    #[cfg(not(target_os = "linux"))]
     pub fn closing(&self) {
         if let Some(lock) = self.lock.lock().unwrap().as_mut() {
             lock.closing();
         }
     }
 
-    /// Whether the window shows something of its own over the page area. Takes effect together with
-    /// its next frame.
-    pub fn beneath(&self, id: iced::window::Id, beneath: bool) {
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.compositor.send(ToCompositor::Beneath(id, beneath, tx));
-        let _ = rx.recv_timeout(Duration::from_millis(100));
-    }
-
-    /// Whether the window shows a page, or one of the browser's own. Takes effect together with its next frame.
-    #[cfg(target_os = "linux")]
-    pub fn page(&self, id: iced::window::Id, page: bool) {
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.compositor.send(ToCompositor::Page(id, page, tx));
-        let _ = rx.recv_timeout(Duration::from_millis(100));
-    }
-
-    /// Must come before a window of the UI's closes; returns once nothing uses it any more.
-    pub fn detach(&self, id: iced::window::Id) {
-        let (tx, rx) = std::sync::mpsc::channel();
-        self.compositor.send(ToCompositor::Detach(id, tx));
-        #[cfg(windows)]
-        compositor::wait(rx, Duration::from_secs(2));
-        #[cfg(not(windows))]
-        let _ = rx.recv_timeout(Duration::from_secs(2));
-    }
-
     pub fn cancel_download(&self, id: u64) {
         self.shared.cancel_download(id);
     }
 
+    #[cfg(not(target_os = "linux"))]
     pub fn set_events(&self, events: mpsc::UnboundedSender<(ViewId, Event)>) {
         *self.shared.events.lock().unwrap() = Some(events);
         // Not before: what is sent while nobody listens is lost.
         extensions::watch(self.shared.clone());
     }
 
-    /// The name of our compositor, for engines in helper processes.
-    pub fn socket(&self) -> &str {
-        &self.compositor.socket
-    }
-
-    /// A helper's view is gone.
-    pub fn forget(&self, view: ViewId) {
-        self.compositor.send(ToCompositor::Forget(view));
-    }
-
-    /// See `ToCompositor::Whole` and `ToCompositor::Small`.
-    #[cfg(target_os = "linux")]
-    pub fn drawn(&self, view: ViewId, whole: bool) {
-        self.compositor.send(if whole { ToCompositor::Whole(view) } else { ToCompositor::Small(view) });
-    }
-
-    /// The part of a command that our compositor carries out, for the pages of any engine; `true` if
-    /// there is nothing left to do.
-    pub fn compose(&self, view: ViewId, command: &Command) -> bool {
-        let comp = |m| self.compositor.send(m);
-        match command {
-            Command::Resize { width, height } => {
-                LAST_SIZE.store((*width as u64) << 32 | *height as u64, std::sync::atomic::Ordering::Relaxed);
-                comp(ToCompositor::Size(view, *width, *height))
-            }
-            Command::Visible(Some(window)) => comp(ToCompositor::Shown(*window, view)),
-            Command::Visible(None) => {
-                comp(ToCompositor::Dismiss(view));
-                #[cfg(target_os = "linux")]
-                comp(ToCompositor::Hidden(view));
-            }
-            Command::DismissPopups => comp(ToCompositor::Dismiss(view)),
-            Command::Input(input) => {
-                comp(match *input {
-                    Input::MouseMove { x, y } => ToCompositor::Motion(view, x as f64, y as f64),
-                    Input::MouseButton { x, y, button, pressed } => {
-                        comp(ToCompositor::Motion(view, x as f64, y as f64));
-                        let code = BUTTONS.iter().find(|b| std::mem::discriminant(&b.0) == std::mem::discriminant(&button)).map(|b| b.1).unwrap_or(0x110);
-                        ToCompositor::Button(view, code, pressed)
-                    }
-                    Input::Wheel { x, y, dx, dy } => {
-                        comp(ToCompositor::Motion(view, x as f64, y as f64));
-                        ToCompositor::Wheel(dx as f64, dy as f64)
-                    }
-                    Input::MouseLeave => ToCompositor::Leave,
-                    Input::Key { code, pressed } => ToCompositor::Key(view, code, pressed),
-                });
-            }
-            _ => return false,
+    /// The page is on screen: it comes back if it has given its memory back.
+    fn wake(&self, view: ViewId) {
+        let mut views = self.shared.views.lock().unwrap();
+        let asleep = views.get_mut(&view).and_then(|v| std::mem::take(&mut v.asleep).then(|| v.browser.clone())?);
+        drop(views);
+        if let Some(browser) = asleep {
+            on_ui(move || {
+                patched(&browser, "Nivium.wake");
+            });
         }
-        true
     }
 
     pub fn send(&self, view: ViewId, command: Command) {
         let comp = |m| self.compositor.send(m);
-        if let Command::Visible(Some(_)) = &command {
-            let mut views = self.shared.views.lock().unwrap();
-            let asleep = views.get_mut(&view).and_then(|v| std::mem::take(&mut v.asleep).then(|| v.browser.clone())?);
-            drop(views);
-            if let Some(browser) = asleep {
-                on_ui(move || {
-                    patched(&browser, "Nivium.wake");
-                });
+        // (On Linux the browser has seen to these.)
+        #[cfg(not(target_os = "linux"))]
+        {
+            if let Command::Visible(Some(_)) = &command {
+                self.wake(view);
             }
-        }
-        if self.compose(view, &command) {
-            return;
+            if self.compose(view, &command) {
+                return;
+            }
         }
         // Commands that do not need the page itself.
         match &command {
@@ -1927,7 +1678,6 @@ impl Chromium {
                 v.created = true;
                 let (url, private) = (url.clone(), v.private);
                 drop(views);
-                comp(ToCompositor::Expect(view));
                 create_page(view, url, private, self.shared.clone());
             } else {
                 v.pending.push(command);
@@ -1935,7 +1685,6 @@ impl Chromium {
             return;
         };
         v.awaited |= matches!(command, Command::Navigate(_));
-        let login_frame = v.login_frame.clone();
         let next_find = match &command {
             Command::Find { query, .. } => {
                 let next = std::mem::replace(&mut v.last_find, query.clone()) == *query;
@@ -1999,16 +1748,18 @@ impl Chromium {
                 let shared = self.shared.clone();
                 on_ui(move || shared.still_here(view, Some(browser)));
             }
+            // (On Linux the browser says which login that is.)
+            #[cfg(not(target_os = "linux"))]
             Command::FillLogin(name) => {
-                let origin = browser.main_frame().and_then(|f| crate::passwords::origin(&CefString::from(&f.url()).to_string()));
-                let (Some(frame), Some(origin)) = (login_frame, origin) else { return };
+                let origin = browser.main_frame().and_then(|f| crate::site::origin(&CefString::from(&f.url()).to_string()));
+                let Some(origin) = origin else { return };
                 match name {
                     Some(name) => {
                         let Some(login) = crate::passwords::for_origin(&origin).into_iter().find(|l| l.username == name) else { return };
                         crate::passwords::used(&origin, &name);
-                        logins::send_fill(frame, Some(login.username), login.password);
+                        self.shared.fill_login(view, &origin, Some(login.username), login.password);
                     }
-                    None => logins::send_fill(frame, None, crate::passwords::generate()),
+                    None => self.shared.fill_login(view, &origin, None, crate::passwords::generate()),
                 }
             }
             Command::ExitFullscreen => on_ui(move || {
@@ -2024,11 +1775,13 @@ impl Chromium {
             // The button again while the page shows an extension's popup closes it, as in Chrome: Esc does.
             #[cfg(windows)]
             Command::Extension(_) if compositor::EXTENSION_POPUPS.lock().unwrap().contains(&view) => comp(ToCompositor::Dismiss(view)),
+            #[cfg(target_os = "macos")]
             Command::Extension(_) if compositor::EXTENSION_POPUPS.lock().unwrap().contains(&view) => {
                 comp(ToCompositor::Key(view, 1, true));
                 comp(ToCompositor::Key(view, 1, false));
             }
             Command::Extension(id) => {
+                #[cfg(not(target_os = "linux"))]
                 comp(ToCompositor::Corner(view));
                 extensions::press(browser, id);
             }

@@ -1,23 +1,13 @@
 //! Links that are for other programs (`mailto:`, `tel:`, a meeting's). The engines only say what a page wants
 //! (`Event::Outside`); the user is asked each time, and the browser starts the program.
 
-/// Never for other programs: the browser's and the engines' own, and those that would open a file of the user's.
-const OURS: [&str; 23] = [
-    "http", "https", "ws", "wss", "ftp", "file", "data", "blob", "javascript", "about", "view-source", "chrome", "resource", "moz-extension",
-    "chrome-extension", "chrome-untrusted", "chrome-search", "chrome-error", "devtools", "filesystem", "jar", "moz-icon", "browser",
-];
+pub use crate::site::scheme;
 
 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// A number for a question of the browser's own, which no engine gives to one of its.
 pub fn number() -> u64 {
     u64::MAX - NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
-
-/// The kind of link this is ("mailto"), if it may go to another program.
-pub fn scheme(url: &str) -> Option<String> {
-    let scheme = url::Url::parse(url).ok()?.scheme().to_owned();
-    (!OURS.contains(&scheme.as_str())).then_some(scheme)
 }
 
 /// What to ask before the link is opened: the title, and the button for it; without that, nothing here opens it.

@@ -13,25 +13,13 @@
 //! with `default_public_interface_only` a call did not connect.
 
 use super::{Chromium, Shared, on_ui, with_tab};
+pub use crate::engine::Privacy;
 use crate::engine::{Event, ViewId};
 use crate::site::{is_local, site};
 use cef::*;
 use std::sync::Mutex;
+#[cfg(not(target_os = "linux"))]
 use std::sync::atomic::{AtomicBool, Ordering};
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Privacy {
-    /// Cookies and storage of other sites embedded in a page are blocked,
-    pub block_cookies: bool,
-    /// except on pages of these sites (as in `site::site`).
-    pub allowed: Vec<String>,
-    pub https_only: bool,
-    pub resist_fingerprinting: bool,
-    /// Sites (as above) that get the true values.
-    pub fingerprinting_allowed: Vec<String>,
-    /// Not privacy, but a profile's setting like the others: pages, menus and dialogs are dark.
-    pub dark: bool,
-}
 
 /// The user's search engine, for the page's menu.
 static SEARCH: Mutex<String> = Mutex::new(String::new());
@@ -45,9 +33,11 @@ pub fn search_name() -> String {
 }
 
 const RESIST: &str = "cef.fingerprint_protection";
+#[cfg(not(target_os = "linux"))]
 static CAN_RESIST: AtomicBool = AtomicBool::new(false);
 
 /// Whether this CEF has the protection. Known once Chromium runs.
+#[cfg(not(target_os = "linux"))]
 pub fn can_resist_fingerprinting() -> bool {
     CAN_RESIST.load(Ordering::Relaxed)
 }
@@ -55,7 +45,18 @@ pub fn can_resist_fingerprinting() -> bool {
 /// Sites the user opens without encryption, with all below them, until the browser closes.
 static PLAIN: Mutex<Vec<String>> = Mutex::new(vec![]);
 
-static WANTED: Mutex<Privacy> = Mutex::new(Privacy { block_cookies: true, allowed: vec![], https_only: true, resist_fingerprinting: true, fingerprinting_allowed: vec![], dark: false });
+static WANTED: Mutex<Privacy> = Mutex::new(Privacy::FIRST);
+
+/// Before Chromium runs: what [`apply`] is to do once it does.
+#[cfg(target_os = "linux")]
+pub fn want(wanted: Privacy) {
+    *WANTED.lock().unwrap() = wanted;
+}
+
+/// Whether this CEF has the protection.
+pub fn resists(context: &RequestContext) -> bool {
+    context.has_preference(Some(&RESIST.into())) == 1
+}
 
 /// On CEF's UI thread, before the first page of a profile loads.
 pub fn apply(context: &RequestContext) {
@@ -63,7 +64,8 @@ pub fn apply(context: &RequestContext) {
     let exceptions: serde_json::Map<_, _> =
         wanted.allowed.iter().map(|site| (format!("*,[*.]{site}"), serde_json::json!({ "setting": 1 }))).collect();
     context.set_chrome_color_scheme(if wanted.dark { ColorVariant::DARK } else { ColorVariant::LIGHT }, 0);
-    let resists = context.has_preference(Some(&RESIST.into())) == 1;
+    let resists = resists(context);
+    #[cfg(not(target_os = "linux"))]
     CAN_RESIST.store(resists, Ordering::Relaxed);
     let resist = [(RESIST, serde_json::json!(wanted.resist_fingerprinting)), ("cef.fingerprint_exceptions", serde_json::json!(wanted.fingerprinting_allowed))];
     for (name, value) in [

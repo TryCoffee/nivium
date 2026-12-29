@@ -1,21 +1,22 @@
 //! How a page's connection is protected, and by whose certificate, for the lock in the address bar.
 
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use x509_parser::prelude::*;
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Connection {
     /// "TLS 1.3".
     pub protocol: String,
     /// What is wrong with the certificate: the page was opened all the same.
-    pub problem: Option<&'static str>,
+    pub problem: Option<String>,
     /// Parts of the page came without encryption.
     pub mixed: bool,
     /// The site's own first, then who vouches for whom.
     pub chain: Vec<Certificate>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Certificate {
     pub name: String,
     pub organization: Option<String>,
@@ -35,7 +36,7 @@ pub struct Certificate {
 impl Connection {
     /// `chain`: as the server sent it (DER). What cannot be read is left out.
     pub fn new(protocol: String, problem: Option<&'static str>, mixed: bool, chain: impl IntoIterator<Item = Vec<u8>>) -> Self {
-        Self { protocol, problem, mixed, chain: chain.into_iter().filter_map(|c| read(&c)).collect() }
+        Self { protocol, problem: problem.map(str::to_owned), mixed, chain: chain.into_iter().filter_map(|c| read(&c)).collect() }
     }
 
     pub fn is_fine(&self) -> bool {

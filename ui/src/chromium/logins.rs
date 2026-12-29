@@ -3,8 +3,12 @@
 //! saved logins never reach the page before that.
 
 use super::Shared;
+#[cfg(target_os = "linux")]
+use super::wire::FromChromium;
 use crate::engine::{Event, ViewId};
+#[cfg(not(target_os = "linux"))]
 use crate::passwords;
+use crate::site::origin;
 use cef::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -89,21 +93,29 @@ pub fn answer(shared: &Shared, view: ViewId, browser: &Browser, frame: &Frame, m
     let [url, kind, data] = [0, 1, 2].map(|i| string(&args.string(i)));
     // Only what the tab shows, and only from its main frame (`install`).
     let shown = browser.main_frame().map(|f| string(&f.url())).unwrap_or_default();
-    let Some(origin) = passwords::origin(&url).filter(|o| passwords::origin(&shown).as_ref() == Some(o)) else { return true };
+    let Some(origin) = origin(&url).filter(|o| origin(&shown).as_ref() == Some(o)) else { return true };
     let data: serde_json::Value = serde_json::from_str(&data).unwrap_or_default();
     match kind.as_str() {
         "focus" => {
             let Some(at) = data["at"].as_array().and_then(|a| a.iter().map(|v| v.as_i64().map(|v| v as i32)).collect::<Option<Vec<_>>>()) else { return true };
-            let names = passwords::names(&origin, data["typed"].as_str().unwrap_or_default());
+            let typed = data["typed"].as_str().unwrap_or_default();
             let fresh = data["fresh"].as_bool().unwrap_or(false);
             if let Some(v) = shared.views.lock().unwrap().get_mut(&view) {
                 v.login_frame = Some(frame.clone());
             }
-            shared.send(view, Event::LoginField { origin, at: [at[0], at[1], at[2], at[3]], names, fresh });
+            let at = [at[0], at[1], at[2], at[3]];
+            // There the browser keeps them to itself, until one is picked.
+            #[cfg(target_os = "linux")]
+            super::far::tell(FromChromium::LoginField { view, origin, at, typed: typed.to_owned(), fresh });
+            #[cfg(not(target_os = "linux"))]
+            shared.send(view, Event::LoginField { names: passwords::names(&origin, typed), origin, at, fresh });
         }
         "blur" => shared.send(view, Event::LoginFieldGone),
         "sent" => {
             let (username, password) = (data["username"].as_str().unwrap_or_default().to_owned(), data["password"].as_str().unwrap_or_default().to_owned());
+            #[cfg(target_os = "linux")]
+            super::far::tell(FromChromium::LoginSent { view, origin, username, password });
+            #[cfg(not(target_os = "linux"))]
             if let Some(update) = passwords::news(&origin, &username, &password) {
                 shared.send(view, Event::LoginSent { origin, username, password, update });
             }
@@ -113,8 +125,23 @@ pub fn answer(shared: &Shared, view: ViewId, browser: &Browser, frame: &Frame, m
     true
 }
 
-/// Fills the login with this name, or (no name) a new password, where the field had the keyboard.
-pub fn send_fill(frame: Frame, username: Option<String>, password: String) {
+impl Shared {
+    /// Fills the login with this name, or (no name) a new password, where the field had the keyboard; if the page is still one of
+    /// `origin`.
+    pub fn fill_login(&self, view: ViewId, origin: &str, username: Option<String>, password: String) {
+        let (browser, frame) = {
+            let views = self.views.lock().unwrap();
+            let Some(view) = views.get(&view) else { return };
+            (view.browser.clone(), view.login_frame.clone())
+        };
+        let shown = browser.and_then(|b| b.main_frame()).and_then(|f| self::origin(&string(&f.url())));
+        if let Some(frame) = frame.filter(|_| shown.as_deref() == Some(origin)) {
+            send_fill(frame, username, password);
+        }
+    }
+}
+
+fn send_fill(frame: Frame, username: Option<String>, password: String) {
     let Some(mut message) = process_message_create(Some(&FILL.into())) else { return };
     if let Some(args) = message.argument_list() {
         match &username {

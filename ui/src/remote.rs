@@ -9,11 +9,11 @@
 pub mod protocol;
 
 use crate::downloads::{Download, State};
-use crate::engine::{Answer, Ask, Command, DialogKind, EngineKind, Event, Extension, ExtensionButton, ExtensionIcon, ExtensionMore, Manage, MenuItem, PageKey, Permission, ViewId};
+use crate::engine::{Answer, Ask, Command, DialogKind, EngineKind, Event, Extension, ExtensionButton, ExtensionIcon, ExtensionMore, MenuItem, PageKey, Permission, ViewId};
 use crate::passwords;
 use crate::pick::{self, Kind, Wanted};
 use iced::futures::channel::mpsc;
-use protocol::{FromHelper, Printout, ToHelper, Wish};
+use protocol::{FromHelper, Manage, Printout, ToHelper, Wish};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -48,7 +48,7 @@ pub fn program(engine: EngineKind) -> Option<PathBuf> {
 
 /// Where an engine keeps its data.
 pub fn data_dir(engine: EngineKind) -> PathBuf {
-    crate::chromium::data_dir().with_file_name(engine.name().to_lowercase())
+    crate::profile::data_dir().with_file_name(engine.name().to_lowercase())
 }
 
 /// What every helper must know about the settings.
@@ -151,7 +151,7 @@ impl Folders {
         // Short: Ladybird puts sockets below it, whose whole path may have 107 bytes.
         let name = format!("nivium-{}-{n}", std::process::id());
         let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-        let folders = Self { temp: runtime.join(&name), uploads: crate::chromium::data_dir().with_file_name("uploads").join(&name) };
+        let folders = Self { temp: runtime.join(&name), uploads: crate::profile::data_dir().with_file_name("uploads").join(&name) };
         let make = |path: &PathBuf| {
             std::fs::create_dir_all(path.parent().unwrap())?;
             if n == 0 {
@@ -251,7 +251,7 @@ impl Helper {
     fn start(engine: EngineKind, private: bool, rules: &Rules, events: mpsc::UnboundedSender<(ViewId, Event)>) -> Result<Self, String> {
         let program = program(engine).ok_or_else(|| format!("{} is not installed", engine.name()))?;
         let chromium = crate::chromium::get().ok_or("pages cannot be shown here")?;
-        let lists = crate::chromium::data_dir().with_file_name("filters");
+        let lists = crate::profile::data_dir().with_file_name("filters");
         let folders = Folders::new().map_err(|e| e.to_string())?;
         // Locked in on the way (`confined.rs`).
         #[cfg(target_os = "linux")]
@@ -513,7 +513,7 @@ fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe
                 "running" => State::Running,
                 "done" => State::Done,
                 "cancelled" => State::Cancelled,
-                _ => State::Failed("the download did not finish"),
+                _ => State::Failed("the download did not finish".into()),
             };
             let id = number(id);
             // Of no tab: it also goes on after its tab is closed.
@@ -636,7 +636,7 @@ fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe
                 let size = made.recv().unwrap_or(false).then(|| take_page(&from, &target));
                 match size {
                     Some(Ok(size)) => tell(State::Done, size),
-                    _ => tell(State::Failed("the page could not be saved"), 0),
+                    _ => tell(State::Failed("the page could not be saved".into()), 0),
                 }
                 let _ = std::fs::remove_dir_all(folder);
             });

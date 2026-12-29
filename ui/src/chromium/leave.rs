@@ -166,9 +166,6 @@ impl Chromium {
 
     /// Which pages may object to being closed, with those of the `others`: the answer is [`Event::WouldAsk`].
     pub fn who_asks(&self, others: Vec<ViewId>) {
-        if !is_up() {
-            return self.shared.send(ViewId(0), Event::WouldAsk(others));
-        }
         let shared = self.shared.clone();
         on_ui(move || {
             let pages: Vec<_> = shared.views.lock().unwrap().iter().filter(|(_, v)| !v.closing).filter_map(|(id, v)| Some((*id, v.browser.clone()?))).collect();

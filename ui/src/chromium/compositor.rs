@@ -1,4 +1,4 @@
-//! Our own small Wayland compositor, on its own thread. Chromium (in this process, Ozone Wayland)
+//! Our own small Wayland compositor, on its own thread. Chromium (a program beside this one, Ozone Wayland)
 //! connects to it instead of the desktop: each tab is one Chromium window (an xdg_toplevel whose
 //! app id is "browser-view-N"). Committed DMA-BUFs go on to the desktop (`desktop.rs`), each window of the
 //! UI's showing one page; input from the UI goes back through our own seat.
@@ -47,6 +47,7 @@ use smithay::wayland::socket::ListeningSocketSource;
 use smithay::wayland::viewporter::{ViewportCachedState, ViewporterState};
 use std::collections::{BTreeMap, HashMap};
 use std::os::fd::AsRawFd;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -81,6 +82,8 @@ pub enum ToCompositor {
     /// A page window for `view` is about to be made. Chromium creates them one at a time, in the
     /// order asked, and does not pass our app id on, so windows are matched in that order.
     Expect(ViewId),
+    /// Chromium's program has ended: none of the windows expected of it will come.
+    ChromiumGone,
     /// A window of the UI's exists: its `wl_display` and `wl_surface`.
     Attach(WindowId, usize, usize),
     /// Where the page area begins in the window.
@@ -107,6 +110,9 @@ pub enum ToCompositor {
 }
 
 pub use crate::remote::protocol::APP_ID_PREFIX;
+
+/// The process that is Chromium.
+pub static CHROMIUM: AtomicU32 = AtomicU32::new(0);
 
 /// The pages that show an extension's popup now: its button closes it again (see `Chromium::send`).
 pub static EXTENSION_POPUPS: Mutex<Vec<ViewId>> = Mutex::new(Vec::new());
@@ -314,7 +320,7 @@ pub struct State {
     windows: HashMap<ViewId, Window>,
     /// Toplevels whose view we do not know yet.
     unmapped: Vec<ToplevelSurface>,
-    /// Toplevels that Chromium made, in this process, not matched yet.
+    /// Toplevels that Chromium made, not matched yet.
     ours: Vec<smithay::reexports::wayland_server::backend::ObjectId>,
     /// Views whose window is on its way, oldest first.
     expected: std::collections::VecDeque<ViewId>,
@@ -554,6 +560,11 @@ impl State {
                 self.keep_locks();
             }
             ToCompositor::Expect(view) => self.expected.push_back(view),
+            ToCompositor::ChromiumGone => {
+                self.expected.clear();
+                self.ours.clear();
+                (self.tools_coming, self.corner) = (None, None);
+            }
             ToCompositor::Shown(window, view) => {
                 let before = self.screen(window).view.filter(|v| *v != view);
                 // The questions and bubbles of the tab before wait for it, out of sight.
@@ -614,7 +625,7 @@ impl State {
             }
             ToCompositor::Focus(window) => {
                 self.focused = Some(window);
-                crate::pick::set_window(self.handles.get(&window).cloned());
+                super::window_in_use(self.handles.get(&window).cloned());
                 let screen = self.screen(window);
                 if let Some(view) = screen.view.filter(|_| !screen.away) {
                     self.active = Some(view);
@@ -700,7 +711,7 @@ impl State {
                 self.screens.remove(&window);
                 self.handles.remove(&window);
                 if self.focused.take_if(|f| *f == window).is_some() {
-                    crate::pick::set_window(None);
+                    super::window_in_use(None);
                 }
                 if let Some(d) = &mut self.desktop {
                     d.detach(window);
@@ -927,7 +938,7 @@ impl State {
     /// How other programs may refer to a window of the UI's.
     pub fn exported(&mut self, window: WindowId, handle: String) {
         if self.focused.is_none_or(|f| f == window) {
-            crate::pick::set_window(Some(handle.clone()));
+            super::window_in_use(Some(handle.clone()));
         }
         self.handles.insert(window, handle);
     }
@@ -1405,8 +1416,8 @@ impl XdgShellHandler for State {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
-        // CEF is in our own process. Engines in helpers name their windows (see `commit`).
-        let ours = surface.wl_surface().client().and_then(|c| c.get_credentials(&self.dh).ok()).is_some_and(|c| c.pid as u32 == std::process::id());
+        // Which windows are Chromium's. The other engines name theirs (see `commit`).
+        let ours = surface.wl_surface().client().and_then(|c| c.get_credentials(&self.dh).ok()).is_some_and(|c| c.pid as u32 == CHROMIUM.load(Ordering::Relaxed));
         if ours {
             self.ours.push(surface.wl_surface().id());
         }

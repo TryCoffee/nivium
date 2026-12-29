@@ -131,7 +131,7 @@ impl State {
 }
 
 fn file(name: &str) -> PathBuf {
-    crate::chromium::data_dir().with_file_name(name)
+    crate::profile::data_dir().with_file_name(name)
 }
 
 /// The state last in common with the server, by the part's name.

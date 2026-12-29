@@ -498,7 +498,7 @@ mod tests {
         f.requests.push(format!("{} {part}", r.method));
         let at = f.parts.get(&part).map_or(0, |p| p.0);
         let seen = r.headers.iter().find(|h| h.0 == "If-Match").map(|h| h.1.trim_matches('"').parse::<u64>().unwrap());
-        let (status, etag, body) = match (r.method, seen) {
+        let (status, etag, body) = match (r.method.as_str(), seen) {
             ("GET", _) if at == 0 => (404, 0, vec![]),
             ("GET", _) => (200, at, f.parts[&part].1.clone()),
             ("PUT", Some(seen)) if seen == at => {

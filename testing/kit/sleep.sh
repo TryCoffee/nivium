@@ -3,7 +3,7 @@
 # (sleep_after: here three seconds). What must not sleep, and that a page comes back where it was. Page: pages/nap.html.
 # usage: [WORK=dir] [B=browser] [JOBS=n] sleep.sh. Exit code: how many failed.
 . "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"
-sleep_jobs="shown_again gk_shown_again nap gk_nap nap_not gk_nap_not nap_load gk_nap_load late gk_late nap_never gk_ends gk_stays"
+sleep_jobs="shown_again gk_shown_again nap gk_nap nap_not gk_nap_not nap_load gk_nap_load late gk_late nap_never gk_ends gk_stays cr_ends cr_quick cr_dies"
 bye="ctrl 16; gone 8"
 # nap_tab NAME: a command that loads the page of that name in a new tab.
 nap_tab() { echo "ctrl 20; wait 400; type ${U#http://}/nap.html?$1; key 28; until 15 ^nap $1 there; wait 300"; }
@@ -57,6 +57,33 @@ gk_stays() {   # with memory enough it stays for a tab that sleeps, as it would 
   go a nap "until 20 ^nap A there; ctrl 20; wait 400; type 127.0.0.1:$PORT/nap.html?C; key 28; until 15 ^nap C there; wait 10000; $(mark asleep); $(geckos one); wait 1500; $(mark still); ctrl 15; until 15 2x ^nap A there; key 32; until 5 ^nap A key d; wait 500; ctrl 17; wait 5000; $(geckos two); wait 11000; $(geckos three); $bye" "$U/nap.html?A"
   check "Gecko stays for a tab that sleeps, and for a download after its last tab has been closed; then it ends" "$(alive A asleep still) $(gecko_says) $(stat -c %s "$WORK/downloads/"* | paste -sd' ')" "no runs runs gone 40000000"
 }
+# chromiums NAME: as geckos, for Chromium's own program (engines/chromium).
+chromiums() { printf 'n=0; for e in /proc/[0-9]*/environ; do p=${e//[!0-9]/}; tr "\\0" "\\n" 2>/dev/null < $e | grep -qxF "XDG_DATA_HOME=%s" && grep -q browser-chromium /proc/$p/cmdline && n=$((n + 1)); done; echo "chromiums %s $n" >> "%s"\n' "$WORK/data-a" "$1" "$WORK/log" > "$WORK/chromiums-$1"; echo "do @/chromiums-$1"; }
+chromium_says() { grep -a ^chromiums "$WORK/log" | awk '{print ($3 > 0 ? "runs" : "gone")}' | paste -sd' '; }
+CR_SOME="https_only = false\ndefault_engine = \"Gecko\"\nsleep_after = 0.05\n[site_engines]\n\"127.0.0.1\" = \"Chromium\"\n"
+cr_tab() { echo "ctrl 20; wait 400; type 127.0.0.1:$PORT/nap.html?$1; key 28; until 15 ^nap $1 there"; }
+cr_ends() {   # Chromium starts for its first tab and ends after its last, but not before a download has arrived; what sites kept is there the next time
+  config nap "$CR_SOME"
+  go a nap "until 20 ^nap A there; $(chromiums none); $(cr_tab B); $(chromiums one); key 32; until 5 ^nap B key d; wait 500; ctrl 17; wait 5000; $(chromiums loads); wait 11000; $(chromiums over); $(mark again); $(cr_tab C); $(chromiums again); $(mark end); $bye" "$U/nap.html?A"
+  check "Chromium runs for its tabs and their downloads only, and starts again" "$(chromium_says) $(stat -c %s "$WORK/downloads/"* | paste -sd' ')" "gone runs runs gone runs 40000000"
+  check "Chromium keeps what a site put there" "$(between again end | grep -a '^nap C stays')" "nap C stays B"
+}
+cr_quick() {   # a new tab at any moment while it ends: it opens, in this Chromium or the next
+  config nap "$CR_SOME"; local i steps=
+  # Three seconds after the last tab it is told to end, which takes it some tenths of a second.
+  for i in 2700 2900 3000 3100 3200 3300 3500; do steps+="ctrl 17; wait $i; ctrl 20; wait 100; type 127.0.0.1:$PORT/nap.html?q$i; key 28; until 15 ^nap q$i there; "; done
+  go a nap "until 20 ^nap A there; $(cr_tab B); $steps $bye" "$U/nap.html?A"
+  check "A tab opened while Chromium ends" "$(grep -ac '^nap q[0-9]* there, at the top, 1 pages, kept q[0-9]*, field empty' "$WORK/log")" 7
+}
+cr_dies() {   # Chromium's program is killed: its tabs say so and come back, the others notice nothing
+  config nap "${CR_SOME/0.05/5}"
+  printf 'for e in /proc/[0-9]*/environ; do p=${e//[!0-9]/}; tr "\\0" "\\n" 2>/dev/null < $e | grep -qxF "XDG_DATA_HOME=%s" && grep -q browser-chromium /proc/$p/cmdline && ! grep -q -- --type= /proc/$p/cmdline && kill -9 $p; done; true\n' "$WORK/data-a" > "$WORK/kill"
+  go a nap "until 20 ^nap A there; $(cr_tab B); key 32; until 5 ^nap B key d; wait 1000; $(mark kill); do @/kill; wait 2000; shot @/dead.raw; $(mark dead); wait 1500; $(chromiums dead); $(mark reload); key 63; until 15 2x ^nap B there; wait 500; shot @/back.raw; $(mark back); wait 1500; $(chromiums back); ctrl 15; wait 600; key 23; type hello; $(mark end); $bye" "$U/nap.html?A"
+  check "Chromium killed: its tab says so" "$(python3 "$K/screen.py" text "$WORK/dead.raw" 0 300 2560 700 | grep -c 'Chromium has stopped')" 1
+  check "Chromium killed: Gecko's tab goes on, and nothing of Chromium is left" "$(alive A dead reload) $(alive B dead reload) $(chromium_says)" "yes no gone runs"
+  check "Chromium killed: Reload brings the tab back, with what the site kept" "$(between reload end | grep -a '^nap B stays') $(alive B back end)" "nap B stays B yes"
+  check "Chromium killed: a file that did not arrive is not kept" "$(command ls -A "$WORK/downloads" | wc -l)" 0
+}
 nap_never() {   # switched off
   nap_config Gecko 0
   go a nap "until 20 ^nap A there; $(nap_tab C); wait 8000; $(mark asleep); wait 2000; $(mark still); $bye" "$U/nap.html?A"
@@ -74,6 +101,6 @@ late_in() {   # after a restart only the tab on screen loads, the same one as be
 }
 late() { late_in Chromium; }; gk_late() { late_in Gecko; }
 sleep_sheet() { sheet 1100 nap/asleep nap/woken gk_nap/asleep gk_nap/woken nap_not/awake late/late; mv "$WORK/sheet.png" "$WORK/sleep.png"; echo "Look at $WORK/sleep.png: Chromium: a tab asleep (fainter mark), awake; Gecko: the same; pages that stay awake; after a restart."; }
-long="gk_ends gk_stays nap_not gk_nap_not late gk_late $long"
+long="cr_ends cr_quick cr_dies gk_ends gk_stays nap_not gk_nap_not late gk_late $long"
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 together $sleep_jobs; sleep_sheet; echo "$fails failed."; exit "$fails"

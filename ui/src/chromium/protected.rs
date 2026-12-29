@@ -1,6 +1,6 @@
 //! Protected video and music in Chromium's pages. It needs Widevine, a closed program by Google. Linux: once the user has
 //! let the first site, Chromium gets the copy that Gecko has downloaded (`engines/gecko/app/content/protected.sys.mjs`),
-//! and loads it when the browser starts the next time. Elsewhere Widevine wants the browser to be signed by Google, which
+//! and loads it when it starts the next time (`widevine.rs`). Elsewhere Widevine wants the browser to be signed by Google, which
 //! ours is not: there the browser offers a Gecko tab. Either way `protected.js` keeps each site waiting until it is known
 //! whether the user has let it. Chromium has no such setting on Linux, so the answers are kept here.
 
@@ -111,7 +111,7 @@ pub fn told(frame: &Frame, message: &ProcessMessage) -> bool {
 
 /// The user's switch.
 static ON: AtomicBool = AtomicBool::new(false);
-/// Chromium has had Widevine since the browser started.
+/// Chromium has had Widevine since it started.
 static LOADED: AtomicBool = AtomicBool::new(false);
 static SITES: LazyLock<Mutex<Sites>> = LazyLock::new(|| Mutex::new(Sites { kept: read(), private: BTreeMap::new() }));
 
@@ -155,17 +155,21 @@ pub fn loaded() -> bool {
     LOADED.load(Relaxed)
 }
 
-/// The user's switch. Off: what Chromium has of Widevine goes.
+/// The user's switch. (On Linux what Chromium has of Widevine then goes: see `near.rs`.)
 pub fn allow(on: bool) {
     if ON.swap(on, Relaxed) && !on {
         LOADED.store(false, Relaxed);
-        #[cfg(target_os = "linux")]
-        module::remove();
     }
 }
 
+/// Chromium has found Widevine at its start.
+#[cfg(target_os = "linux")]
+pub fn has_it() {
+    LOADED.store(true, Relaxed);
+}
+
 /// A message from a page; `false` if it is not for this module.
-pub fn answer(shared: &Shared, view: ViewId, browser: &Browser, frame: &Frame, message: &ProcessMessage) -> bool {
+pub(super) fn answer(shared: &Shared, view: ViewId, browser: &Browser, frame: &Frame, message: &ProcessMessage) -> bool {
     if string(&message.name()) != ASKED {
         return false;
     }
@@ -189,79 +193,6 @@ pub fn answer(shared: &Shared, view: ViewId, browser: &Browser, frame: &Frame, m
         shared.send(view, Event::Protected { clicked: args.bool(1) == 1, allowed: let_in.is_some(), plays: may });
     }
     true
-}
-
-/// Chromium's copy of Widevine. It looks for it when it starts, in a folder that its own downloads would use (those are
-/// off): a file there says where the newest version lies.
-#[cfg(target_os = "linux")]
-pub mod module {
-    use super::*;
-    use std::path::{Path, PathBuf};
-    use std::time::Duration;
-
-    const WHERE: &str = "latest-component-updated-widevine-cdm";
-
-    fn root() -> PathBuf {
-        data_dir().join("WidevineCdm")
-    }
-
-    pub fn remove() {
-        let _ = std::fs::remove_dir_all(root());
-    }
-
-    /// Before Chromium starts: what it has is what Gecko has, or nothing.
-    pub fn prepare() {
-        let root = root();
-        if !root.exists() {
-            return;
-        }
-        let on = crate::settings::Settings::load().drm == crate::settings::Drm::Ask;
-        match linked(false).filter(|_| on) {
-            Some(newest) => {
-                for old in std::fs::read_dir(&root).into_iter().flatten().flatten().map(|e| e.path()) {
-                    if old.is_dir() && old != newest {
-                        let _ = std::fs::remove_dir_all(old);
-                    }
-                }
-                LOADED.store(true, Relaxed);
-            }
-            None => remove(),
-        }
-    }
-
-    /// Gives Chromium what Gecko has just looked up, for the next start; where it is now.
-    pub fn place() -> Option<PathBuf> {
-        linked(true)
-    }
-
-    fn linked(looked_up: bool) -> Option<PathBuf> {
-        let from = crate::remote::widevine(crate::engine::EngineKind::Gecko)?;
-        let to = root().join(from.file_name()?);
-        put(&from, &to, looked_up).inspect_err(|e| eprintln!("Widevine for Chromium: {e}")).ok()?;
-        Some(to)
-    }
-
-    fn put(from: &Path, to: &Path, looked_up: bool) -> std::io::Result<()> {
-        let inside = "_platform_specific/linux_x64";
-        std::fs::create_dir_all(to.join(inside))?;
-        // The manifest last: with it, the version is whole.
-        for (name, folder) in [("LICENSE", ""), ("libwidevinecdm.so", inside), ("manifest.json", "")] {
-            let (from, to) = (from.join(name), to.join(folder).join(name));
-            // The same file twice takes no more room.
-            if !to.exists() && std::fs::hard_link(&from, &to).is_err() {
-                std::fs::copy(&from, &to)?;
-            }
-        }
-        // Its age is that of the last look for a newer one (`is_old`): a start alone does not change it.
-        let (place, text) = (root().join(WHERE), serde_json::json!({ "Path": to }).to_string());
-        if looked_up || std::fs::read_to_string(&place).ok().as_ref() != Some(&text) { std::fs::write(place, text) } else { Ok(()) }
-    }
-
-    /// Whether to look for a newer one: Gecko does so by itself, but only while it has a tab.
-    pub fn is_old() -> bool {
-        let checked = root().join(WHERE).metadata().and_then(|m| m.modified()).ok();
-        checked.and_then(|t| t.elapsed().ok()).is_some_and(|age| age > Duration::from_secs(86_400))
-    }
 }
 
 fn string(s: &CefStringUserfree) -> String {

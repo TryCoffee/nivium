@@ -54,8 +54,9 @@ at_rest() {
 import hashlib,json,os,sys
 print(json.dumps({"extensions":{"pinned_extensions":["".join(chr(97+int(c,16)) for c in hashlib.sha256(os.path.realpath(p).encode()).hexdigest()[:32]) for p in sys.argv[1].split(",")]}}))' "$ext" > "$home/Preferences"
   cat > "$WORK/load" <<C
-t=\$(grep -l '^CrBrowserMain' /proc/\$(cat '$WORK/pid')/task/*/stat /proc/\$(cat '$WORK/pid')/task/*/comm | cut -d/ -f5 | head -1)
-s() { sed 's/.*) //' /proc/\$(cat '$WORK/pid')/task/\$t/stat | awk '{print \$12+\$13}'; }
+p=\$(pgrep -P "\$(cat '$WORK/pid')" -x browser-chromiu)
+t=\$(grep -l '^CrBrowserMain' /proc/\$p/task/*/comm | cut -d/ -f5 | head -1)
+s() { sed 's/.*) //' /proc/\$p/task/\$t/stat | awk '{print \$12+\$13}'; }
 a=\$(s); sleep 2; b=\$(s); echo \$(((b - a) / 2)) >> '$WORK/loads'
 C
   go r plain "until 15 daily loaded; wait 3500; do @/load; wait 2300; ctrl 20; wait 1500; do @/load; wait 2300" $U/daily.html --load-extension="$ext"

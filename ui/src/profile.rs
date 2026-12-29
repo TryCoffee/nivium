@@ -9,6 +9,27 @@ use std::io::{self, ErrorKind, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// Chromium's data. Next to it: that of the other engines, and the browser's own.
+#[cfg(target_os = "macos")]
+pub fn data_dir() -> PathBuf {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    home.join("Library/Application Support").join(crate::ID).join("chromium")
+}
+
+#[cfg(target_os = "linux")]
+pub fn data_dir() -> PathBuf {
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+        .unwrap_or_else(std::env::temp_dir);
+    base.join(crate::ID).join("chromium")
+}
+
+#[cfg(windows)]
+pub fn data_dir() -> PathBuf {
+    crate::windows::folder().join("chromium")
+}
+
 /// What survives clearing: says nothing about the user, and would be downloaded again each time.
 const KEEP: [&str; 1] = ["Dictionaries"];
 

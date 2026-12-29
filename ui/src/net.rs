@@ -1,9 +1,11 @@
-//! Small requests of the browser's own (filter lists, whether there is an update, the sync server) while Chromium does not
-//! run (`chromium/life.rs`), so that it need not start for them. Linux only. Not through Gecko, which could then tell the
-//! browser what it likes. Where the desktop has a proxy, Chromium does it after all: it knows every kind of them.
+//! Requests of the browser's own (filter lists, whether there is an update, that update, the sync server), so that Chromium
+//! need not run for them. Linux only. Not through Gecko, which could then tell the browser what it likes. Where the desktop
+//! has a proxy, Chromium does it after all: it knows every kind of them.
 
-use crate::sync::server::{Answer, Request};
+use crate::http::{Answer, Part, Request};
+use std::io::Read;
 use std::sync::LazyLock;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 use ureq::tls::{RootCerts, TlsConfig};
 
@@ -24,9 +26,9 @@ pub fn ask(wanted: &Request, redirects: u32) -> Option<Result<Answer, String>> {
 }
 
 fn send(wanted: &Request, redirects: u32) -> Result<Answer, String> {
-    let mut request = ureq::http::Request::builder().method(wanted.method).uri(&wanted.url);
+    let mut request = ureq::http::Request::builder().method(wanted.method.as_str()).uri(&wanted.url);
     for (name, value) in &wanted.headers {
-        request = request.header(*name, value);
+        request = request.header(name, value);
     }
     let patience = Some(wanted.patience).filter(|p| !p.is_zero());
     let answer = if wanted.body.is_empty() {
@@ -43,6 +45,40 @@ fn send(wanted: &Request, redirects: u32) -> Result<Answer, String> {
     let etag = answer.headers().get("etag").and_then(|v| v.to_str().ok()).unwrap_or_default().to_owned();
     let body = answer.body_mut().with_config().limit(MOST).read_to_vec().map_err(|e| words(&e))?;
     Ok(Answer { status: answer.status().as_u16(), etag, body })
+}
+
+/// A download too big for memory, in parts as they come; whoever wants no more of it lets go of the receiver. `None`: not
+/// ours to do.
+pub fn parts(url: &str) -> Option<Receiver<Part>> {
+    if proxied(url) {
+        return None;
+    }
+    let (give, take) = channel();
+    let url = url.to_owned();
+    std::thread::spawn(move || {
+        let _ = give.send(Part::End(pass_on(&url, &give).is_ok_and(|all| all)));
+    });
+    Some(take)
+}
+
+/// Whether all of it came.
+fn pass_on(url: &str, give: &Sender<Part>) -> Result<bool, Box<dyn std::error::Error>> {
+    let mut answer = AGENT.get(url).config().max_redirects(10).build().call()?;
+    if answer.status() != 200 {
+        return Ok(false);
+    }
+    let all = answer.body().content_length().unwrap_or(0);
+    let mut from = answer.body_mut().with_config().limit(u64::MAX).reader();
+    let (mut piece, mut there) = (vec![0; 1 << 18], 0);
+    loop {
+        let n = from.read(&mut piece)?;
+        if n == 0 {
+            return Ok(all == 0 || there == all);
+        }
+        there += n as u64;
+        give.send(Part::Bytes(piece[..n].to_vec()))?;
+        give.send(Part::Progress(there, all))?;
+    }
 }
 
 /// What went wrong, as `chromium/ask.rs` says it.
@@ -112,7 +148,7 @@ mod tests {
     }
 
     /// Asks a server that gives this answer; what it was asked, too.
-    fn asked(answer: &'static str, method: &'static str, body: &[u8], redirects: u32) -> (String, Result<Answer, String>) {
+    fn asked(answer: &'static str, method: &str, body: &[u8], redirects: u32) -> (String, Result<Answer, String>) {
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/a?b=1", server.local_addr().unwrap());
         let length = body.len();
@@ -126,9 +162,30 @@ mod tests {
             from.write_all(answer.as_bytes()).unwrap();
             String::from_utf8(text).unwrap()
         });
-        let headers = vec![("If-Match", "\"7\"".to_owned())];
-        let answer = send(&Request { method, url, headers, body: body.to_vec(), patience: Duration::from_secs(5) }, redirects);
+        let headers = vec![("If-Match".to_owned(), "\"7\"".to_owned())];
+        let answer = send(&Request { method: method.into(), url, headers, body: body.to_vec(), patience: Duration::from_secs(5) }, redirects);
         (heard.join().unwrap(), answer)
+    }
+
+    #[test]
+    fn comes_in_parts() {
+        let get = |answer: &'static str| {
+            let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/", server.local_addr().unwrap());
+            std::thread::spawn(move || {
+                let (mut from, _) = server.accept().unwrap();
+                let _ = from.read(&mut [0; 4096]);
+                from.write_all(answer.as_bytes()).unwrap();
+            });
+            let (give, take) = channel();
+            let whole = pass_on(&url, &give);
+            drop(give);
+            let bytes = take.iter().filter_map(|p| if let Part::Bytes(b) = p { Some(b) } else { None }).flatten().collect::<Vec<_>>();
+            (whole.unwrap_or(false), bytes)
+        };
+        assert_eq!(get("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nwhole"), (true, b"whole".to_vec()));
+        assert!(!get("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nhalf").0);
+        assert_eq!(get("HTTP/1.1 404 No\r\nContent-Length: 2\r\n\r\nno"), (false, vec![]));
     }
 
     /// Real ones: with BROWSER_TEST_URLS="good bad", a server with a valid certificate and one without.
@@ -137,7 +194,7 @@ mod tests {
     fn certificates() {
         let urls = std::env::var("BROWSER_TEST_URLS").unwrap();
         let (good, bad) = urls.split_once(' ').unwrap();
-        let get = |url: &str| send(&Request { method: "GET", url: url.into(), patience: Duration::from_secs(20), ..Default::default() }, 3);
+        let get = |url: &str| send(&Request { method: "GET".into(), url: url.into(), patience: Duration::from_secs(20), ..Default::default() }, 3);
         let good = get(good).unwrap();
         assert!(good.status == 200 && !good.body.is_empty());
         assert_eq!(get(bad).unwrap_err(), "its certificate is not valid");
@@ -154,7 +211,7 @@ mod tests {
         assert_eq!(asked("HTTP/1.1 412 No\r\nContent-Length: 0\r\n\r\n", "DELETE", b"", 0).1.unwrap().status, 412);
         let away = asked("HTTP/1.1 302 Away\r\nLocation: http://127.0.0.1:1/\r\nContent-Length: 0\r\n\r\n", "GET", b"", 0).1;
         assert_eq!(away.unwrap_err(), "it sends the browser to another address");
-        let nobody = Request { method: "GET", url: "http://127.0.0.1:1/".into(), patience: Duration::from_secs(5), ..Default::default() };
+        let nobody = Request { method: "GET".into(), url: "http://127.0.0.1:1/".into(), patience: Duration::from_secs(5), ..Default::default() };
         assert_eq!(send(&nobody, 0).unwrap_err(), "nothing answers at this address");
     }
 }

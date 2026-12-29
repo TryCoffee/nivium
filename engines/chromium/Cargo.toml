@@ -1,0 +1,28 @@
+[package]
+name = "browser-chromium"
+# That of the browser, which it comes with, counts.
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "browser-chromium"
+path = "main.rs"
+
+# Only Linux has it (`main.rs`). The versions and features are those of the browser (`ui/Cargo.toml`), whose files it shares: so
+# nothing is compiled twice.
+[target.'cfg(target_os = "linux")'.dependencies]
+cef = { version = "=158.1.1", default-features = false }
+iced = { git = "https://github.com/iced-rs/iced", rev = "1778a675d3183f40c2e7cc2ab3234fe03cdba734", default-features = false, features = [
+    "wgpu", "crisp", "thread-pool", "linux-theme-detection", "x11", "wayland", "wayland-dlopen", "svg", "image", "advanced",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+libc = "0.2"
+adblock = { version = "0.13.7", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling", "css-validation"] }
+x509-parser = { version = "0.18", default-features = false }
+sha2 = "0.10"
+base64 = "0.23"
+ashpd = { version = "0.13", default-features = false, features = ["async-io", "file_chooser", "settings"] }

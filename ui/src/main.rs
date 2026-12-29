@@ -7,6 +7,11 @@ mod again;
 mod blocker;
 mod bookmarks;
 mod certificate;
+#[cfg(not(target_os = "linux"))]
+mod chromium;
+// There Chromium is a program of its own.
+#[cfg(target_os = "linux")]
+#[path = "chromium/near.rs"]
 mod chromium;
 mod clock;
 #[cfg(target_os = "linux")]
@@ -17,8 +22,10 @@ mod content;
 mod direct;
 mod downloads;
 mod engine;
+mod engines;
 mod field;
 mod glass;
+mod http;
 mod icons;
 mod import;
 mod desktop_file;
@@ -51,7 +58,8 @@ mod updates;
 mod updating;
 mod view;
 
-use engine::{Command, EngineKind, Engines, Event as EngineEvent, ViewId};
+use engine::{Command, EngineKind, Event as EngineEvent, ViewId};
+use engines::Engines;
 use iced::futures::channel::mpsc;
 use iced::futures::{SinkExt, StreamExt};
 use iced::keyboard::{self, Key, key::Named};
@@ -119,6 +127,7 @@ fn main() -> iced::Result {
         _ => {}
     }
     // CEF runs its helper processes (renderer, GPU, ...) from this same binary.
+    #[cfg(not(target_os = "linux"))]
     if let Some(code) = chromium::subprocess() {
         std::process::exit(code);
     }
@@ -776,7 +785,7 @@ pub enum Message {
 
     PressExtension(String),
     /// Does something with an extension of Gecko's.
-    ManageExtension(String, engine::Manage),
+    ManageExtension(String, remote::protocol::Manage),
     /// Asks whether this one of Gecko's should really go; `None`: it stays.
     RemoveExtension(Option<String>),
     /// A right click on a tab.
@@ -1216,7 +1225,7 @@ impl App {
                 let waited = self.windows.values_mut().fold(false, |waited, w| w.widevine(ready) | waited);
                 // It only looked for a newer one.
                 if !waited {
-                    self.shared.engines.rest();
+                    self.shared.engines.rest(EngineKind::Gecko);
                 }
             }
             Message::Engine(_, EngineEvent::Rested(cookies)) => self.shared.engines.rested(cookies),
@@ -1276,12 +1285,15 @@ impl App {
                 self.shared.system_dark = dark;
                 self.shared.configure_engines();
             }
-            // It takes a second and a half to start again: only if nobody is about to need it, or the computer needs the memory.
+            // An engine takes a while to start again (Gecko a second and a half): only if nobody is about to need it, or the
+            // computer needs the memory. (Gecko's private tabs are in a process of their own.)
             Message::Idle => {
-                let tabs = self.windows.values().flat_map(|w| &w.tabs);
-                let wanted = self.shared.settings.default_engine == EngineKind::Gecko || tabs.into_iter().any(|t| t.page == Page::Web && t.engine == EngineKind::Gecko && !t.private);
-                if !wanted || sleep::low() {
-                    self.shared.engines.rest();
+                for engine in [EngineKind::Gecko, EngineKind::Chromium] {
+                    let mut tabs = self.windows.values().flat_map(|w| &w.tabs);
+                    let mine = |t: &Tab| t.page == Page::Web && t.engine == engine && !(t.private && engine == EngineKind::Gecko);
+                    if sleep::low() || self.shared.settings.default_engine != engine && !tabs.any(mine) {
+                        self.shared.engines.rest(engine);
+                    }
                 }
             }
             Message::Rest => {
@@ -3421,7 +3433,7 @@ impl Browser {
                         downloads::open(&d.path);
                         self.popup = None;
                     } else {
-                        d.state = downloads::State::Failed("the file is no longer there");
+                        d.state = downloads::State::Failed("the file is no longer there".into());
                     }
                 }
             }
@@ -3538,7 +3550,7 @@ impl Browser {
                 self.removing = None;
                 // Only the engine knows which it has.
                 if category == Category::Extensions && EngineKind::Gecko.available() {
-                    app.engines.manage(String::new(), engine::Manage::List);
+                    app.engines.manage(String::new(), remote::protocol::Manage::List);
                 }
                 self.sync_opened();
                 let searched = !std::mem::take(&mut self.settings_query).is_empty();

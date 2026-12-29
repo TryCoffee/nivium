@@ -1,9 +1,10 @@
 //! Downloads: where files go, under which names, and opening them. Files land in the user's download
 //! folder without asking; until one is complete it is called "name.part".
 
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Download {
     pub id: u64,
     pub path: PathBuf,
@@ -13,12 +14,12 @@ pub struct Download {
     pub state: State,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum State {
     Running,
     Done,
     Cancelled,
-    Failed(&'static str),
+    Failed(String),
 }
 
 impl Download {
@@ -68,6 +69,7 @@ fn folder_in(user_dirs: &str, home: &Path) -> Option<PathBuf> {
 
 /// A plain file name out of what a server suggests: no folders, nothing hidden, no control or
 /// direction characters (which can disguise an extension), not too long.
+#[cfg_attr(target_os = "linux", allow(dead_code))] // there Chromium's program does
 pub fn safe_name(suggested: &str) -> String {
     let odd = |c: char| c.is_control() || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
     let last = suggested.rsplit(['/', '\\']).next().unwrap_or_default();
@@ -84,6 +86,7 @@ pub fn safe_name(suggested: &str) -> String {
 }
 
 /// "a.tar.gz" -> ("a", ".tar.gz"); "b.txt" -> ("b", ".txt").
+#[cfg_attr(target_os = "linux", allow(dead_code))] // there Chromium's program does
 fn split(name: &str) -> (&str, &str) {
     let dot = match name.rfind('.') {
         Some(i) if i > 0 && name.len() - i <= 12 => i,
@@ -100,6 +103,7 @@ pub fn part(path: &Path) -> PathBuf {
 }
 
 /// `name` in `dir`, or "name (1)" and so on where that is taken, on disk or by another download.
+#[cfg_attr(target_os = "linux", allow(dead_code))] // there Chromium's program does
 pub fn free_path(dir: &Path, name: &str, taken: impl Fn(&Path) -> bool) -> PathBuf {
     let (stem, end) = split(name);
     (0..)
@@ -109,6 +113,7 @@ pub fn free_path(dir: &Path, name: &str, taken: impl Fn(&Path) -> bool) -> PathB
 }
 
 /// Gives a finished file its name. Never replaces a file that appeared there meanwhile.
+#[cfg_attr(target_os = "linux", allow(dead_code))] // there Chromium's program does
 pub fn finish(path: &Path) -> std::io::Result<PathBuf> {
     let part = part(path);
     let (dir, name) = (path.parent().unwrap(), path.file_name().unwrap().to_string_lossy());
@@ -137,16 +142,11 @@ pub fn finish(path: &Path) -> std::io::Result<PathBuf> {
     }
 }
 
-/// A program to start that gets none of our open files. Chromium does not mark its own as private:
-/// without this, every program we start could read the browser's profile through them.
+/// A program to start that gets none of our open files. Chromium does not mark its own as private, where it is in this
+/// process: without this, every program we start could read the browser's profile through them.
 pub fn program(path: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut command = std::process::Command::new(path);
-    // Ours has another one for the moment in which Chromium starts.
-    #[cfg(target_os = "linux")]
-    if let Some(display) = crate::chromium::life::desktop() {
-        command.env("WAYLAND_DISPLAY", display);
-    }
     // SAFETY: one system call, which is allowed between fork and exec.
     #[cfg(target_os = "linux")]
     unsafe {

@@ -7,6 +7,7 @@ use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use serde::{Deserialize, Serialize};
 #[cfg(target_os = "linux")]
 use std::collections::HashMap;
+pub use crate::site::origin;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -45,7 +46,7 @@ struct Store {
 static STORE: Mutex<Store> = Mutex::new(Store { key: None, book: Book { logins: vec![], never: vec![] }, status: Status::Opening });
 
 fn file() -> PathBuf {
-    crate::chromium::data_dir().with_file_name("passwords")
+    crate::profile::data_dir().with_file_name("passwords")
 }
 
 fn now() -> u64 {
@@ -317,12 +318,6 @@ pub fn forget(origin: &str, username: &str) {
     let mut store = STORE.lock().unwrap();
     store.book.logins.retain(|l| !(l.origin == origin && l.username == username));
     save(&store);
-}
-
-/// The scheme and host of an address, the unit passwords belong to.
-pub fn origin(url: &str) -> Option<String> {
-    let url = url::Url::parse(url).ok()?;
-    matches!(url.scheme(), "http" | "https").then(|| url.origin().ascii_serialization())
 }
 
 /// A new password nobody could guess: 20 letters, digits and signs.

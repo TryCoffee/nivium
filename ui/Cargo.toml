@@ -49,9 +49,11 @@ aes = "0.9"
 cbc = { version = "0.2", features = ["block-padding"] }
 pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
 sha1 = { version = "0.11", default-features = false }
-# The Chromium engine: CEF, on Linux (matching Arch's cef 158.0.7) drawing into our own Wayland compositor.
-cef = { version = "=158.1.1", default-features = false }
 raw-window-handle = "0.6"
+
+# The Chromium engine: CEF. On Linux it is a program of its own (`engines/chromium`).
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+cef = { version = "=158.1.1", default-features = false }
 
 # Our Wayland compositor and the desktop.
 [target.'cfg(target_os = "linux")'.dependencies]

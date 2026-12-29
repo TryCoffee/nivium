@@ -67,7 +67,7 @@ wrap_download_handler! {
                 }
                 Err(_) => {
                     self.shared.downloads.lock().unwrap().retain(|a| a.id != id);
-                    State::Failed("the download folder cannot be created")
+                    State::Failed("the download folder cannot be created".into())
                 }
             };
             self.shared.send(self.view, Event::Download(Download { id, path, received: 0, total, state }));
@@ -82,7 +82,7 @@ wrap_download_handler! {
             } else if item.is_canceled() == 1 {
                 State::Cancelled
             } else if item.is_interrupted() == 1 {
-                State::Failed(reason(item.interrupt_reason()))
+                State::Failed(reason(item.interrupt_reason()).into())
             } else {
                 State::Running
             };
@@ -108,7 +108,7 @@ wrap_download_handler! {
             let (path, state) = match state {
                 State::Done => match downloads::finish(&a.path) {
                     Ok(path) => (path, State::Done),
-                    Err(_) => (a.path, State::Failed("the file cannot be saved")),
+                    Err(_) => (a.path, State::Failed("the file cannot be saved".into())),
                 },
                 state => {
                     let _ = std::fs::remove_file(downloads::part(&a.path));

@@ -151,6 +151,13 @@ pub fn configure(on: bool, allowed: &[String]) {
     }
 }
 
+/// What it was told last.
+#[allow(dead_code)] // not in engine helpers
+pub fn settings() -> (bool, Vec<String>) {
+    let s = STATE.read().unwrap();
+    (s.on, s.allowed.clone())
+}
+
 /// Whether there are rules to block by.
 pub fn ready() -> bool {
     STATE.read().unwrap().engine.is_some()
@@ -441,6 +448,30 @@ fn save(path: &Path, text: &[u8]) -> std::io::Result<()> {
 #[allow(dead_code)] // only engine helpers do
 pub fn reload(dir: &Path) {
     load(dir);
+}
+
+/// The same when such a process starts, on a thread of its own: pages wait for the rules, as in [`start`].
+#[allow(dead_code)] // only Chromium's program does
+pub fn follow(dir: PathBuf) {
+    STATE.write().unwrap().patience = Some(Instant::now() + PATIENCE);
+    std::thread::spawn(move || {
+        load(&dir);
+        if !ready() {
+            // The browser is fetching them, and will say when they are there.
+            std::thread::sleep(PATIENCE);
+            release();
+        }
+    });
+}
+
+/// There are new rules, or there will be none: nobody waits any longer.
+#[allow(dead_code)] // only Chromium's program does
+pub fn renewed(dir: &Path) {
+    load(dir);
+    if !ready() {
+        STATE.write().unwrap().patience = None;
+        release();
+    }
 }
 
 /// Builds the rules from the saved lists. With a main list missing there are no rules: the UI then says

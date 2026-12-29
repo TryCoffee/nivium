@@ -21,7 +21,7 @@ serve; trap unserve EXIT
 # Chromium's page processes (forked from its zygote, they keep its command line): in a sandbox of their own, a
 # seccomp filter and namespaces of their own (from user namespaces or the setuid helper).
 cat > "$WORK/sandbox" <<'EOF'
-for p in $(pgrep -f -- '/nivium/browser --type='); do
+for p in $(pgrep -f -- '/nivium/browser-chromium --type='); do
   seccomp=$(awk '/^Seccomp:/ {print $2}' /proc/$p/status)
   pidns=$(awk '/^NSpid:/ {print (NF > 2) ? "own" : "same"}' /proc/$p/status)
   echo "seccomp=$seccomp pidns=$pidns"

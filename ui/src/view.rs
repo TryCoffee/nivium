@@ -2,7 +2,8 @@
 
 use crate::content::{Hole, Page as PageProgram};
 use crate::downloads::State;
-use crate::engine::{Answer, Ask, DialogKind, EngineKind, ExtensionIcon, Instead, Manage, MenuItem, Permission};
+use crate::engine::{Answer, Ask, DialogKind, EngineKind, ExtensionIcon, Instead, MenuItem, Permission};
+use crate::remote::protocol::Manage;
 use crate::field::field;
 use crate::glass::{self, Glass, Opening};
 use crate::icons::Icon;
@@ -1157,7 +1158,7 @@ impl Browser {
         let connection = tab.connection.as_deref().filter(|_| tab.url.starts_with("https://"));
         let title = if !address::is_secure(&tab.url) {
             text("Not secure: others on the network can read and change this page").size(14).color(look.danger)
-        } else if let Some(problem) = connection.and_then(|c| c.problem) {
+        } else if let Some(problem) = connection.and_then(|c| c.problem.as_deref()) {
             text(problem).size(14).color(look.danger)
         } else if connection.is_some_and(|c| c.mixed) {
             text("Parts of this page are not encrypted: others on the network can read or change them").size(14).color(look.danger)

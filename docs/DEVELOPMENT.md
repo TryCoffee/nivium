@@ -11,8 +11,23 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   its id. An engine's events go to the window that has the page.
 - `ui/src/view.rs`: everything on screen. No system window frame: the tab strip is the title bar.
 - `ui/src/engine.rs`: **the engine contract.** One view per tab; the UI sends `Command`s, engines
-  answer `Event`s on a channel from their own threads. The others than Chromium are helper processes (`remote.rs`, `engines/protocol.rs`).
-- `ui/src/chromium/`: CEF in this process, one Chromium window per tab, drawing into
+  answer `Event`s on a channel from their own threads. Gecko and Ladybird are helper processes (`remote.rs`, `engines/protocol.rs`),
+  and on Linux so is Chromium, in its own way (next item).
+- `ui/src/chromium/`: CEF. On macOS and Windows it is part of the browser's process (`mod.rs`). **On Linux it is a program of its
+  own**, `browser-chromium` (`engines/chromium/`, made of the same files): `mod.rs` and what belongs to it run there under
+  `far.rs`, and what the browser has as `crate::chromium` is `near.rs`, which offers the UI the same. They talk in JSON
+  lines (`wire.rs`: mostly the contract's own `Command`s and `Event`s); input and pictures do not go that way but over
+  Wayland, as before, so typing takes as long as it did (median 9.4 ms against 9.2). It starts with the first page, unless
+  Chromium is the engine for new pages, and ends a minute after the last one (`Message::Idle`, `Chromium::rest`), once its downloads are
+  there. If it crashes, its tabs say so and come back with Reload; the others notice nothing. What belongs to the user stays with the
+  browser: the passwords (a page's program is told one login, when it is picked), the filter lists' download, the profile's lock.
+  The browser does not load `libcef.so` at all. Memory, with one small Gecko tab: 448 MB instead of 529; with a Chromium tab
+  opened and closed again: 440 instead of 858. Traps: `devtools::prepare` takes the descriptors 3 and 4 and so comes before any thread or
+  file; a new Chromium waits for the last one to let go of the profile (`chromium.lock`), or it would hand its address over
+  to that one and end; `Rest` is asked, not ordered, as only Chromium knows whether something still goes on. Cookies without a
+  date go when Chromium's last window closes: Chrome does that by itself, wherever it runs. Tests: `cr_ends`, `cr_quick`,
+  `cr_dies`, `gk_alone`.
+- One Chromium window per tab, drawing into
   `compositor.rs`, our own small Wayland compositor (Smithay). `desktop.rs` hands its finished
   frames to the desktop as they are, as a layer (subsurface) on top of our window: no copy, no UI
   redraw. Each window of ours shows one page; a page whose tab moves to another window simply goes on
@@ -234,8 +249,8 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   notifications, clipboard and so on become a question under the address bar (`Event::Ask`). Answers are
   kept in Chromium's profile as site settings, listed under the lock. Clicks in a question's first half
   second do nothing. Location is refused without asking: Chromium only has a Google service for it, which
-  needs a key and gets the nearby Wi-Fi networks. Screen sharing needs GLib's main loop running in our
-  process (`run_glib`), else the page gets a live but empty stream.
+  needs a key and gets the nearby Wi-Fi networks. Screen sharing needs GLib's main loop running in its
+  process (`run_glib` in `far.rs`), else the page gets a live but empty stream.
 - `ui/src/chromium/privacy.rs`: cookies of other sites (Chromium's own setting; the shield's switch makes
   exceptions per site) and https only. Chromium's own https mode ends on a blank page under CEF, so it is
   switched off and every http request is turned into https in `on_before_resource_load`; where that
@@ -356,13 +371,10 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   keeps them otherwise), and the start page's picture is kept packed once the graphics card has it (`scene::packed`).
   With five small pages it has 112 MB of its own (139 before); of these the filter lists are 11, the graphics driver 25,
   Chromium's own work most of the rest.
-- Linux: Chromium itself starts only when something needs it, unless it is the engine for new pages (`chromium/life.rs`).
-  With two small pages in Gecko the browser takes 578 MB instead of 796, in 10 processes instead of 17. Our compositor
-  always runs: every engine's pages are shown by it. What is meant for Chromium goes through `on_ui`, which keeps it until
-  Chromium is up; whatever cannot be done without it calls `need()` first (a page, the list of its extensions, an update's
-  download). So nothing may wait for an answer from `on_ui` without asking `is_up()` or calling `need()`. The browser's own small
+- Linux: Chromium's program runs only while something needs it (above). Our compositor always runs: every engine's pages are
+  shown by it. The browser's own small
   requests (filter lists, updates, sync) then go through `net.rs` (ureq, rustls, the system's certificates), or start Chromium
-  if the desktop has a proxy; never through Gecko, whose word the browser would have to take for an update. macOS and
+  if the desktop has a proxy; so do the parts of an update (`net::parts`); never through Gecko, whose word the browser would have to take for an update. macOS and
   Windows start Chromium at once as before: there it shares the main thread or brings up its own windows. Tests: `gk_alone`,
   `gk_lists` (`windows.sh`), `sync_alone`.
 - The last windows close at once (`App::quit_now`), and only then the engines end: Gecko takes 0.2 s for it on Linux and up to 3 s

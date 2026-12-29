@@ -89,7 +89,7 @@ grep -q '\"name\": \"about:blank - Nivium\"' /tmp/tree.json && ok 'window title'
 if grep -q 'Chromium is not available: the desktop cannot take GPU buffers' /tmp/browser.log; then
     ok 'without a GPU: Chromium says it is not available, the rest runs'
 else
-    grep -qE '^/[^ ]*/nivium/browser .*--type=zygote' /tmp/ps.txt && ok \"Chromium's processes run\" || { bad 'Chromium'; grep -i chromium /tmp/browser.log | head -3; }
+    grep -qE '^/[^ ]*/nivium/browser-chromium .*--type=zygote' /tmp/ps.txt && ok \"Chromium's processes run\" || { bad 'Chromium'; grep -i chromium /tmp/browser.log | head -3; }
 fi
 [ -s /tmp/shot.png ] && install -o \"\${OWNER%:*}\" -g \"\${OWNER#*:}\" -m 644 /tmp/shot.png /out/run-\$TAG.png
 if [ -z \"\$APPIMAGE_FILE\" ]; then

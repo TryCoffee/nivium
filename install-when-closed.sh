@@ -21,10 +21,10 @@ case $ladybird in "$here"/target/ladybird-*/bin/browser-ladybird) [ -x "$ladybir
 engine=(libcef.so libvk_swiftshader.so libvulkan.so.1 vk_swiftshader_icd.json v8_context_snapshot.bin icudtl.dat chrome_100_percent.pak chrome_200_percent.pak resources.pak)
 for f in "${engine[@]}"; do cp -L --reflink=auto "$from/$f" "$new/$f"; done
 cp -rL --reflink=auto "$from/locales" "$new/"
-cp --reflink=auto "$from/browser" "$new/browser"
+cp --reflink=auto "$from/browser" "$from/browser-chromium" "$new/"
 closed
 mv "$new"/locales/* locales/
-for f in "${engine[@]}" browser; do mv "$new/$f" "$f"; done
+for f in "${engine[@]}" browser-chromium browser; do mv "$new/$f" "$f"; done
 if [ -n "$gecko" ]; then
   rm -rf "$gecko.old"; mv "$gecko" "$gecko.old"; mv "$gecko.new" "$gecko"; ln -sfn ../gecko/browser-gecko browser-gecko
 fi

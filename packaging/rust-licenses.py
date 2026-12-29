@@ -8,8 +8,8 @@ cargo = shutil.which('cargo') or os.path.expanduser('~/.cargo/bin/cargo')
 meta = json.loads(subprocess.run([cargo, 'metadata', '--locked', '--format-version', '1', '--filter-platform', target], check=True, capture_output=True).stdout)
 packages = {p['id']: p for p in meta['packages']}
 nodes = {n['id']: n for n in meta['resolve']['nodes']}
-# What ends up in the program: not what only helps to build it, or is only for its tests.
-found, look = set(), [i for i in meta['workspace_members'] if packages[i]['name'] == 'browser']
+# What ends up in the programs: not what only helps to build it, or is only for its tests.
+found, look = set(), [i for i in meta['workspace_members'] if packages[i]['name'] in ('browser', 'browser-chromium')]
 ours = set(look)
 while look:
     i = look.pop()

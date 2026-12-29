@@ -1,21 +1,13 @@
 //! Downloads too big for memory, over Chromium's network stack and without cookies: in parts, as they come.
 
 use super::*;
+pub use crate::http::Part;
 use std::sync::mpsc::{Receiver, Sender, channel};
-
-pub enum Part {
-    /// How much of it there is, of how much in all (0 where the server does not say).
-    Progress(u64, u64),
-    Bytes(Vec<u8>),
-    /// The end: whether all of it came.
-    End(bool),
-}
 
 /// Whoever wants no more of it lets go of the receiver, and the download stops.
 pub fn parts(url: &str) -> Receiver<Part> {
     let (give, take) = channel();
     let url = url.to_owned();
-    need();
     on_ui(move || {
         if ENDING.load(std::sync::atomic::Ordering::SeqCst) {
             return;
