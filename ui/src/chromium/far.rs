@@ -130,10 +130,11 @@ pub fn run() -> Result<(), String> {
     let filters = root.with_file_name("filters");
     blocker::follow(filters.clone());
     privacy::prepare(&root);
-    let Start { socket, number, widevine, blocker: block, privacy: wanted, search, plain, protected: ask, window } = start;
+    let Start { socket, number, widevine, blocker: block, privacy: wanted, search, plain, opened, protected: ask, window } = start;
     blocker::configure(block.on, &block.allowed);
     privacy::set_search_name(search);
     plain.iter().for_each(|url| privacy::allow_plain(url));
+    opened.iter().for_each(|url| privacy::open_anyway(url));
     protected::allow(ask);
     if widevine {
         protected::has_it();
@@ -180,6 +181,7 @@ fn handle(c: &'static Chromium, message: ToChromium, filters: &std::path::Path) 
         }
         ToChromium::Search(name) => privacy::set_search_name(name),
         ToChromium::Plain(url) => privacy::allow_plain(&url),
+        ToChromium::Opened(url) => privacy::open_anyway(&url),
         ToChromium::Protected(on) => protected::allow(on),
         ToChromium::Window(handle) => pick::set_window(handle),
         ToChromium::Ask { number, wanted, on } => {

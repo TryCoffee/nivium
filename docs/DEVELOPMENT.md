@@ -81,6 +81,21 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   another they took about 15 s, with nothing blocked. Test: `testing/kit/first.sh`. Chromium asks through `Network` in
   `chromium/mod.rs`: CEF takes that handler only from a request context, so each tab has its own handle
   to the shared profile. The shield counts distinct hosts.
+  Beyond "no" (test: `testing/kit/shields.sh`):
+  - **Stand-ins** (`$redirect`): many pages break, or complain of an ad blocker, when an ad script is simply missing.
+    uBlock's harmless copies (`STAND_INS` in `scriptlets.rs`) are given in its place: `Verdict::StandIn`, a "data:" address.
+    Chromium: `chromium/stand_in.rs`, with the headers that let any page read it. Gecko: `address.sys.mjs` (below).
+  - **Harmful pages:** the group "Harmful sites" in `lists.rs`. Each of its `||server^` rules is for pages, too; so are other
+    lists' `$document` rules. `Verdict::Barred`, `Event::Barred`, `Tab::warn`: a page of ours asks first. "Open anyway"
+    is for that site, until the browser ends (`open_anyway`).
+  - **Limits** (`$csp`): `limits`. Chromium takes them as a `<meta>` policy from the page's first script, Gecko as a header.
+  - **The wish not to be tracked or sold** (Global Privacy Control): the header `Sec-GPC: 1` and
+    `navigator.globalPrivacyControl`, on where trackers are blocked.
+- `ui/src/pages.rs`: rules the `adblock` crate does not know, taken out of the lists (`Sorter`) before it reads them.
+  `$popup`: a tab that a page opens and that is an ad, at once or by where it leads within 5 s (`opens_ad`, `became_ad`
+  in `main.rs`), is closed; the shield's menu lists it and can open it. `$urlskip`: a link by way of a tracker goes
+  straight to its goal; only from trusted lists. `denyallow` becomes `to=~...`. The crate refuses `$csp` together
+  with a type, so the type goes. Still unknown to it: `replace`, `uritransform`, `permissions`, `header`, `strict3p`.
 - `ui/src/chromium/uncover.rs`: what only our own CEF tells. WebSockets of pages and workers come by the rules
   before they open (`cef_set_socket_check`). And the real names of servers (`cef_find_host_names`): a tracker
   may stand behind a name of the site itself, which DNS gives away with an alias (CNAME); each alias is checked
@@ -144,6 +159,10 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   - **Trackers:** Gecko has a blocker of its own (Brave's `adblock` crate, as ours) that takes our `combined.txt` under
     the name of its test list. It loads the list only when told to while running (`onListsChanged`), and says when
     it is ready only with the pref for tests; pages wait for that. It compares with the tab's page, not the frame's.
+    `address.sys.mjs` asks the browser (`Address`) about every page and frame before it goes out, and about each request that
+    Gecko refuses. One with a stand-in is asked for once more and then answered by us (`setResponseOverride`).
+    Two dead ends: a redirect to a "data:" address fails for everything the page may read (CORS wants http), and leaving
+    refused requests to us from the start (`replace()`) makes Gecko look up the tracker's address first.
   - **Ad boxes, the user's own rules, the lists' scripts:** `hide.sys.mjs` holds back each document
     (`blockParsing`) until the browser has answered (`Page` in `protocol.rs`, about 4 ms), then runs the lists' script in the page and
     Chromium's `hide.js` beside it. CSS goes in as a user sheet, which the page cannot see.
@@ -715,7 +734,9 @@ In a real page, after that fix, runs interleaved:
   Ladybird has nothing for it.
 - Trackers in WebSockets and behind a site's own subdomain (CNAME) are blocked in Chromium tabs only, not in the
   others'. WebTransport is not checked.
-  Ad boxes with scrambled class names stay (wp.pl). The tab's own address is never blocked.
+  Ad boxes with scrambled class names stay (wp.pl).
+- Ladybird has its own reading of the lists: some stand-ins, limits, no Global Privacy Control, and harmful pages
+  (it refuses them itself; `load_now` and its `Url` event show our warning instead).
 - Location, clicks on a page's notifications (they show as "Chromium"), resuming downloads after a restart. Ladybird's pages are not asked about unsaved changes. Clearing data without closing; folders for
   bookmarks (imported ones lose theirs); cursors that are a page's own picture (the arrow stands in).
 - Gecko: location and sharing the screen are refused; no

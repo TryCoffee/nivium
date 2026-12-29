@@ -60,6 +60,10 @@ export function trackers(block, sites) {
     written = 0;
     prefs.setBoolPref(`${CLASSIFIER}.enabled`, on);
   }
+  // Whether sites are told that the user does not want to be tracked, or their data sold.
+  for (const name of ["globalprivacycontrol.enabled", "globalprivacycontrol.pbmode.enabled"]) {
+    prefs.setBoolPref(`privacy.${name}`, on);
+  }
   refresh();
 }
 

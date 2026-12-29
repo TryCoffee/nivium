@@ -40,6 +40,7 @@ mod motion;
 mod net;
 mod notify;
 mod outside;
+mod pages;
 mod scene;
 mod scriptlets;
 mod session;
@@ -322,6 +323,15 @@ struct Quitting {
     gone: Vec<(usize, Tab)>,
 }
 
+/// A page that does not open before the user has been asked.
+pub struct Held {
+    pub url: String,
+    /// The page before is gone already.
+    left: bool,
+    /// It is one to warn of (`blocker::Verdict::Barred`); else it cannot be had over https, and `url` is without.
+    pub barred: bool,
+}
+
 pub struct Tab {
     opened: Instant,
     /// The address last written into the history.
@@ -340,8 +350,14 @@ pub struct Tab {
     agreed: bool,
     /// What opens in the tab once its page has closed: another engine takes over.
     then: Option<(String, EngineKind)>,
-    /// The page cannot be had over https; its address without.
-    pub plain: Option<(String, bool)>,
+    /// A page that waits for the user's word.
+    pub held: Option<Held>,
+    /// The address of the page that its engine shows; `url` is ahead of it while another loads.
+    there: Option<String>,
+    /// The page that opened it, and when, until the user does something in it: an ad may take a few steps to get there.
+    by: Option<(ViewId, String, Instant)>,
+    /// The addresses of ads that its page wanted to open as pages of their own.
+    pub turned_away: Vec<String>,
     /// Why there is no page any more.
     pub crashed: Option<String>,
     /// Its page uses the camera, the microphone or the screen.
@@ -407,7 +423,28 @@ fn widevine_ready() -> bool {
     false
 }
 
+/// So long an ad may take to get to its address, in a page that another has opened.
+const DETOUR: Duration = Duration::from_secs(5);
+
 impl Tab {
+    /// Asks the user before this harmful page opens.
+    fn warn(&mut self, url: String) {
+        self.shown = address::display(&url);
+        self.progress = None;
+        self.held = Some(Held { url, left: false, barred: true });
+    }
+
+    /// Its page wanted to open this ad.
+    fn turn_away(&mut self, url: String) {
+        const MOST: usize = 5;
+        if !self.private {
+            places::blocked_more(1);
+        }
+        if !self.turned_away.contains(&url) && self.turned_away.len() < MOST {
+            self.turned_away.push(url);
+        }
+    }
+
     /// Whether it comes back at the next start: pages do, private ones never.
     fn kept(&self) -> bool {
         self.page == Page::Web && !self.private
@@ -458,7 +495,7 @@ impl Tab {
     fn may_sleep(&self, after: Duration) -> bool {
         let still = self.page == Page::Web && self.view.is_some() && !self.asleep && !self.pinned && self.progress.is_none();
         let quiet = self.dialog.is_none() && self.asks.iter().all(|a| a.quiet) && !self.recording && !self.fetching && !self.news;
-        still && quiet && !self.leaving && self.crashed.is_none() && self.plain.is_none() && self.idle.elapsed() >= after
+        still && quiet && !self.leaving && self.crashed.is_none() && self.held.is_none() && self.idle.elapsed() >= after
     }
 
     /// Just opened: what it shows arrives.
@@ -757,7 +794,9 @@ pub enum Message {
     AllowFingerprinting(bool),
 
     /// Opens the page without encryption, or gives up.
-    OpenPlain(bool),
+    OpenHeld(bool),
+    /// A pop-up that was closed (`Tab::turned_away`).
+    OpenPopup(String),
     MenuPick(u64, Option<usize>),
     DialogText(String),
     DialogSecret(String),
@@ -1192,8 +1231,22 @@ impl App {
             }
             Message::Engine(_, EngineEvent::Extensions(EngineKind::Gecko, list)) => self.shared.gecko_extensions = list,
             Message::Engine(_, EngineEvent::Extensions(_, list)) => self.shared.extensions = list,
+            // A page opens an ad: it stays closed.
+            Message::Engine(by, EngineEvent::NewTab { url, behind: false } | EngineEvent::NewWindow(url)) if self.opens_ad(by, None, &url) => {}
+            Message::Engine(view, EngineEvent::Url(url)) if self.became_ad(view, &url) => {
+                let others = self.windows.len() > 1;
+                let Some((&id, w)) = self.windows.iter_mut().find(|(_, w)| w.owns(view)) else { return Task::none() };
+                if others && w.tabs.len() == 1 {
+                    return self.close_window(id);
+                }
+                return w.handle(&mut self.shared, Message::Engine(view, EngineEvent::NothingToShow)).map(of(id));
+            }
             Message::Engine(by, EngineEvent::Opened { view, url, behind, alone, private }) => {
                 self.shared.engines.adopt(view, private);
+                if !behind && self.opens_ad(by, None, &url) {
+                    self.shared.engines.send(view, Command::Close);
+                    return Task::none();
+                }
                 if alone && address::site(&url).is_some() && self.shared.engine_for(&url, Some(EngineKind::Gecko)) != EngineKind::Gecko {
                     // Its site has a rule.
                     self.shared.engines.send(view, Command::Close);
@@ -1253,9 +1306,12 @@ impl App {
                 }
             }
             Message::Engine(view, EngineEvent::NewWindow(url)) => {
-                let from = self.windows.values().find_map(|w| w.tabs.iter().find(|t| t.view == Some(view)).map(|t| (t.private, t.picked, w.size)));
-                if let Some((private, picked, size)) = from {
-                    return self.open_window(size, move |w, shared| drop(w.open_like(shared, url, private, picked)));
+                let from = self.windows.values().find_map(|w| w.tabs.iter().find(|t| t.view == Some(view)).map(|t| (t.private, t.picked, w.size, t.url.clone())));
+                if let Some((private, picked, size, page)) = from {
+                    return self.open_window(size, move |w, shared| {
+                        drop(w.open_like(shared, url, private, picked));
+                        w.tab_mut().by = Some((view, page, Instant::now()));
+                    });
                 }
             }
             #[cfg(not(target_os = "linux"))]
@@ -1475,6 +1531,24 @@ impl App {
             return Task::batch([close, self.close_next()]);
         }
         close
+    }
+
+    /// Whether the page `url`, which that of the tab `by` opens, is an ad; its tab then remembers. `from`: the page's address, if it
+    /// may have changed since.
+    fn opens_ad(&mut self, by: ViewId, from: Option<&str>, url: &str) -> bool {
+        let tab = self.windows.values_mut().flat_map(|w| &mut w.tabs).find(|t| t.view == Some(by));
+        let ad = from.or(tab.as_ref().map(|t| t.url.as_str())).is_some_and(|from| blocker::popup(url, from));
+        if let Some(tab) = tab.filter(|_| ad) {
+            tab.turn_away(url.to_owned());
+        }
+        ad
+    }
+
+    /// Whether a page that another has just opened has now come to the address of an ad.
+    fn became_ad(&mut self, view: ViewId, url: &str) -> bool {
+        let tab = self.windows.values().flat_map(|w| &w.tabs).find(|t| t.view == Some(view));
+        let Some((by, from, _)) = tab.and_then(|t| t.by.clone()).filter(|(_, _, at)| at.elapsed() < DETOUR) else { return false };
+        self.opens_ad(by, Some(&from), url)
     }
 
     /// Ctrl+Q and the menu's Quit: the windows close one after the other, this one first. Each asks
@@ -2087,7 +2161,10 @@ impl Browser {
             leaving: false,
             agreed: false,
             then: None,
-            plain: None,
+            held: None,
+            there: None,
+            by: None,
+            turned_away: vec![],
             crashed: None,
             recording: false,
             fetching: false,
@@ -2235,7 +2312,7 @@ impl Browser {
             self.select(app, index);
             return Task::none();
         }
-        let page = tab.view.filter(|_| tab.page == Page::Web && tab.crashed.is_none() && tab.plain.is_none() && !tab.leaving);
+        let page = tab.view.filter(|_| tab.page == Page::Web && tab.crashed.is_none() && tab.held.is_none() && !tab.leaving);
         if !page.is_some_and(|view| app.engines.ask_close(view)) {
             return self.drop_tab(app, id);
         }
@@ -2254,6 +2331,18 @@ impl Browser {
         let (tab, _, task) = self.take_tab(app, index);
         if let Some(view) = tab.view {
             app.engines.send(view, Command::Close);
+        }
+        task
+    }
+
+    /// Closes a tab that never had a page: back to the one it was opened from, which is the one before.
+    fn drop_empty(&mut self, app: &mut Shared, id: TabId) -> Task<Message> {
+        let Some(index) = self.tabs.iter().position(|t| t.id == id) else { return Task::none() };
+        self.tabs[index].page = Page::NewTab;
+        let was_active = index == self.active;
+        let task = self.drop_tab(app, id);
+        if was_active && index > 0 {
+            self.select(app, index - 1);
         }
         task
     }
@@ -2391,7 +2480,7 @@ impl Browser {
         let tab = &mut self.tabs[index];
         // Another engine takes over: the page there is may have unsaved changes. (An engine that stays
         // asks by itself.)
-        if let Some(view) = tab.view.filter(|_| tab.engine != engine && tab.crashed.is_none() && tab.plain.is_none() && !tab.leaving)
+        if let Some(view) = tab.view.filter(|_| tab.engine != engine && tab.crashed.is_none() && tab.held.is_none() && !tab.leaving)
             && app.engines.ask_close(view)
         {
             (tab.leaving, tab.then) = (true, Some((url, engine)));
@@ -2404,12 +2493,20 @@ impl Browser {
         let shown = index == self.active;
         let scale = self.page_scale();
         let tab = &mut self.tabs[index];
+        if engine == EngineKind::Ladybird && blocker::barred(&url) {
+            if tab.page != Page::Web {
+                (tab.page, tab.engine, tab.url) = (Page::Web, engine, url.clone());
+            }
+            tab.warn(url);
+            return;
+        }
         let mut kept = tab.kept.take().filter(|_| tab.view.is_none() && tab.engine == engine && tab.url == url);
         if tab.view.is_none() || tab.engine != engine || tab.crashed.is_some() {
             if let Some(old) = tab.view.take() {
                 app.engines.send(old, Command::Close);
             }
             tab.engine = engine;
+            tab.there = None;
             (tab.menu, tab.dialog, tab.crashed, tab.painted) = (None, None, None, None);
             (tab.recording, tab.fetching, tab.back, tab.forward) = (false, false, false, false);
             tab.popups.clear();
@@ -2444,7 +2541,7 @@ impl Browser {
         tab.shown = address::display(&url);
         tab.title.clear();
         tab.blocked = 0;
-        tab.plain = None;
+        tab.held = None;
         tab.zoom_due = zooms || tab.zoom != 1.0;
         let view = tab.view.unwrap();
         if shown {
@@ -2487,6 +2584,7 @@ impl Browser {
         (tab.view, tab.engine, tab.page) = (Some(view), EngineKind::Gecko, Page::Web);
         (tab.shown, tab.url) = (address::display(&url), url);
         tab.picked = from.and_then(|i| self.tabs[i].picked).or(Some(EngineKind::Gecko));
+        tab.by = from.filter(|_| !behind).map(|i| (by, self.tabs[i].url.clone(), Instant::now()));
         let at = (from.unwrap_or(self.active) + 1 + if behind { self.opened_behind } else { 0 }).min(self.tabs.len());
         self.opened_behind += behind as usize;
         self.tabs.insert(at, tab);
@@ -2547,7 +2645,7 @@ impl Browser {
         let entered = std::mem::take(&mut self.entered) && self.page_focused;
         let tab = self.tabs.get(self.active)?;
         let page = tab.view.filter(|_| tab.page == Page::Web && tab.crashed.is_none() && tab.engine.available());
-        let drawn = tab.menu.is_some() || tab.dialog.is_some() || tab.plain.is_some();
+        let drawn = tab.menu.is_some() || tab.dialog.is_some() || tab.held.is_some();
         let ours = drawn || self.popup.is_some() || self.tab_menu.is_some() || self.field_menu.is_some() || self.editing.is_some() || self.address_pending.is_some();
         let offering = self.editing.is_some() && !self.offers.is_empty() && tab.page == Page::Web;
         direct::aim(self.id, page.filter(|_| !drawn), page.filter(|_| self.page_focused && !ours));
@@ -2581,7 +2679,7 @@ impl Browser {
         // As `view::page` decides it.
         #[cfg(target_os = "linux")]
         {
-            let here = Some(page.is_some() && tab.plain.is_none());
+            let here = Some(page.is_some() && tab.held.is_none());
             if here != self.page_here
                 && let Some(c) = chromium::get()
             {
@@ -2627,7 +2725,14 @@ impl Browser {
                     EngineEvent::LoginSent { origin, username, password, update } => {
                         tab.save_login = Some(SaveLogin { origin, username, password, update });
                     }
+                    // This engine does not ask before it opens a page, as the others do: the page goes as a whole.
+                    EngineEvent::Url(url) if tab.engine == EngineKind::Ladybird && blocker::barred(&url) => {
+                        app.engines.send(view, Command::Close);
+                        (tab.view, tab.there, tab.back, tab.forward, tab.progress) = (None, None, false, false, None);
+                        tab.warn(url);
+                    }
                     EngineEvent::Url(url) => {
+                        tab.there = Some(url.clone());
                         tab.login_menu = None;
                         let due = std::mem::take(&mut tab.zoom_due);
                         if tab.moves_to(&url, &app.settings.site_zoom) || due {
@@ -2637,8 +2742,14 @@ impl Browser {
                             places::visited(&url);
                             tab.recorded.clone_from(&url);
                         }
-                        tab.shown = address::display(&url);
+                        // While the user is asked about another, that one is in the address bar.
+                        if tab.held.is_none() {
+                            tab.shown = address::display(&url);
+                        }
                         tab.outside &= tab.url == url;
+                        if tab.url != url {
+                            tab.turned_away.clear();
+                        }
                         tab.url = url;
                         // Its pages have nothing to ask with.
                         if tab.engine == EngineKind::Ladybird {
@@ -2738,8 +2849,9 @@ impl Browser {
                     }
                     EngineEvent::NoHttps { url, left } => {
                         tab.shown = address::display(&url);
-                        tab.plain = Some((url, left));
+                        tab.held = Some(Held { url, left, barred: false });
                     }
+                    EngineEvent::Barred(url) => tab.warn(url),
                     EngineEvent::Crashed(why) => {
                         (tab.menu, tab.dialog, tab.progress, tab.painted) = (None, None, None, None);
                         tab.asks.clear();
@@ -2784,16 +2896,8 @@ impl Browser {
                     #[cfg(windows)]
                     EngineEvent::Ended { .. } => {}
                     EngineEvent::NothingToShow => {
-                        // Back to the tab it was opened from, which is the one before.
-                        tab.page = Page::NewTab;
                         let id = tab.id;
-                        let index = self.tabs.iter().position(|t| t.id == id).unwrap_or(0);
-                        let was_active = index == self.active;
-                        let task = self.drop_tab(app, id);
-                        if was_active && index > 0 {
-                            self.select(app, index - 1);
-                        }
-                        return task;
+                        return self.drop_empty(app, id);
                     }
                     EngineEvent::Outside { site, url, clicked } => {
                         let Some(scheme) = outside::scheme(&url) else { return Task::none() };
@@ -2823,14 +2927,17 @@ impl Browser {
                         if behind || from != self.active {
                             self.open_behind(app, from, url);
                         } else {
-                            return self.open_like(app, url, self.tabs[from].private, self.tabs[from].picked);
+                            let page = self.tabs[from].url.clone();
+                            let task = self.open_like(app, url, self.tabs[from].private, self.tabs[from].picked);
+                            self.tab_mut().by = Some((view, page, Instant::now()));
+                            return task;
                         }
                     }
                     EngineEvent::Painted(w, h) => tab.painted = Some((w, h)),
                     // As a press on the page does where the UI sees it (`Message::Page`).
                     EngineEvent::Pressed => {
                         self.popup = None;
-                        self.tab_mut().login_menu = None;
+                        (self.tab_mut().login_menu, self.tab_mut().by) = (None, None);
                         self.editing = None;
                         self.address_pending = None;
                         self.page_focused = true;
@@ -3189,9 +3296,16 @@ impl Browser {
                 }
             }
             Message::Navigate(url) => return self.navigate(app, url),
-            Message::Back if self.tab().plain.is_some() => return self.handle(app, Message::OpenPlain(false)),
+            Message::Back if self.tab().held.is_some() => return self.handle(app, Message::OpenHeld(false)),
             Message::Back => self.send_active(app, Command::Back),
-            Message::Forward => self.send_active(app, Command::Forward),
+            Message::Forward => {
+                self.tab_mut().held = None;
+                self.send_active(app, Command::Forward);
+            }
+            Message::Reload if self.tab().held.is_some() => {
+                let url = self.tab().held.as_ref().map(|h| h.url.clone()).unwrap_or_default();
+                return self.navigate(app, url);
+            }
             Message::Reload if self.tab().crashed.is_some() => {
                 let url = self.tab().url.clone();
                 return self.navigate(app, url);
@@ -3217,7 +3331,7 @@ impl Browser {
                 if let engine::Input::MouseButton { pressed: true, .. } = input {
                     self.popup = None;
                     (self.tab_menu, self.field_menu) = (None, None);
-                    self.tab_mut().login_menu = None;
+                    (self.tab_mut().login_menu, self.tab_mut().by) = (None, None);
                     self.editing = None;
                     self.address_pending = None;
                     let entered = !std::mem::replace(&mut self.page_focused, true);
@@ -3327,13 +3441,35 @@ impl Browser {
                     self.send_active(app, Command::Reload);
                 }
             }
-            Message::OpenPlain(yes) => {
+            Message::OpenPopup(url) => {
+                chromium::privacy::open_anyway(&url);
+                app.configure_engines();
                 let tab = self.tab_mut();
-                if let Some((url, left)) = tab.plain.take() {
+                tab.turned_away.retain(|u| *u != url);
+                let (private, picked) = (tab.private, tab.picked);
+                self.popup = None;
+                return self.open_like(app, url, private, picked);
+            }
+            Message::OpenHeld(yes) => {
+                let tab = self.tab_mut();
+                if let Some(Held { url, left, barred }) = tab.held.take() {
                     if yes {
-                        chromium::privacy::allow_plain(&url);
                         let engine = tab.engine;
+                        if barred {
+                            chromium::privacy::open_anyway(&url);
+                            app.configure_engines();
+                        } else {
+                            chromium::privacy::allow_plain(&url);
+                        }
                         self.load(app, self.active, url, engine);
+                    } else if barred && let Some(there) = tab.there.clone() {
+                        (tab.shown, tab.url) = (address::display(&there), there);
+                    } else if barred && tab.url != url {
+                        let (url, engine) = (tab.url.clone(), tab.engine);
+                        self.load(app, self.active, url, engine);
+                    } else if barred {
+                        let id = tab.id;
+                        return self.drop_empty(app, id);
                     } else if !left {
                         self.send_active(app, Command::Stay);
                     } else if tab.back {

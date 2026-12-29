@@ -181,6 +181,11 @@ pub fn allow_plain(url: &str) {
     PLAIN.lock().unwrap().extend(site(url));
 }
 
+/// From now on this site opens without a warning.
+pub fn open_anyway(url: &str) {
+    crate::blocker::open_anyway(url);
+}
+
 impl Chromium {
     pub fn configure(&self, wanted: Privacy) {
         {

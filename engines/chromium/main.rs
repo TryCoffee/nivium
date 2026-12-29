@@ -24,6 +24,9 @@ mod engine;
 #[path = "../../ui/src/http.rs"]
 mod http;
 #[cfg(target_os = "linux")]
+#[path = "../../ui/src/pages.rs"]
+mod pages;
+#[cfg(target_os = "linux")]
 #[path = "../../ui/src/pick.rs"]
 mod pick;
 #[cfg(target_os = "linux")]

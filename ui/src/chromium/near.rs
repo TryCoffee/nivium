@@ -331,6 +331,7 @@ impl Link {
             privacy: self.privacy.clone(),
             search: self.search.clone(),
             plain: self.plain.clone(),
+            opened: blocker::opened_anyway(),
             protected: self.protected,
             window: Some(pick::window()).filter(|w| !w.is_empty()),
         };
@@ -708,6 +709,14 @@ pub mod privacy {
         let mut link = c.link();
         link.plain.push(url.to_owned());
         link.post(ToChromium::Plain(url.to_owned()));
+    }
+
+    /// From now on this site opens without a warning, until the browser closes.
+    pub fn open_anyway(url: &str) {
+        blocker::open_anyway(url);
+        if let Some(c) = get() {
+            c.link().post(ToChromium::Opened(url.to_owned()));
+        }
     }
 }
 

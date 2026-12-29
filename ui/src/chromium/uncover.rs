@@ -32,28 +32,30 @@ impl Asked {
                 None => Verdict::Wait,
             };
         }
-        if verdict == Verdict::Block {
+        if verdict.blocks() {
             count_blocked(self.tab, &self.page, &self.url);
         }
         verdict
     }
 
-    /// After `Wait`: calls `answer` once it is known whether the request may go out.
-    pub fn later(self, answer: impl FnOnce(bool) + Send + 'static) {
+    /// After `Wait`: calls `answer` once it is known what becomes of the request.
+    pub fn later(self, answer: impl FnOnce(Verdict) + Send + 'static) {
         blocker::when_ready(move || match self.host_to_look_up() {
             Some(host) if known(&host).is_none() => {
                 let asked = self.clone();
                 look_up(host, &self, Box::new(move |names| {
-                    let blocked = blocker::check(&asked.url, &asked.page, &asked.source, asked.kind, &asked.method) == Verdict::Block
-                        || asked.by_names(names) == Verdict::Block;
-                    if blocked {
+                    let mut verdict = blocker::check(&asked.url, &asked.page, &asked.source, asked.kind, &asked.method);
+                    if !verdict.blocks() && asked.by_names(names).blocks() {
+                        verdict = Verdict::Block;
+                    }
+                    if verdict.blocks() {
                         count_blocked(asked.tab, &asked.page, &asked.url);
                     }
-                    answer(!blocked);
+                    answer(verdict);
                 }));
             }
             // By now all is there, or will not come.
-            _ => answer(self.now() != Verdict::Block),
+            _ => answer(self.now()),
         });
     }
 
@@ -161,8 +163,8 @@ pub fn watch_sockets() {
         // A number, as pointers do not go to other threads. CEF takes the answer on any, once.
         let socket = socket as usize;
         match asked.now() {
-            Verdict::Wait => asked.later(move |go| answer(socket as *mut c_void, go.into())),
-            verdict => answer(socket as *mut c_void, (verdict != Verdict::Block).into()),
+            Verdict::Wait => asked.later(move |verdict| answer(socket as *mut c_void, (!verdict.blocks()).into())),
+            verdict => answer(socket as *mut c_void, (!verdict.blocks()).into()),
         }
     }
 

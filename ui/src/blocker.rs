@@ -1,5 +1,6 @@
 //! Tracker blocking: decides for every request of a page whether it may go out ([`check`]), and what
-//! to hide of the space blocked ads leave ([`hide`]). Which sites are exempt comes from the settings.
+//! to hide of the space blocked ads leave ([`hide`]); for a page itself, whether it is one to warn of, and for one that
+//! another opens, whether it is an ad ([`popup`]). Which sites are exempt comes from the settings.
 //!
 //! The rules are EasyList (ad networks, which track too), EasyPrivacy and uBlock Origin's own lists,
 //! those the user chose (`lists.rs`; on by itself: that for the language of the system), matched by Brave's `adblock` crate. uBlock's
@@ -7,6 +8,7 @@
 //! browser: it downloads them on first use into `$XDG_DATA_HOME/browser/filters` and renews them as
 //! often as they ask (EasyList: every four days, uBlock's quick fixes: every eight hours).
 
+use crate::pages::{Pages, Sorter, Source};
 use adblock::Engine;
 use adblock::lists::{ExpiresInterval, FilterSet, ParseOptions, read_list_metadata};
 use adblock::request::Request;
@@ -36,14 +38,13 @@ const PATIENCE: Duration = Duration::from_secs(5);
 #[derive(Debug, Clone, PartialEq)]
 pub struct File {
     pub url: String,
-    /// It may use the scripts that can do more than take something away.
-    pub scripts: bool,
+    pub from: Source,
 }
 
 impl File {
     #[allow(dead_code)] // not in engine helpers
-    pub fn new(url: &str, scripts: bool) -> Self {
-        Self { url: url.to_owned(), scripts }
+    pub fn new(url: &str, from: Source) -> Self {
+        Self { url: url.to_owned(), from }
     }
 
     /// What it is called here.
@@ -96,7 +97,7 @@ pub fn choose(files: Vec<File>, rules: Vec<String>) {
 pub fn count(urls: &[&str]) -> Option<usize> {
     let counts = COUNTS.lock().unwrap();
     let counts = counts.as_ref()?;
-    let found: Vec<usize> = urls.iter().filter_map(|url| counts.get(&File::new(url, false).name()).copied()).collect();
+    let found: Vec<usize> = urls.iter().filter_map(|url| counts.get(&File::new(url, Source::default()).name()).copied()).collect();
     (!found.is_empty()).then(|| found.iter().sum())
 }
 
@@ -104,7 +105,7 @@ pub fn count(urls: &[&str]) -> Option<usize> {
 #[allow(dead_code)] // not in engine helpers
 pub fn pending(page: &str) -> bool {
     let s = STATE.read().unwrap();
-    s.applies(page) && s.engine.is_none() && s.patience.is_some_and(|until| Instant::now() < until)
+    s.applies(page) && s.rules.is_none() && s.patience.is_some_and(|until| Instant::now() < until)
 }
 
 /// What to do with a request.
@@ -112,17 +113,35 @@ pub fn pending(page: &str) -> bool {
 pub enum Verdict {
     Allow,
     Block,
-    /// It may go out, but to this address: the same without tracking codes.
+    /// Blocked, but the page is to get this in its place ("data:..."): it would not work without, or would complain.
+    StandIn(String),
+    /// It is for a page that the user is to be warned of.
+    Barred,
+    /// It may go out, but to this address: the same without tracking codes, or where it only leads on to.
     Instead(String),
     /// The rules are not there yet: ask again from [`when_ready`].
     Wait,
+}
+
+impl Verdict {
+    /// Whether something was blocked.
+    #[allow(dead_code)] // only Chromium asks
+    pub fn blocks(&self) -> bool {
+        matches!(self, Verdict::Block | Verdict::StandIn(_))
+    }
+}
+
+/// All rules in use.
+struct Rules {
+    engine: Engine,
+    pages: Pages,
 }
 
 struct State {
     on: bool,
     /// Sites (as in `address::site`) where trackers are allowed.
     allowed: Vec<String>,
-    engine: Option<Arc<Engine>>,
+    rules: Option<Arc<Rules>>,
     /// Until when requests may be held back for the rules.
     patience: Option<Instant>,
 }
@@ -134,9 +153,11 @@ impl State {
     }
 }
 
-static STATE: RwLock<State> = RwLock::new(State { on: false, allowed: vec![], engine: None, patience: None });
+static STATE: RwLock<State> = RwLock::new(State { on: false, allowed: vec![], rules: None, patience: None });
 static WAITING: Mutex<Vec<Box<dyn FnOnce() + Send>>> = Mutex::new(vec![]);
 static WAKE: Mutex<Option<Sender<()>>> = Mutex::new(None);
+/// Sites the user went to although warned: until the browser closes.
+static OPENED: Mutex<Vec<String>> = Mutex::new(vec![]);
 
 /// Takes over the settings; needed at start and after each change.
 pub fn configure(on: bool, allowed: &[String]) {
@@ -160,31 +181,81 @@ pub fn settings() -> (bool, Vec<String>) {
 
 /// Whether there are rules to block by.
 pub fn ready() -> bool {
-    STATE.read().unwrap().engine.is_some()
+    STATE.read().unwrap().rules.is_some()
 }
 
 /// Whether a request for `url` may go out. `page`: the address of the tab's page; `source`: the
 /// document that asks (the page, or a frame in it); `kind`: as filter lists name it ("script",
 /// "image", "sub_frame", ...).
 pub fn check(url: &str, page: &str, source: &str, kind: &str, method: &str) -> Verdict {
-    let engine = {
+    let rules = {
         let s = STATE.read().unwrap();
         if !s.applies(page) {
             return Verdict::Allow;
         }
-        match (&s.engine, s.patience) {
-            (Some(engine), _) => engine.clone(),
+        match (&s.rules, s.patience) {
+            (Some(rules), _) => rules.clone(),
             (None, Some(until)) if Instant::now() < until => return Verdict::Wait,
             _ => return Verdict::Allow,
         }
     };
-    let Ok(request) = Request::new(url, source, kind, method) else { return Verdict::Allow };
-    let result = engine.check_network_request(&request);
-    // The tab's own address is never blocked.
-    if result.should_block() && kind != "document" {
-        return Verdict::Block;
+    // Lists speak of a page as if it asked for itself, wherever the link to it was.
+    let itself = kind == "document";
+    let Ok(request) = Request::new(url, if itself { url } else { source }, kind, method) else { return Verdict::Allow };
+    let result = rules.engine.check_network_request(&request);
+    let blocked = result.should_block();
+    let get = method.eq_ignore_ascii_case("GET");
+    if itself {
+        if get && let Some(goal) = rules.pages.goal(url, blocked) {
+            return Verdict::Instead(goal);
+        }
+        if blocked && !opened(url) {
+            return Verdict::Barred;
+        }
+    } else if blocked {
+        return result.redirect.map_or(Verdict::Block, Verdict::StandIn);
     }
-    result.rewritten_url.filter(|new| new != url && method.eq_ignore_ascii_case("GET")).map_or(Verdict::Allow, Verdict::Instead)
+    result.rewritten_url.filter(|new| get && new != url).map_or(Verdict::Allow, Verdict::Instead)
+}
+
+/// Whether to warn the user before this page opens.
+#[allow(dead_code)] // not in engine helpers
+pub fn barred(url: &str) -> bool {
+    check(url, url, url, "document", "GET") == Verdict::Barred
+}
+
+/// Whether the page `url`, which one at `from` opens in a new tab or window, is an ad.
+#[allow(dead_code)] // not in engine helpers
+pub fn popup(url: &str, from: &str) -> bool {
+    rules_for(from).is_some_and(|rules| rules.pages.popup(url, from)) && !opened(url)
+}
+
+/// From now on this site opens without a warning.
+#[allow(dead_code)]
+pub fn open_anyway(url: &str) {
+    OPENED.lock().unwrap().extend(crate::site::site(url));
+}
+
+#[allow(dead_code)] // only Chromium's program, when it starts
+pub fn opened_anyway() -> Vec<String> {
+    OPENED.lock().unwrap().iter().map(|site| format!("https://{site}/")).collect()
+}
+
+fn opened(url: &str) -> bool {
+    crate::site::site(url).is_some_and(|site| OPENED.lock().unwrap().contains(&site))
+}
+
+/// The rules, if there are any yet and they are for this page.
+fn rules_for(page: &str) -> Option<Arc<Rules>> {
+    let s = STATE.read().unwrap();
+    s.rules.clone().filter(|_| s.applies(page))
+}
+
+/// What the page or frame at `url`, inside the tab's `page`, may not load, as a Content-Security-Policy.
+pub fn limits(page: &str, url: &str, frame: bool) -> Option<String> {
+    let rules = rules_for(page)?;
+    let request = if frame { Request::new(url, page, "subdocument", "GET") } else { Request::new(url, url, "document", "GET") };
+    rules.engine.get_csp_directives(&request.ok()?).filter(|limits| !limits.is_empty())
 }
 
 /// Whether anything is to be blocked on this page.
@@ -200,14 +271,7 @@ pub fn check_names(url: &str, names: &[String], page: &str, source: &str, kind: 
     if names.is_empty() {
         return false;
     }
-    let engine = {
-        let s = STATE.read().unwrap();
-        match &s.engine {
-            Some(engine) if s.applies(page) => engine.clone(),
-            _ => return false,
-        }
-    };
-    behind(&engine, url, names, source, kind, method)
+    rules_for(page).is_some_and(|rules| behind(&rules.engine, url, names, source, kind, method))
 }
 
 fn behind(engine: &Engine, url: &str, names: &[String], source: &str, kind: &str, method: &str) -> bool {
@@ -229,13 +293,7 @@ fn behind(engine: &Engine, url: &str, names: &[String], source: &str, kind: &str
 /// if nothing was seen yet, else those for the class names (by spaces) and ids (by lines) seen. Also
 /// whether it is worth reporting more of those. `None`: nothing is hidden there.
 pub fn hide(page: &str, url: &str, classes: &str, ids: &str) -> Option<Hidden> {
-    let engine = {
-        let s = STATE.read().unwrap();
-        if !s.applies(page) {
-            return None;
-        }
-        s.engine.clone()?
-    };
+    let engine = &rules_for(page)?.engine;
     let site = engine.url_cosmetic_resources(url);
     let first = classes.is_empty() && ids.is_empty();
     let special = if first { site.procedural_actions.into_iter().collect() } else { vec![] };
@@ -270,23 +328,43 @@ impl Hidden {
 /// The script to run in the document at `url`, inside the tab's `page`, before any of its own.
 #[allow(dead_code)] // not in engine helpers
 pub fn script(page: &str, url: &str) -> Option<String> {
-    let engine = {
-        let s = STATE.read().unwrap();
-        if !s.applies(page) {
-            return None;
-        }
-        s.engine.clone()?
-    };
-    let script = engine.url_cosmetic_resources(url).injected_script;
+    let script = rules_for(page)?.engine.url_cosmetic_resources(url).injected_script;
     // A scope of its own: pages find no trace of it. The scripts share `scriptletGlobals`.
     (!script.is_empty()).then(|| format!("(()=>{{const scriptletGlobals={{}};\n{script}\n}})();"))
+}
+
+/// The same in Chromium, with what Gecko does by itself or through other means: the wish not to be tracked
+/// (`navigator.globalPrivacyControl`, which goes with the header that [`asks_for_privacy`] is about), and [`limits`].
+#[allow(dead_code)] // not in engine helpers
+pub fn script_in_chromium(page: &str, url: &str) -> Option<String> {
+    let mut parts = vec![];
+    if asks_for_privacy() {
+        // A getter that looks like one of the browser's.
+        parts.push(r#"try{Object.defineProperty(Navigator.prototype,"globalPrivacyControl",{get:Boolean.prototype.valueOf.bind(true),enumerable:true,configurable:true})}catch{}"#.to_owned());
+    }
+    if let Some(limits) = limits(page, url, page != url) {
+        // As soon as the page has a head: before its first script. The page finds nothing there, but the limits stay.
+        parts.push(format!(
+            r#"(()=>{{const set=()=>{{const head=document.head;if(!head)return false;for(const limits of {}){{const meta=document.createElement("meta");meta.httpEquiv="Content-Security-Policy";meta.content=limits;head.prepend(meta);meta.remove()}}return true}};if(!set()){{const seen=new MutationObserver(()=>set()&&seen.disconnect());seen.observe(document,{{childList:true,subtree:true}})}}}})();"#,
+            serde_json::Value::from(limits.split(',').collect::<Vec<_>>())
+        ));
+    }
+    parts.extend(script(page, url));
+    (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
+/// Whether sites are told that the user does not want to be tracked, or their data sold (`Sec-GPC: 1`; in some places the law
+/// makes them heed it). For all of them or none: it is no use to a site that may track.
+#[allow(dead_code)] // not in engine helpers
+pub fn asks_for_privacy() -> bool {
+    STATE.read().unwrap().on
 }
 
 /// Runs `f` once the rules are there, or the wait for them is over.
 pub fn when_ready(f: impl FnOnce() + Send + 'static) {
     let mut waiting = WAITING.lock().unwrap();
     let s = STATE.read().unwrap();
-    if s.engine.is_some() || s.patience.is_none_or(|until| Instant::now() >= until) {
+    if s.rules.is_some() || s.patience.is_none_or(|until| Instant::now() >= until) {
         drop((s, waiting));
         return f();
     }
@@ -483,24 +561,25 @@ fn load(dir: &Path) {
         counts.insert(name.to_owned(), text.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('!')).count());
         Some(text)
     };
-    let mut lists: Vec<String> = LISTS.iter().filter_map(|(name, _)| read(name)).collect();
+    let mut sorter = Sorter::default();
+    let mut lists: Vec<String> = LISTS.iter().filter_map(|(name, _)| Some(sorter.sort(&read(name)?, Source::default()))).collect();
     if lists.len() < LISTS.len() {
         return;
     }
     let mut trusted = vec![];
     let (files, rules) = read_index(dir);
-    for (name, scripts) in files {
+    for (name, from) in files {
         if let Some(text) = read(&name) {
-            if scripts { &mut trusted } else { &mut lists }.push(for_us(&text));
+            if from.trusted { &mut trusted } else { &mut lists }.push(sorter.sort(&for_us(&text), from));
         }
     }
-    lists.push(rules.join("\n"));
+    lists.push(sorter.sort(&rules.join("\n"), Source::default()));
     lists.push(ours());
     let mut names: Vec<String> = UBLOCK.map(str::to_owned).into();
     while let Some(name) = names.pop() {
         if let Some(text) = read(&format!("{UBLOCK_PREFIX}{name}")) {
             names.extend(included(&text));
-            trusted.push(for_us(&text));
+            trusted.push(sorter.sort(&for_us(&text), Source { trusted: true, harmful: false }));
         }
     }
     let _ = save(&dir.join(COMBINED), [lists.join("\n"), trusted.join("\n")].join("\n").as_bytes());
@@ -508,16 +587,16 @@ fn load(dir: &Path) {
     if let Some(scripts) = read(SCRIPTS).and_then(|s| serde_json::from_str::<Vec<Resource>>(&s).ok()) {
         engine.use_resources(scripts);
     }
-    let engine = Arc::new(engine);
-    STATE.write().unwrap().engine = Some(engine);
+    STATE.write().unwrap().rules = Some(Arc::new(Rules { engine, pages: sorter.done() }));
     *COUNTS.lock().unwrap() = Some(counts);
     release();
 }
 
 /// Writes down which lists are in use, and removes those that no longer are. Whether that is new.
 fn index(dir: &Path, files: &[File], rules: &[String]) -> std::io::Result<bool> {
-    let names: Vec<(String, bool)> = files.iter().map(|f| (f.name(), f.scripts)).collect();
-    let text = serde_json::json!({ "files": names, "rules": rules }).to_string();
+    let names: Vec<(String, bool)> = files.iter().map(|f| (f.name(), f.from.trusted)).collect();
+    let harmful: Vec<String> = files.iter().filter(|f| f.from.harmful).map(File::name).collect();
+    let text = serde_json::json!({ "files": names, "harmful": harmful, "rules": rules }).to_string();
     let path = dir.join(INDEX);
     if std::fs::read_to_string(&path).is_ok_and(|old| old == text) {
         return Ok(false);
@@ -532,14 +611,21 @@ fn index(dir: &Path, files: &[File], rules: &[String]) -> std::io::Result<bool> 
     Ok(true)
 }
 
-fn read_index(dir: &Path) -> (Vec<(String, bool)>, Vec<String>) {
+fn read_index(dir: &Path) -> (Vec<(String, Source)>, Vec<String>) {
     #[derive(serde::Deserialize, Default)]
     struct Index {
+        /// Their names, and whether they are trusted.
         files: Vec<(String, bool)>,
+        #[serde(default)]
+        harmful: Vec<String>,
         rules: Vec<String>,
     }
     let index: Index = std::fs::read_to_string(dir.join(INDEX)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    (index.files, index.rules)
+    let files = index.files.into_iter().map(|(name, trusted)| {
+        let harmful = index.harmful.contains(&name);
+        (name, Source { trusted, harmful })
+    });
+    (files.collect(), index.rules)
 }
 
 /// The lists a list names.
@@ -598,8 +684,12 @@ mod tests {
 
     #[test]
     fn blocks_by_rule_site_and_setting() {
-        STATE.write().unwrap().engine =
-            Some(Arc::new(build(vec!["||tracker.test^$third-party\n||frames.test^$subdocument\n@@||tracker.test/ok.js".into()], vec![])));
+        let mut sorter = Sorter::default();
+        let list = "||tracker.test^$third-party\n||frames.test^$subdocument\n@@||tracker.test/ok.js\n||ads.test/player.js$script,redirect=noopjs\n||shop.test^$popup\n||scam.test^$all\n\
+            ||own.test^$csp=script-src 'self',document";
+        let mut engine = build(vec![sorter.sort(list, Source::default())], vec![]);
+        engine.use_resources(serde_json::from_str::<Vec<Resource>>(r#"[{"name":"noop.js","aliases":["noopjs"],"kind":{"mime":"application/javascript"},"content":"MQ=="}]"#).unwrap());
+        STATE.write().unwrap().rules = Some(Arc::new(Rules { engine, pages: sorter.done() }));
         let page = "https://www.news.test/a";
         let check = |url, source, kind| check(url, page, source, kind, "GET");
 
@@ -611,11 +701,43 @@ mod tests {
         assert_eq!(check("https://tracker.test/t.js", "https://tracker.test", "script"), Verdict::Allow);
         assert_eq!(check("https://frames.test/", page, "sub_frame"), Verdict::Block);
         assert_eq!(check("https://frames.test/", page, "image"), Verdict::Allow);
+        assert_eq!(check("https://ads.test/player.js", page, "script"), Verdict::StandIn("data:application/javascript;base64,MQ==".into()));
+
+        // Pages: of some the user is warned, until they say otherwise; of trackers' own only if a rule says so.
+        let open = |url: &str| super::check(url, url, page, "document", "GET");
+        assert_eq!(open("https://scam.test/win"), Verdict::Barred);
+        assert_eq!(open("https://tracker.test/"), Verdict::Allow);
+        assert!(popup("https://scam.test/win", page) && popup("https://shop.test/", page) && !popup("https://news.test/b", page));
+        open_anyway("https://scam.test/win");
+        assert_eq!(open("https://scam.test/lose"), Verdict::Allow);
+        assert_eq!(opened_anyway(), ["https://scam.test/"]);
+        assert_eq!(limits("https://own.test/a", "https://own.test/a", false).as_deref(), Some("script-src 'self'"));
+        assert_eq!(limits(page, page, false), None);
+        assert!(script_in_chromium(page, page).unwrap().contains("globalPrivacyControl"));
+        assert!(script_in_chromium("https://own.test/", "https://own.test/").unwrap().contains(r#"of ["script-src 'self'"]"#));
 
         configure(true, &["news.test".into()]);
         assert_eq!(check("https://tracker.test/t.js", page, "script"), Verdict::Allow);
+        assert!(!popup("https://shop.test/", page));
         configure(false, &[]);
         assert_eq!(check("https://tracker.test/t.js", page, "script"), Verdict::Allow);
+        assert_eq!(script_in_chromium(page, page), None);
+    }
+
+    #[test]
+    fn remembers_what_kind_of_list_it_is() {
+        let dir = std::env::temp_dir().join(format!("nivium-index-{}", std::process::id()));
+        let files = [(true, true), (false, true), (true, false)].map(|(trusted, harmful)| Source { trusted, harmful });
+        let files: Vec<File> = files.iter().enumerate().map(|(i, from)| File::new(&format!("https://lists.test/{i}"), *from)).collect();
+        assert!(index(&dir, &files, &["a.test##.x".into()]).unwrap());
+        assert!(!index(&dir, &files, &["a.test##.x".into()]).unwrap());
+        let (found, rules) = read_index(&dir);
+        assert!(found.iter().map(|(name, from)| (name.clone(), *from)).eq(files.iter().map(|f| (f.name(), f.from))));
+        assert_eq!(rules, ["a.test##.x"]);
+        // As earlier versions wrote it.
+        std::fs::write(dir.join(INDEX), r#"{"files":[["list-1.txt",true]],"rules":[]}"#).unwrap();
+        assert!(read_index(&dir).0[0].1 == Source { trusted: true, harmful: false });
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

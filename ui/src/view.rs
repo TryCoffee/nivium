@@ -13,7 +13,7 @@ use crate::style::Look;
 use crate::updates::{INSTALL, Installed, Release, installed};
 use crate::updating::State as Updating;
 use crate::{ImportState, LoginMenu, Offer, SaveLogin, TabAction, TabMenu, passwords, places, sync};
-use crate::{ADDRESS, Browser, Shared, Category, DIALOG, DIALOG_SECRET, FIND, Message, NEW_TAB_SEARCH, Page, PageDialog, PageMenu, Popup, SETTINGS, SettingChange, Tab, address, blocker, certificate, clock, lists, motion, scene};
+use crate::{ADDRESS, Browser, Shared, Category, DIALOG, DIALOG_SECRET, FIND, Message, NEW_TAB_SEARCH, Page, PageDialog, PageMenu, Popup, Held, SETTINGS, SettingChange, Tab, address, blocker, certificate, clock, lists, motion, scene};
 use iced::widget::{
     button, center, checkbox, column, container, hover, image, mouse_area, opaque, pick_list, popover, row, rule, scrollable, shader, space,
     stack, svg, text, text_input, transition,
@@ -487,8 +487,9 @@ impl Browser {
         let shield: Element<'_, Message> = if web {
             let allowed = tab.site().is_some_and(|s| app.settings.trackers_allowed.contains(&s));
             let on = app.settings.block_trackers && !allowed && blocker::ready();
-            let badge: Element<'_, Message> = if on && tab.blocked > 0 {
-                text(tab.blocked.to_string()).size(11).color(look.muted).boxed()
+            let blocked = tab.blocked + tab.turned_away.len() as u32;
+            let badge: Element<'_, Message> = if on && blocked > 0 {
+                text(blocked.to_string()).size(11).color(look.muted).boxed()
             } else {
                 space().boxed()
             };
@@ -661,13 +662,13 @@ impl Browser {
             Page::NewTab => self.new_tab_page(app, look),
             Page::Settings(category) => self.arrives(look, self.settings_page(app, look, category)),
             Page::Web => {
-                let Some(view) = tab.view else { return space().boxed() };
-                if let Some(why) = &tab.crashed {
+                if let Some(why) = tab.crashed.as_ref().filter(|_| tab.view.is_some()) {
                     return self.crashed_page(look, why);
                 }
-                if let Some((url, _)) = &tab.plain {
-                    return self.plain_page(look, url);
+                if let Some(held) = &tab.held {
+                    return self.held_page(look, held);
                 }
+                let Some(view) = tab.view else { return space().boxed() };
                 let page = shader(PageProgram {
                     view,
                     cursor: tab.cursor,
@@ -896,12 +897,18 @@ impl Browser {
         popup_box(look, body.push(choices.boxed()), 420.0)
     }
 
-    fn plain_page<'a>(&self, look: Look, url: &str) -> Element<'a, Message> {
-        let site = address::site(url).unwrap_or_default();
-        let choice = |label: &'static str, yes: bool| button(text(label).size(13)).padding(10).on_press(Message::OpenPlain(yes));
+    /// Before a page opens that the user is asked about first.
+    fn held_page<'a>(&self, look: Look, held: &Held) -> Element<'a, Message> {
+        let site = address::site(&held.url).unwrap_or_default();
+        let choice = |label: &'static str, yes: bool| button(text(label).size(13)).padding(10).on_press(Message::OpenHeld(yes));
+        let (title, why) = if held.barred {
+            (format!("{site} is on a list of harmful sites"), "It may be a scam, try to steal passwords, spread malware, or show nothing but ads.")
+        } else {
+            (format!("{site} has no encrypted connection"), "Others on the network could read what you do there, and change what you see.")
+        };
         let body = column![
-            text(format!("{site} has no encrypted connection")).size(20),
-            text("Others on the network could read what you do there, and change what you see.").size(13).color(look.muted),
+            text(title).size(20),
+            text(why).size(13).color(look.muted),
             row![choice("Open anyway", true).style(look.row(false)), choice("Go back", false).style(look.primary())].spacing(8),
             text("\"Open anyway\" holds for this site until you close the browser.").size(11).color(look.muted),
         ]
@@ -1248,6 +1255,17 @@ impl Browser {
             })
             .size(14)
         };
+        // Ads that wanted to open as pages of their own; a wrong guess is one click away.
+        let mut closed = column![].spacing(4);
+        for url in &tab.turned_away {
+            let name = text(format!("Pop-up closed: {}", address::site(url).unwrap_or_default())).size(12).color(look.muted).wrapping(text::Wrapping::None).ellipsis(text::Ellipsis::Middle);
+            let open = button(text("Open").size(12)).padding(Padding::from([3, 8])).style(look.row(false)).on_press(Message::OpenPopup(url.clone()));
+            closed = closed.push(row![container(name).width(Fill), open].spacing(8).align_y(Alignment::Center).boxed());
+        }
+        let mut header = column![header.boxed()].spacing(8);
+        if !tab.turned_away.is_empty() {
+            header = header.push(closed.boxed());
+        }
         let blocks = app.settings.block_trackers;
         // Never claim more than the tab's engine does: Ladybird's cookies are its own affair.
         let what = if tab.engine == EngineKind::Ladybird { "Block trackers on this site" } else { "Block trackers and foreign cookies on this site" };

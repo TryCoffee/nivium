@@ -68,8 +68,9 @@ pub enum ToHelper {
     /// For a [`FromHelper::Page`]: CSS (a rule per line), whether to report (more) class names and ids, the
     /// rules that are no CSS, and the script to run before any of the page's.
     Page { ask: u64, css: String, watch: bool, special: Vec<String>, script: String },
-    /// The answer to [`FromHelper::Address`]: another address, or none.
-    Address { ask: u64, url: Option<String> },
+    /// The answer to [`FromHelper::Address`]: another address, or none; or it is not to be opened. `limits`: what the page may
+    /// not load, as a Content-Security-Policy.
+    Address { ask: u64, url: Option<String>, stop: bool, limits: Option<String> },
     // ... to here.
     Zoom(u64, f32),
     /// Hidden views must not draw: nobody takes their frames.
@@ -231,8 +232,10 @@ pub enum FromHelper {
     /// What to hide in the document at `url`, inside the tab's `page`: nothing seen in it yet, or these class
     /// names (by spaces) and ids (by lines). Answered by [`ToHelper::Page`].
     Page { ask: u64, page: String, url: String, classes: String, ids: String },
-    /// Before a page, or a frame in one, is asked for: are there tracking codes in its address? `source`: who leads there.
-    Address { ask: u64, page: String, url: String, source: String, frame: bool },
+    /// Before a page, or a frame in one, is asked for (`kind`: "document", "sub_frame"): is it one to warn of, are there tracking
+    /// codes in its address, what may it load? And when something on a page is being blocked ("script", ...): is there something
+    /// to give the page in its place? `source`: who asks for it, or leads there.
+    Address { ask: u64, view: Option<u64>, page: String, url: String, source: String, kind: String },
     /// macOS: the CoreAnimation context the page is drawn in; 0: none now. Windows: the page's window.
     Layer(u64, u32),
     /// Windows: a mouse button was pressed on the page.

@@ -28,6 +28,8 @@ pub enum ToChromium {
     Search(String),
     /// This site may come without encryption.
     Plain(String),
+    /// This site opens without a warning.
+    Opened(String),
     /// Whether sites may ask for protected media.
     Protected(bool),
     /// The window in use, as other programs may refer to it: see `pick::window`.
@@ -57,6 +59,7 @@ pub struct Start {
     pub privacy: Privacy,
     pub search: String,
     pub plain: Vec<String>,
+    pub opened: Vec<String>,
     pub protected: bool,
     pub window: Option<String>,
 }

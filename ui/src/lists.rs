@@ -3,23 +3,26 @@
 //! catalogue (https://github.com/brave/adblock-resources).
 
 use crate::blocker::File;
+use crate::pages::Source;
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Group {
     Annoyances,
     YouTube,
+    Harmful,
     Privacy,
     Languages,
 }
 
 impl Group {
-    pub const ALL: [Group; 4] = [Group::Annoyances, Group::YouTube, Group::Privacy, Group::Languages];
+    pub const ALL: [Group; 5] = [Group::Annoyances, Group::YouTube, Group::Harmful, Group::Privacy, Group::Languages];
 
     pub fn name(self) -> &'static str {
         match self {
             Group::Annoyances => "Annoyances",
             Group::YouTube => "YouTube without",
+            Group::Harmful => "Harmful sites",
             Group::Privacy => "Privacy and family",
             Group::Languages => "Ads on sites in other languages",
         }
@@ -58,8 +61,8 @@ fn languages() -> &'static std::collections::HashSet<String> {
 
 /// What the blocker must fetch for these choices. `own`: addresses of lists the user added.
 pub fn files(chosen: &BTreeMap<String, bool>, own: &[String]) -> Vec<File> {
-    let lists = ALL.iter().filter(|l| l.is_on(chosen)).flat_map(|l| l.from.iter().map(|url| File::new(url, l.scripts)));
-    lists.chain(own.iter().map(|url| File::new(url, false))).collect()
+    let lists = ALL.iter().filter(|l| l.is_on(chosen)).flat_map(|l| l.from.iter().map(|url| File::new(url, Source { trusted: l.scripts, harmful: l.group == Group::Harmful })));
+    lists.chain(own.iter().map(|url| File::new(url, Source::default()))).collect()
 }
 
 pub const ALL: &[List] = &[
@@ -222,6 +225,42 @@ pub const ALL: &[List] = &[
         scripts: true,
         from: &[
             "https://raw.githubusercontent.com/easylist/easylist/master/custom-lists/youtube-nothumbnails.txt",
+        ],
+    },
+    List {
+        id: "badware",
+        name: "Scams, fakes and malware",
+        about: "Warns before such a page opens. uBlock Origin",
+        group: Group::Harmful,
+        languages: &[],
+        on: true,
+        scripts: true,
+        from: &[
+            "https://ublockorigin.github.io/uAssets/filters/badware.txt",
+        ],
+    },
+    List {
+        id: "malware-servers",
+        name: "Servers that spread malware right now",
+        about: "The same. URLhaus, by abuse.ch",
+        group: Group::Harmful,
+        languages: &[],
+        on: true,
+        scripts: false,
+        from: &[
+            "https://malware-filter.gitlab.io/urlhaus-filter/urlhaus-filter-agh-online.txt",
+        ],
+    },
+    List {
+        id: "ad-servers",
+        name: "More servers of ads and trackers",
+        about: "Peter Lowe's list",
+        group: Group::Privacy,
+        languages: &[],
+        on: true,
+        scripts: false,
+        from: &[
+            "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=adblockplus&showintro=1&mimetype=plaintext",
         ],
     },
     List {

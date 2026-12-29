@@ -46,6 +46,7 @@ pub mod label;
 mod logins;
 pub mod protected;
 pub mod privacy;
+mod stand_in;
 mod uncover;
 #[cfg(target_os = "linux")]
 mod wire;
@@ -541,7 +542,7 @@ fn own(name: &std::ffi::CStr) -> Option<*mut libc::c_void> {
     (!found.is_null()).then_some(found)
 }
 
-/// Has our own CEF ask for a script for each page (`blocker::script`), which it runs before any of the
+/// Has our own CEF ask for a script for each page (`blocker::script_in_chromium`), which it runs before any of the
 /// page's. Other builds of CEF do not know this, and get none.
 fn page_scripts() {
     use std::ffi::{CStr, CString, c_char};
@@ -550,7 +551,7 @@ fn page_scripts() {
     extern "C" fn source(url: *const c_char, page: *const c_char) -> *mut c_char {
         // SAFETY: CEF passes two strings that live as long as this call.
         let [url, page] = [url, page].map(|s| unsafe { CStr::from_ptr(s) }.to_string_lossy());
-        let script = blocker::script(&page, &url).and_then(|s| CString::new(s).ok());
+        let script = blocker::script_in_chromium(&page, &url).and_then(|s| CString::new(s).ok());
         script.map_or(std::ptr::null_mut(), CString::into_raw)
     }
     extern "C" fn release(script: *mut c_char) {
@@ -714,7 +715,7 @@ wrap_request_context_handler! {
         ) -> Option<ResourceRequestHandler> {
             let initiator = request_initiator.map(|s| s.to_string()).unwrap_or_default();
             // Neither a page nor a worker: the browser's own (the blocklists themselves).
-            (browser.is_some() || !initiator.is_empty()).then(|| PageRequest::new(initiator))
+            (browser.is_some() || !initiator.is_empty()).then(|| PageRequest::new(initiator, Arc::default()))
         }
     }
 }
@@ -741,6 +742,8 @@ wrap_resource_request_handler! {
     struct PageRequest {
         // Origin of the document that asks ("null" for a sandboxed one).
         initiator: String,
+        // What the page gets, if that is not to come from the net.
+        stand_in: Arc<Mutex<Option<String>>>,
     }
 
     impl ResourceRequestHandler {
@@ -761,7 +764,7 @@ wrap_resource_request_handler! {
                 return ReturnValue::CONTINUE;
             }
             let kind = match request.resource_type() {
-                // Only for tracking codes in it.
+                // To warn of it, and for tracking codes in it.
                 ResourceType::MAIN_FRAME => "document",
                 other => match kind(other) {
                     Some(kind) => kind,
@@ -771,6 +774,9 @@ wrap_resource_request_handler! {
             let url = CefString::from(&request.url()).to_string();
             if !(url.starts_with("http:") || url.starts_with("https:")) {
                 return ReturnValue::CONTINUE;
+            }
+            if blocker::asks_for_privacy() {
+                request.set_header_by_name(Some(&"Sec-GPC".into()), Some(&"1".into()), 1);
             }
             let method = CefString::from(&request.method()).to_string();
             let page = match browser.as_ref() {
@@ -787,14 +793,40 @@ wrap_resource_request_handler! {
                     ReturnValue::CONTINUE
                 }
                 Verdict::Block => ReturnValue::CANCEL,
+                Verdict::StandIn(contents) => {
+                    *self.stand_in.lock().unwrap() = Some(contents);
+                    ReturnValue::CONTINUE
+                }
+                Verdict::Barred => {
+                    if let Some(tab) = asked.tab {
+                        with_tab(tab, |shared, id, view| {
+                            view.hoping = None;
+                            shared.send(id, Event::Barred(asked.url.clone()));
+                        });
+                    }
+                    ReturnValue::CANCEL
+                }
                 // A page itself does not wait for the rules.
                 Verdict::Wait if kind == "document" => ReturnValue::CONTINUE,
                 Verdict::Wait => {
                     let Some(callback) = callback.map(|c| c.clone()) else { return ReturnValue::CONTINUE };
-                    asked.later(move |go| if go { callback.cont() } else { callback.cancel() });
+                    let stand_in = self.stand_in.clone();
+                    asked.later(move |verdict| match verdict {
+                        Verdict::Block => callback.cancel(),
+                        Verdict::StandIn(contents) => {
+                            *stand_in.lock().unwrap() = Some(contents);
+                            callback.cont();
+                        }
+                        _ => callback.cont(),
+                    });
                     ReturnValue::CONTINUE_ASYNC
                 }
             }
+        }
+
+        fn resource_handler(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, _request: Option<&mut Request>) -> Option<ResourceHandler> {
+            let contents = self.stand_in.lock().unwrap().take()?;
+            stand_in::serve(&contents, &self.initiator)
         }
 
         // A new page begins; what it loads comes after this.

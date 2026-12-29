@@ -352,16 +352,19 @@ impl Helper {
             fetching,
             _folders: folders,
         };
-        helper.configure(rules);
+        helper.configure(engine, rules);
         #[cfg(windows)]
         helper.send(&ToHelper::Chords(chords::all()));
         Ok(helper)
     }
 
-    fn configure(&self, rules: &Rules) {
+    fn configure(&self, engine: EngineKind, rules: &Rules) {
+        // Ladybird refuses harmful pages itself: one that the user opens all the same is no longer looked at.
+        let opened = if engine == EngineKind::Ladybird { crate::blocker::opened_anyway() } else { vec![] };
+        let allowed = rules.allowed.iter().cloned().chain(opened.iter().filter_map(|url| crate::site::site(url))).collect();
         self.send(&ToHelper::Dark(rules.dark));
         self.send(&ToHelper::HttpsOnly(rules.https_only));
-        self.send(&ToHelper::Trackers { on: rules.block, allowed: rules.allowed.clone() });
+        self.send(&ToHelper::Trackers { on: rules.block, allowed });
         self.send(&ToHelper::ForeignCookies { block: rules.block_cookies, allowed: rules.allowed.clone() });
         self.send(&ToHelper::Fingerprinting { resist: rules.resist_fingerprinting, allowed: rules.fingerprinting_allowed.clone() });
         self.send(&ToHelper::ProtectedMedia(rules.protected_media));
@@ -658,12 +661,19 @@ fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe
             let (to, uploads) = (to.clone(), uploads.join(view.to_string()));
             return pick::pick(wanted, move |paths| send(&to, &ToHelper::Files { view, id, paths: hand_over(paths, &uploads, id) }));
         }
-        FromHelper::Address { ask, page, url, source, frame } => {
-            let url = match crate::blocker::check(&url, &page, &source, if frame { "sub_frame" } else { "document" }, "GET") {
-                crate::blocker::Verdict::Instead(clean) => Some(clean),
-                _ => None,
+        FromHelper::Address { ask, view, page, url, source, kind } => {
+            use crate::blocker::Verdict;
+            let limits = matches!(&*kind, "document" | "sub_frame").then(|| crate::blocker::limits(&page, &url, kind == "sub_frame")).flatten();
+            let (instead, stop) = match crate::blocker::check(&url, &page, &source, &kind, "GET") {
+                Verdict::Instead(other) | Verdict::StandIn(other) => (Some(other), false),
+                Verdict::Barred => (None, true),
+                _ => (None, false),
             };
-            return send(to, &ToHelper::Address { ask, url });
+            send(to, &ToHelper::Address { ask, url: instead, stop, limits });
+            match view.filter(|_| stop) {
+                Some(view) => (view, Event::Barred(url)),
+                None => return,
+            }
         }
         FromHelper::Page { ask, page, url, classes, ids } => {
             let to = to.clone();
@@ -743,7 +753,7 @@ impl Remotes {
     }
 
     pub fn configure(&mut self, rules: Rules) {
-        self.helpers.values().for_each(|h| h.configure(&rules));
+        self.helpers.iter().for_each(|(key, h)| h.configure(key.0, &rules));
         self.rules = rules;
     }
 

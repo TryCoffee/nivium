@@ -438,6 +438,8 @@ pub enum Event {
     /// The site seems to have no https. `url`: its address without. `left`: the page before is gone
     /// already, from the screen if not from the history.
     NoHttps { url: String, left: bool },
+    /// This page is one to warn the user of: it was not opened (`blocker::Verdict::Barred`).
+    Barred(String),
     /// The page is gone: it crashed, or its engine cannot run.
     Crashed(String),
     /// The page closed itself.

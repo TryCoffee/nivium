@@ -1,0 +1,21 @@
+<!doctype html><meta charset=utf-8><title>shields</title><body style="font:20px monospace"><a id=scam style="position:absolute;left:20px;top:20px;font-size:40px" href="http://scam.localhost:8123/here.html?page">to a harmful page</a>
+<button id=ad style="position:absolute;left:20px;top:180px;font-size:40px" onclick="window.open('http://pop.localhost:8123/here.html?ad')">an ad</button>
+<button id=later style="position:absolute;left:20px;top:260px;font-size:40px" onclick="window.open('/to?http://pop.localhost:8123/here.html?later')">an ad, later</button>
+<button id=fine style="position:absolute;left:20px;top:340px;font-size:40px" onclick="window.open('/here.html?fine')">no ad</button>
+<pre id=o style="position:absolute;top:420px;left:20px"></pre><script>
+// What blocking does beyond "no" (shields.sh): what a page gets in place of blocked things (ads.localhost has nothing
+// of all this to give), what it may load, the wish not to be tracked; a link to a harmful page, and pop-up ads.
+const r={},set=(k,v)=>{r[k]=v;o.textContent=Object.entries(r).map(([k,v])=>k.padEnd(24)+v).join('\n');navigator.sendBeacon('/log','shield '+k+'='+v)},A='http://ads.localhost:8123/nothing-here/';
+const el=(n,f,p)=>{const e=document.createElement(n);e.onload=()=>f(e,1);e.onerror=()=>f(e,0);Object.assign(e,p);(p.in??document.body).append(e);return e},say=k=>e=>set(k,'failed '+(e.message??e));
+el('script',(e,ok)=>set('script',ok?typeof window.google?.ima?.AdsLoader:'failed'),{src:A+'ima.js'});
+el('script',(e,ok)=>set('script for all to read',ok?'came':'failed'),{src:A+'noop.js?1',crossOrigin:'anonymous'});
+el('script',(e,ok)=>set('blocked script',ok?'came':'failed'),{src:A+'none.js'});
+el('img',(e,ok)=>set('picture',ok?e.naturalWidth+'x'+e.naturalHeight:'failed'),{src:A+'pixel.gif'});
+el('iframe',e=>set('frame','came'),{src:A+'frame.html'});
+fetch(A+'data.json').then(x=>x.text()).then(t=>set('fetch',t.trim()),say('fetch'));
+fetch(A+'data.json?2',{credentials:'include'}).then(x=>x.text()).then(t=>set('fetch with cookies',t.trim()),say('fetch with cookies'));
+const x=new XMLHttpRequest;x.open('GET',A+'data.json?3');x.onloadend=()=>set('request',x.status+' '+x.responseText.trim());x.send();
+document.addEventListener('securitypolicyviolation',e=>set('limits',e.effectiveDirective+' '+e.disposition));
+const a=new Audio('/nothing.mp3');a.onerror=()=>set('sound','refused');
+set('wish',String(navigator.globalPrivacyControl)+' '+(Object.keys(navigator).includes('globalPrivacyControl')?'own':'inherited'));
+fetch('/gpc-own');fetch('http://sub.frames.localhost:8123/gpc-other');</script>

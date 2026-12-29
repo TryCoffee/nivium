@@ -22,6 +22,11 @@ class H(http.server.SimpleHTTPRequestHandler):
         if s.path.startswith('/ws?'):   # a WebSocket, open for a moment
             import base64,hashlib,time; log.write(f"server got socket {s.path[4:]}\n"); s.close_connection=True
             s.wfile.write(b'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: '+base64.b64encode(hashlib.sha1((s.headers['Sec-WebSocket-Key']+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest())+b'\r\n\r\n'); time.sleep(1); return
+        if s.path.startswith('/to?'): s.send_response(302); s.send_header('Location',s.path[4:]); s.send_header('Cache-Control','no-store'); s.end_headers(); return   # to another address
+        if s.path.startswith('/nothing-here/'): log.write(f'server was asked for {s.path}\n'); s.send_error(404); return   # what must have been blocked
+        if s.path.startswith('/gpc'):   # whether the wish not to be tracked comes with a request
+            log.write(f"server got {s.path[1:]} header={s.headers.get('Sec-GPC') or 'none'}\n")
+            s.send_response(200); s.send_header('Content-Type','text/plain'); s.send_header('Access-Control-Allow-Origin','*'); s.send_header('Cache-Control','no-store'); s.send_header('Content-Length','0'); s.end_headers(); return
         if s.path=='/redir': s.send_response(302); s.send_header('Location','https://www.google-analytics.com/analytics.js?r'); s.end_headers(); return
         if s.path.startswith('/ck'):   # what cookies come with a request, and one set by the server
             log.write(f"server got {s.path[3:]}={s.headers.get('Cookie') or 'none'}\n")
@@ -56,6 +61,7 @@ class H(http.server.SimpleHTTPRequestHandler):
             served.write(s.path+'\n'); s.send_response(200); s.send_header('Content-Type','text/html'); s.send_header('Last-Modified',s.date_time_string(os.path.getmtime(s.translate_path(s.path))))
             b=b.replace(b':8123',b':%d'%server.server_port); s.send_header('Content-Length',str(len(b))); s.end_headers(); s.wfile.write(b); return
         super().do_GET()
+    def do_OPTIONS(s): log.write(f'server was asked first for {s.path[1:]}\n'); s.send_response(204); s.end_headers()
     def do_POST(s):
         if s.path.partition('?')[0].endswith('.html'): s.rfile.read(int(s.headers['Content-Length'])); served.write('POST '); s.do_GET(); return
         log.write(s.rfile.read(int(s.headers['Content-Length'])).decode()+'\n'); s.send_response(204); s.end_headers()

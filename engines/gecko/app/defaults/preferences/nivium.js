@@ -113,6 +113,7 @@ pref("privacy.partition.network_state", true);
 pref("privacy.partition.serviceWorkers", true);
 pref("privacy.query_stripping.enabled", true);
 pref("privacy.bounceTrackingProtection.mode", 1);
+pref("privacy.globalprivacycontrol.functionality.enabled", true);
 pref("privacy.globalprivacycontrol.enabled", true);
 pref("signon.rememberSignons", false);
 pref("signon.autofillForms", false);
