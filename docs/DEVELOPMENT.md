@@ -675,6 +675,8 @@ ISCC.exe /DVersion=X nivium.iss                                       # in OUT, 
 - Full screen: winit leaves the taskbar's place free if the window was maximized; `windows::fill` answers for it. Another
   scale: Gecko hears of it only as a whole window, so the layer tells it (`put` in `win.sys.mjs`).
 - Windows locks files for reading, too: what a second start reads lies in `lock.note`, beside the lock.
+- The end: winit asks the program before it waits, and waits even if the answer was "stop". Without a window no message comes
+  to wake it, and the browser stayed for good, unseen. So it sends itself some (`windows::wake`).
 - Data: `%LOCALAPPDATA%\Nivium`. The key of saved passwords is sealed by Windows for the user (DPAPI).
 
 ### Protection from fingerprinting

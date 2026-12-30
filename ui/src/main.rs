@@ -1685,6 +1685,8 @@ impl App {
             chromium::quit(Settings::load().clear_on_exit);
             return Task::none();
         }
+        #[cfg(windows)]
+        crate::windows::wake();
         iced::exit()
     }
 
