@@ -59,7 +59,18 @@ gk_lookup() {
   check "Gecko: something stands in, each time" "$(grep -acE '^lookup (script .=came|fetch .=\{\})$' "$WORK/log")" 6
   check "Gecko: the address of what is blocked is not looked up" "$(cat "$seen"* | grep -oE 'getaddrinfo for host \[[a-z]+\.invalid' | sort -u)" "getaddrinfo for host [seen.invalid"
 }
+# A tracker behind another name (www.wikipedia.org is dyna.wikimedia.org; Chromium: `sockets` in regress.sh), told by the lookup
+# that the request needs anyway.
+gk_names() {
+  local r='https_only = false\ndefault_engine = "Gecko"\nown_rules = ["||dyna.wikimedia.org^$important"' seen="until 20 1x ^picture; until 10 1x ^other script; wait 300; $bye"
+  config names "$r]\n"; config named "$r, \"@@||www.wikipedia.org^\$cname\"]\n"; local dns=$WORK/data-a/browser/gecko/looked-up
+  go a names "wait 4000; $bye" $U/ok.js; MOZ_LOG=sync,nsHostResolver:5 MOZ_LOG_FILE=$dns go a names "$seen" $U/sockets.html
+  check "Gecko: a tracker behind another name blocked, other scripts not" "$(has 'picture by another name=blocked') $(has 'other script=LOADED')" "yes yes"
+  check "Gecko: names are looked up once" "$(cat "$dns"* | grep -oE 'No usable record in cache for host \[(www.wikipedia.org|code.jquery.com)\] type 0' | sort | uniq -c | awk '{printf "%s ", $1}')" "1 1 "
+  go a named "wait 4000; $bye" $U/ok.js; go a named "$seen" $U/sockets.html
+  check "Gecko: a list may say that another name does not matter" "$(has 'picture by another name=LOADED')" yes
+}
 cr_shields() { shields Chromium; }
 gk_shields() { shields Gecko; }
-shields_jobs="gk_lookup cr_shields gk_shields cr_popads gk_popads cr_harm gk_harm lb_harm"
+shields_jobs="gk_lookup gk_names cr_shields gk_shields cr_popads gk_popads cr_harm gk_harm lb_harm"
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then together $shields_jobs; check "no crashes" "$(coredumpctl list --since "@$KIT_START" --no-pager 2>/dev/null | grep -cE 'gecko|ladybird|browser')" 0; echo "$fails failed, after $SECONDS s."; exit "$fails"; fi

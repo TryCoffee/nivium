@@ -661,8 +661,8 @@ fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe
             let (to, uploads) = (to.clone(), uploads.join(view.to_string()));
             return pick::pick(wanted, move |paths| send(&to, &ToHelper::Files { view, id, paths: hand_over(paths, &uploads, id) }));
         }
-        FromHelper::Address { ask, view, page, url, source, kind, method } => {
-            use crate::blocker::{Verdict, check, limits, when_read, when_ready};
+        FromHelper::Address { ask, view, page, url, source, kind, method, names } => {
+            use crate::blocker::{Verdict, check, check_names, limits, wants_names, when_read, when_ready};
             let (to, events) = (to.clone(), events.clone());
             let itself = kind == "document";
             let answer = move || {
@@ -670,9 +670,16 @@ fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe
                 let (instead, stop) = match check(&url, &page, &source, &kind, &method) {
                     Verdict::Instead(other) | Verdict::StandIn(other) => (Some(other), false),
                     Verdict::Barred | Verdict::Block => (None, true),
-                    _ => (None, false),
+                    _ if itself => (None, false),
+                    _ => match names {
+                        Some(names) => (None, check_names(&url, &names, &page, &source, &kind, &method)),
+                        None if wants_names(&url, &page, &source, &kind) => {
+                            return send(&to, &ToHelper::Address { ask, url: None, stop: false, limits: None, names: true });
+                        }
+                        None => (None, false),
+                    },
                 };
-                send(&to, &ToHelper::Address { ask, url: instead, stop, limits });
+                send(&to, &ToHelper::Address { ask, url: instead, stop, limits, names: false });
                 if let Some(view) = view.filter(|_| stop && itself) {
                     let _ = events.unbounded_send((ViewId(view), Event::Barred(url)));
                 }

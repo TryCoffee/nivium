@@ -69,8 +69,8 @@ pub enum ToHelper {
     /// rules that are no CSS, and the script to run before any of the page's.
     Page { ask: u64, css: String, watch: bool, special: Vec<String>, script: String },
     /// The answer to [`FromHelper::Address`]: another address, or none; or it is not to be asked for. `limits`: what the page may
-    /// not load, as a Content-Security-Policy.
-    Address { ask: u64, url: Option<String>, stop: bool, limits: Option<String> },
+    /// not load, as a Content-Security-Policy. `names`: this cannot be said without the other names of the server, ask again.
+    Address { ask: u64, url: Option<String>, stop: bool, limits: Option<String>, names: bool },
     // ... to here.
     Zoom(u64, f32),
     /// Hidden views must not draw: nobody takes their frames.
@@ -234,7 +234,8 @@ pub enum FromHelper {
     Page { ask: u64, page: String, url: String, classes: String, ids: String },
     /// Before anything is asked for (`kind`: "document", "sub_frame", "script", ...): may it be, is there something to give the
     /// page in its place, are there tracking codes in its address, what may it load? `source`: who asks for it, or leads there.
-    Address { ask: u64, view: Option<u64>, page: String, url: String, source: String, kind: String, method: String },
+    /// `names`: the other names of its server, if they are known.
+    Address { ask: u64, view: Option<u64>, page: String, url: String, source: String, kind: String, method: String, names: Option<Vec<String>> },
     /// macOS: the CoreAnimation context the page is drawn in; 0: none now. Windows: the page's window.
     Layer(u64, u32),
     /// Windows: a mouse button was pressed on the page.

@@ -275,15 +275,17 @@ pub fn limits(page: &str, url: &str, frame: bool) -> Option<String> {
     rules.engine.get_csp_directives(&request.ok()?).filter(|limits| !limits.is_empty())
 }
 
-/// Whether to ask for the other names of a request's server at all.
-#[allow(dead_code)] // only Chromium asks
+/// Whether there may be another name behind that of a request's server, to be looked up. Not behind that of the page's own.
 pub fn wants_names(url: &str, page: &str, source: &str, kind: &str) -> bool {
-    rules_for(page).is_some_and(|rules| !Request::new(url, source, kind, "GET").is_ok_and(|r| rules.pages.as_named(&r)))
+    let host = |url: &str| url::Url::parse(url).ok().and_then(|u| u.domain().map(str::to_owned));
+    let Some(server) = host(url) else { return false };
+    !crate::site::is_local(url)
+        && host(page).as_ref() != Some(&server)
+        && rules_for(page).is_some_and(|rules| !Request::new(url, source, kind, "GET").is_ok_and(|r| rules.pages.as_named(&r)))
 }
 
 /// Whether a request that [`check`] allows goes to a tracker all the same: `names` are the other names
 /// its server has.
-#[allow(dead_code)] // not in engine helpers
 pub fn check_names(url: &str, names: &[String], page: &str, source: &str, kind: &str, method: &str) -> bool {
     if names.is_empty() {
         return false;

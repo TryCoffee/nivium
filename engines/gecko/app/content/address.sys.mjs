@@ -53,6 +53,54 @@ function standIn(channel, data, origin) {
   channel.QueryInterface(Ci.nsIHttpChannelInternal).setResponseOverride(answer);
 }
 
+/** The other names of servers: a tracker may stand behind one of the site itself (metrics.shop.com), DNS tells which. Kept for an
+ * hour, in memory only; that there was no answer, for a minute. */
+const names = new Map();
+
+/** What is known of this channel's server: `found`, or `null` as long as it is being looked up. */
+function namesOf(channel, look) {
+  const { asciiHost: host } = channel.URI;
+  let known = names.get(host);
+  if (known && Date.now() > known.until) {
+    known = null;
+  }
+  if (!known && look) {
+    if (names.size > 4000) {
+      names.clear();
+    }
+    known = { until: Infinity, found: null };
+    names.set(host, known);
+    known.looking = lookUp(channel, host).then(name => {
+      known.until = Date.now() + (name ? 3600e3 : 60e3);
+      known.found = name && name !== host ? [name] : [];
+      return known.found;
+    });
+  }
+  return known;
+}
+
+/** The very lookup that the request needs anyway (Gecko always asks for the real name; the site it is for must be the same). */
+function lookUp(channel, host) {
+  return new Promise(resolve => {
+    // This computer does not look names up for what goes through a proxy.
+    if ((channel.QueryInterface(Ci.nsIProxiedChannel).proxyInfo?.type ?? "direct") !== "direct") {
+      resolve(null);
+      return;
+    }
+    const { originAttributes, cookieJarSettings } = channel.loadInfo;
+    const { RESOLVE_TYPE_DEFAULT, RESOLVE_CANONICAL_NAME } = Ci.nsIDNSService;
+    const onLookupComplete = (request, record) => {
+      try {
+        resolve(record.QueryInterface(Ci.nsIDNSAddrRecord).canonicalName);
+      } catch {
+        resolve(null);
+      }
+    };
+    Services.dns.asyncResolve(host, RESOLVE_TYPE_DEFAULT, RESOLVE_CANONICAL_NAME, null, { onLookupComplete }, null,
+      { ...originAttributes, partitionKey: cookieJarSettings?.partitionKey ?? "" });
+  }).catch(() => null);
+}
+
 const readable = origin => [["Access-Control-Allow-Origin", origin], ["Access-Control-Allow-Credentials", "true"]];
 
 /** What there is to ask the browser about a request; `null`: nothing. */
@@ -103,7 +151,9 @@ function starting(channel) {
     channel.redirectTo(channel.URI);
   };
   channel.suspend();
-  ask("Address", about.value).then(answer => {
+  ask("Address", { ...about.value, names: namesOf(channel)?.found ?? null }).then(async answer =>
+    answer.names ? ask("Address", { ...about.value, names: await namesOf(channel, true).looking }) : answer
+  ).then(answer => {
     const instead = answer.url?.startsWith("data:");
     if (!itself && (answer.stop || instead)) {
       view?.refused(channel.URI.prePath);

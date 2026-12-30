@@ -169,6 +169,9 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
     under the name of its test list, only when told to while running (`onListsChanged`), and says when it is ready only
     with the pref for tests; pages wait for that. A request it has refused is asked for once more if something stands in for it
     (answered by us, `setResponseOverride`) or if it was wrong.
+    Real names (CNAME, see `uncover.rs` above): `namesOf` asks Gecko's resolver, which gives them with every lookup
+    (`network.dns.always_ai_canonname`). With the request's own flags and partition it is the lookup that the request needs
+    anyway. If Gecko starts to look up each family by itself (`network.http.happy_eyeballs_enabled`), it no longer is.
     Dead ends: a redirect to a "data:" address fails for everything the page may read (CORS wants http); leaving
     refused requests to us from the start (`replace()`) makes Gecko look up the tracker's address first; its lists that only
     mark requests skip a site's own, too; asking earlier (`http-on-opening-request`) saves 0.3 ms at most.
@@ -741,8 +744,7 @@ In a real page, after that fix, runs interleaved:
 
 - Protected media in Chromium tabs on macOS and Windows: services want the browser signed for Widevine, by Google or castLabs.
   Ladybird has nothing for it.
-- Trackers behind a site's own subdomain (CNAME) are blocked in Chromium tabs only, those in WebSockets not in Ladybird's.
-  WebTransport is not checked.
+- Ladybird does not block trackers behind a site's own subdomain (CNAME), nor in WebSockets. WebTransport is not checked.
   Ad boxes with scrambled class names stay (wp.pl).
 - Ladybird has its own reading of the lists: some stand-ins, limits, no Global Privacy Control, and harmful pages
   (it refuses them itself; `load_now` and its `Url` event show our warning instead).
