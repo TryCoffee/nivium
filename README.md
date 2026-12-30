@@ -23,6 +23,8 @@
 - **Private by default.** Ads and trackers are blocked with uBlock Origin's lists, pop-up ads are closed, and harmful
   sites get a warning before they open. Nothing calls Google behind your back. Other sites' cookies are refused and
   pages load over HTTPS only (not in Ladybird tabs yet).
+- **Anything else in your way? Click it, and it stays hidden.** Banners, sidebars, sign-up boxes: gone from that site for
+  good, or until you want them back.
 - **A different fingerprint for every site,** in tabs of all three engines, so sites cannot match you up by your computer.
 - **Made to feel instant.** Pages go straight to your desktop, without a copy in between.
 - **Easy on memory.** Tabs you have not looked at for half an hour go to sleep and wake where you left them. On

@@ -27,6 +27,10 @@ mod http;
 #[path = "../../ui/src/pages.rs"]
 mod pages;
 #[cfg(target_os = "linux")]
+#[path = "../../ui/src/parts.rs"]
+#[allow(dead_code)]
+mod parts;
+#[cfg(target_os = "linux")]
 #[path = "../../ui/src/pick.rs"]
 mod pick;
 #[cfg(target_os = "linux")]

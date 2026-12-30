@@ -1,0 +1,29 @@
+<!doctype html><title>parts</title><meta http-equiv="Content-Security-Policy" content="style-src 'nonce-a'">
+<style nonce="a">
+body{margin:0;height:3000px;font:26px sans-serif}.at{position:absolute}.card{width:400px;height:90px;margin-bottom:20px;background:#cde}
+#list{left:40px;top:40px}.slot-a{left:520px;top:40px;width:500px;height:260px;background:#fdd;text-align:center}.css-1x2y3z,.css-1x2y3z iframe{width:300px;height:200px;margin:0 auto;border:0}
+.stubborn{left:1100px;top:40px;width:400px;height:90px;background:#dfd}.stubborn{display:block!important}
+#inner{left:1100px;top:160px;width:400px;height:200px;overflow:auto;background:#eee}#inner p{height:300px;margin:0}#inner .deep{height:100px;background:#fc9}
+.veil{position:fixed;inset:0;background:rgb(0 0 0/.5);display:none}.veil .ask{position:absolute;left:800px;top:700px;width:500px;height:200px;background:#ff9}.locked{overflow:hidden}.locked .veil{display:block}
+dialog{width:500px;height:200px;background:#9ff}
+</style>
+<div id=list class=at><div class="card" data-n=card1>first card</div><div class="card" data-n=card2>second card</div><div class="card" data-n=card3>third card</div></div>
+<div class="at slot-a" data-n=slot>Advertisement<div class="css-1x2y3z" id="google_ads_123456"><iframe src="/partframe.html" data-n=ad></iframe></div></div>
+<div class="at stubborn" id="box-1234567" data-n=stubborn>stubborn box</div>
+<div id=inner class=at><p>scrolls</p><div class=deep data-n=deep>deep box</div></div>
+<div class=veil data-n=veil><div class=ask data-n=ask>Sign up now</div></div>
+<dialog class=news data-n=dialog>Newsletter</dialog>
+<script>
+const q=location.search.slice(1), log=t=>navigator.sendBeacon('/log',t), all=[...document.querySelectorAll('[data-n]')];
+document.querySelector('.stubborn').style.setProperty('display','block','important');
+if(q=='veil')document.body.classList.add('locked');
+if(q=='dialog')setTimeout(()=>{try{document.querySelector('dialog').showModal()}catch{log('dialog is gone')}},300);
+const seen=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width&&r.height&&s.clipPath=='none'?1:0};
+const state=()=>all.map(e=>e.dataset.n+seen(e)).join(' ');
+let last='';const tell=()=>{const s=state();if(s!=last)log(`parts ${q}: ${last=s}`)};
+requestAnimationFrame(()=>{log(`first ${q}: ${state()}`);tell();setInterval(tell,100)});
+for(const t of ['mousedown','click','wheel'])document.addEventListener(t,e=>log(`heard ${t} ${e.target.dataset?.n??e.target.localName}`),{passive:true});
+let y=0;addEventListener('scroll',()=>{if(scrollY!=y)log(`scrolled ${(y=scrollY)>0}`)});
+document.querySelector('#inner').addEventListener('scroll',e=>{if(e.target.scrollTop>150&&!e.target.told)log('inner scrolled'),e.target.told=1});
+log(`trace ${Object.keys(window).filter(k=>/^(?!on).*(hide|part|send)/i.test(k)).join()||'none'}`);
+</script>

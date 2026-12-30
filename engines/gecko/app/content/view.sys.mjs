@@ -749,6 +749,10 @@ export class View {
       this.#icon = this.iconUrl = "";
       this.popup?.close();
       tell("Blocked", [this.id, 0]);
+      if (this.hiding) {
+        this.hiding = false;
+        tell("HideOver", this.id);
+      }
       this.#forget();
     }
     this.#tellUrl(location.spec);

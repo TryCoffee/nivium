@@ -44,6 +44,7 @@ mod leave;
 #[cfg(not(target_os = "linux"))]
 pub mod label;
 mod logins;
+mod parts;
 pub mod protected;
 pub mod privacy;
 mod stand_in;
@@ -51,7 +52,7 @@ mod uncover;
 #[cfg(target_os = "linux")]
 mod wire;
 
-use crate::engine::{Command, Event, ViewId};
+use crate::engine::{Command, Event, Hide, ViewId};
 use crate::profile::data_dir;
 #[cfg(not(target_os = "linux"))]
 use crate::{engine::EngineKind, profile};
@@ -165,6 +166,8 @@ struct View {
     protected: bool,
     /// It has given its memory back.
     asleep: bool,
+    /// The user is about to hide parts of the page.
+    hiding: bool,
 }
 
 impl Shared {
@@ -207,6 +210,9 @@ impl Shared {
         view.page = url;
         if new {
             self.page_left(id);
+            if std::mem::take(&mut view.hiding) {
+                self.send(id, Event::HideOver);
+            }
         }
         if new && !view.blocked.is_empty() {
             view.blocked.clear();
@@ -1005,7 +1011,7 @@ wrap_client! {
         }
         fn on_process_message_received(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, _source: ProcessId, message: Option<&mut ProcessMessage>) -> ::std::os::raw::c_int {
             if let (Some(b), Some(f), Some(m)) = (browser.as_deref(), frame.as_deref(), message.as_deref())
-                && (logins::answer(&self.shared, self.view, b, f, m) || protected::answer(&self.shared, self.view, b, f, m))
+                && (logins::answer(&self.shared, self.view, b, f, m) || protected::answer(&self.shared, self.view, b, f, m) || parts::answer(&self.shared, self.view, f, m))
             {
                 return 1;
             }
@@ -1327,6 +1333,8 @@ mod menu_ids {
     pub const OPEN_PRIVATE: i32 = 50102;
     pub const SEARCH: i32 = 50191;
     pub const INSPECT: i32 = 50162;
+    /// Our own (`MENU_ID_USER_FIRST`).
+    pub const HIDE: i32 = 26500;
     /// What we have no place for (a split view), and what hands the page or a picture on it to Google
     /// (image search, Lens, Gemini, translation).
     pub const NOT_OURS: [i32; 12] = [50111, 50124, 50127, 50128, 50134, 50135, 50161, 50174, 50193, 50234, 50235, 54034];
@@ -1339,7 +1347,7 @@ wrap_context_menu_handler! {
     }
 
     impl ContextMenuHandler {
-        fn on_before_context_menu(&self, _browser: Option<&mut Browser>, _frame: Option<&mut Frame>, _params: Option<&mut ContextMenuParams>, model: Option<&mut MenuModel>) {
+        fn on_before_context_menu(&self, browser: Option<&mut Browser>, _frame: Option<&mut Frame>, _params: Option<&mut ContextMenuParams>, model: Option<&mut MenuModel>) {
             let Some(model) = model else { return };
             for id in menu_ids::NOT_OURS {
                 model.remove(id);
@@ -1349,6 +1357,11 @@ wrap_context_menu_handler! {
                 let label = CefString::from(&model.label(menu_ids::SEARCH)).to_string();
                 let label = label.replace("Google", &privacy::search_name());
                 model.set_label(menu_ids::SEARCH, Some(&label.as_str().into()));
+            }
+            let at = model.index_of(menu_ids::INSPECT);
+            let page = browser.and_then(|b| b.main_frame()).map(|f| CefString::from(&f.url()).to_string());
+            if at >= 0 && page.is_some_and(|page| blocker::hides(&page)) {
+                model.insert_item_at(at as _, menu_ids::HIDE, Some(&"Hide this part of the page".into()));
             }
         }
 
@@ -1367,6 +1380,11 @@ wrap_context_menu_handler! {
                         show_dev_tools(self.view, &host, Some(Point { x: params.xcoord(), y: params.ycoord() }));
                     }
                     return 1;
+                }
+                menu_ids::HIDE => {
+                    // From the page's corner, as the page itself counts.
+                    let zoom = browser.and_then(|b| b.host()).map_or(1.0, |h| 1.2f64.powf(h.zoom_level()));
+                    Event::HideHere([params.xcoord(), params.ycoord()].map(|v| (v as f64 / zoom) as f32))
                 }
                 menu_ids::VIEW_SOURCE => Event::Source,
                 menu_ids::OPEN_WINDOW => Event::NewWindow(CefString::from(&params.link_url()).to_string()),
@@ -1721,6 +1739,9 @@ impl Chromium {
             return;
         };
         v.awaited |= matches!(command, Command::Navigate(_));
+        if let Command::Hide(what) = command {
+            v.hiding = what != Hide::Done;
+        }
         let next_find = match &command {
             Command::Find { query, .. } => {
                 let next = std::mem::replace(&mut v.last_find, query.clone()) == *query;
@@ -1831,6 +1852,7 @@ impl Chromium {
                     host.find(Some(&query.as_str().into()), forward as _, 0, next_find as _);
                 }
             }),
+            Command::Hide(what) => on_ui(move || parts::hide(&browser, what)),
             Command::StopFind => on_ui(move || {
                 if let Some(host) = browser.host() {
                     host.stop_finding(1);

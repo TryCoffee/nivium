@@ -184,7 +184,7 @@ pub fn start(clear: bool, at_once: bool) -> Result<Started, String> {
     clear_old(clear)?;
     let events = Events::default();
     let compositor = compositor::start(info, events.clone())?;
-    let (on, allowed) = blocker::settings();
+    let (on, allowed, parts) = blocker::settings();
     let link = Link {
         events: None,
         to: None,
@@ -198,7 +198,7 @@ pub fn start(clear: bool, at_once: bool) -> Result<Started, String> {
         asked: None,
         size: 0,
         privacy: Privacy::FIRST,
-        blocker: Blocker { on, allowed },
+        blocker: Blocker { on, allowed, parts },
         search: String::new(),
         plain: vec![],
         protected: false,
@@ -495,8 +495,8 @@ impl Chromium {
 
     pub fn configure(&self, privacy: Privacy) {
         let mut link = self.link();
-        let (on, allowed) = blocker::settings();
-        let blocker = Blocker { on, allowed };
+        let (on, allowed, parts) = blocker::settings();
+        let blocker = Blocker { on, allowed, parts };
         if link.privacy != privacy {
             link.privacy = privacy.clone();
             link.post(ToChromium::Privacy(privacy));

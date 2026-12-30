@@ -148,6 +148,14 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   that applies. It listens for the first change only, then looks at the whole page once it is idle: looking
   at every change cost 11 % in Speedometer. CEF traps: a native function without a name is never called, and `eval` without a place
   for the exception does nothing; neither says so. EasyList exempts `localhost` from hiding.
+- `ui/src/parts.rs`, `ui/src/chromium/parts.rs`, `parts.js`: the user hides parts of a page for good (the shield's menu, or the
+  page's own; test: `testing/kit/parts.sh`). The script runs only once they ask for it, in Chromium's pages and beside Gecko's
+  (`parts.sys.mjs`). It marks what is under the pointer on a layer of its own, hides what is clicked at once, and names it by a CSS
+  selector that fits nothing else on the page: from the nearest box with a name of its own, without names that look made up for
+  the day. The browser keeps the selectors by site (`Settings::hidden`) and gives them to the page the next time with the
+  other CSS (`blocker::hide`). They are not filter rules, so nothing is read anew, and since a page chooses the names in them,
+  only plain ones count (`parts::is_one`). With something that covers the page goes that the page cannot scroll; a dialog is taken
+  out of the page, or it would keep everything else from working.
 - `engines/gecko`: Gecko as a helper process, without building it: Mozilla's own Firefox ESR, started as
   `firefox-bin -app nivium/application.ini`, which runs our layer (`app/`, the engine's own
   JavaScript) instead of Firefox's interface. `layout.sh` fetches it (pinned by SHA-256), leaves out `browser/`,

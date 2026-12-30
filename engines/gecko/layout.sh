@@ -22,7 +22,7 @@ rm -rf "$out/engine/nivium"; cp -r "$here/app" "$out/engine/nivium"
 cp -r "$out/parts" "$out/engine/nivium/content/firefox"
 mv "$out/engine/nivium/content/firefox/tools" "$out/engine/nivium/tools"; mv "$out/engine/nivium/tools/tools.js" "$out/engine/nivium/defaults/preferences/"
 mkdir "$out/engine/nivium/defaults/settings"; mv "$out/engine/nivium/content/firefox/blocked" "$out/engine/nivium/defaults/settings/blocklists"
-cp "$here/../../ui/src/chromium/"{hide,logins}.js "$out/engine/nivium/content/"
+cp "$here/../../ui/src/chromium/"{hide,logins,parts}.js "$out/engine/nivium/content/"
 cp "$here/system/linux.js" "$out/engine/nivium/defaults/preferences/system.js"
 number "$out/engine/nivium" $VERSION
 cp "$here/browser-gecko" "$out/browser-gecko"

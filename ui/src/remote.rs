@@ -698,6 +698,9 @@ fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe
             });
         }
         FromHelper::Fullscreen(v, on) => (v, Event::Fullscreen(on)),
+        FromHelper::HideHere(v, at) => (v, Event::HideHere(at)),
+        FromHelper::Hiding { view, parts, wider } => (view, Event::Hiding { parts, wider }),
+        FromHelper::HideOver(v) => (v, Event::HideOver),
         FromHelper::Found { view, matches, active } => (view, Event::Find { matches, active }),
         FromHelper::Gone { view, id } => (view, Event::Gone(id)),
         FromHelper::Opened { view, new, url, behind, alone } => (view, Event::Opened { view: ViewId(new), url, behind, alone, private }),
@@ -872,6 +875,10 @@ impl Remotes {
             Command::ExitFullscreen if gecko => ToHelper::ExitFullscreen(v),
             Command::Find { query, forward } if gecko => ToHelper::Find { view: v, query, forward },
             Command::StopFind if gecko => ToHelper::StopFind(v),
+            Command::Hide(what) if gecko => {
+                let (step, at) = what.step();
+                ToHelper::Hide { view: v, step: step.into(), at }
+            }
             Command::Extension(id) if gecko => ToHelper::Extension(v, id),
             Command::DismissPopups if gecko => ToHelper::Dismiss(v),
             Command::Answer(id, answer) if gecko => ToHelper::Allow {

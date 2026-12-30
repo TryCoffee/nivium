@@ -41,6 +41,7 @@ mod net;
 mod notify;
 mod outside;
 mod pages;
+mod parts;
 mod scene;
 mod scriptlets;
 mod session;
@@ -323,6 +324,16 @@ struct Quitting {
     gone: Vec<(usize, Tab)>,
 }
 
+/// The user hides parts of a page.
+pub struct Hiding {
+    pub site: String,
+    /// What was hidden there before.
+    before: Vec<String>,
+    /// How many parts since then, and whether the last one can take the box around it along.
+    pub parts: usize,
+    pub wider: bool,
+}
+
 /// A page that does not open before the user has been asked.
 pub struct Held {
     pub url: String,
@@ -338,6 +349,7 @@ pub struct Tab {
     recorded: String,
     pub login_menu: Option<LoginMenu>,
     pub save_login: Option<SaveLogin>,
+    pub hiding: Option<Hiding>,
     /// Its page has asked for another program.
     outside: bool,
     /// The engine the user picked for this tab.
@@ -523,6 +535,21 @@ impl Tab {
 
     pub fn site(&self) -> Option<String> {
         (self.page == Page::Web).then(|| address::site(&self.url)).flatten()
+    }
+
+    /// Whether the user can hide parts of its page.
+    pub fn hides(&self, settings: &Settings) -> bool {
+        let web = self.view.is_some() && self.crashed.is_none() && self.held.is_none() && self.url.starts_with("http");
+        web && self.engine.hides() && settings.block_trackers && self.site().is_some_and(|site| !settings.trackers_allowed.contains(&site))
+    }
+
+    /// The user begins with that; `false`: it cannot be.
+    fn hide(&mut self, settings: &Settings) -> bool {
+        let Some(site) = self.site().filter(|_| self.hides(settings)) else { return false };
+        if self.hiding.is_none() {
+            self.hiding = Some(Hiding { before: settings.hidden.get(&site).cloned().unwrap_or_default(), site, parts: 0, wider: false });
+        }
+        true
     }
 }
 
@@ -792,6 +819,10 @@ pub enum Message {
     RememberEngine(bool),
     AllowTrackers(bool),
     AllowFingerprinting(bool),
+    /// To hide parts of the page, from the first step to the last.
+    Hide(engine::Hide),
+    /// All that was hidden on this site is to be seen again.
+    ShowHidden(String),
 
     /// Opens the page without encryption, or gives up.
     OpenHeld(bool),
@@ -1038,7 +1069,7 @@ impl App {
         let (tx, rx) = mpsc::unbounded();
         *EVENTS.lock().unwrap() = Some(rx);
         let settings = Settings::load();
-        blocker::configure(settings.block_trackers, &settings.trackers_allowed);
+        blocker::configure(settings.block_trackers, &settings.trackers_allowed, &settings.hidden);
         blocker::choose(lists::files(&settings.filter_lists, &settings.own_lists), settings.own_rules.clone());
         let mut shared = Shared::new(settings, Engines::start(tx));
         shared.configure_engines();
@@ -1740,7 +1771,7 @@ impl Shared {
 
     fn configure_engines(&mut self) {
         motion::set_wanted(self.settings.animations);
-        blocker::configure(self.settings.block_trackers, &self.settings.trackers_allowed);
+        blocker::configure(self.settings.block_trackers, &self.settings.trackers_allowed, &self.settings.hidden);
         blocker::choose(lists::files(&self.settings.filter_lists, &self.settings.own_lists), self.settings.own_rules.clone());
         chromium::label::DARK.store(self.look().dark, std::sync::atomic::Ordering::Relaxed);
         chromium::privacy::set_search_name(self.settings.search.to_string());
@@ -2153,6 +2184,7 @@ impl Browser {
             recorded: String::new(),
             login_menu: None,
             save_login: None,
+            hiding: None,
             outside: false,
             picked: None,
             menu: None,
@@ -2518,6 +2550,7 @@ impl Browser {
             // (`wake`), or nothing on it would be blocked. (Chromium itself holds back its requests until then.)
             if engine != EngineKind::Chromium && blocker::pending(&url) {
                 (tab.page, tab.asleep, tab.progress, tab.kept) = (Page::Web, true, Some(0.0), kept);
+                tab.moves_to(&url, &app.settings.site_zoom);
                 (tab.shown, tab.url) = (address::display(&url), url);
                 tab.title.clear();
                 return;
@@ -2542,6 +2575,9 @@ impl Browser {
         tab.title.clear();
         tab.blocked = 0;
         tab.held = None;
+        if tab.hiding.take().is_some() {
+            app.engines.send(tab.view.unwrap(), Command::Hide(engine::Hide::Done));
+        }
         tab.zoom_due = zooms || tab.zoom != 1.0;
         let view = tab.view.unwrap();
         if shown {
@@ -2550,7 +2586,6 @@ impl Browser {
         app.engines.send(view, kept.take().map_or(Command::Navigate(url), Command::Restore));
         if !shown {
             app.engines.send(view, Command::Visible(None));
-                tab.moves_to(&url, &app.settings.site_zoom);
         }
     }
 
@@ -2665,7 +2700,7 @@ impl Browser {
         // The page lies on top of our window only while it is there and nothing of ours is over it.
         // Fullscreen: a page over all of our window would leave it unseen, and the desktop then stops
         // giving it frames (seen with sway): beneath it, the page still shows through the hole.
-        let covered = page.is_none_or(|_| tab.painted.is_none()) || drawn || offering || self.tab_menu.is_some() || self.field_menu.is_some() || self.fullscreen && !cfg!(windows) || self.update_open && app.update.is_some() || tab.login_menu.is_some() || tab.save_login.is_some() || self.popup.is_some() || self.find.is_some() || tab.question().is_some() || self.side_over
+        let covered = page.is_none_or(|_| tab.painted.is_none()) || drawn || offering || self.tab_menu.is_some() || self.field_menu.is_some() || self.fullscreen && !cfg!(windows) || self.update_open && app.update.is_some() || tab.login_menu.is_some() || tab.save_login.is_some() || tab.hiding.is_some() || self.popup.is_some() || self.find.is_some() || tab.question().is_some() || self.side_over
             // Glass: our window draws the page's round corners (the Mac: the page's own window has them; Windows: ours
             // is always above).
             || app.settings.glass && cfg!(target_os = "linux");
@@ -2811,6 +2846,33 @@ impl Browser {
                         }
                         tab.blocked = n;
                     }
+                    EngineEvent::HideHere(place) => {
+                        if tab.hide(&app.settings) {
+                            app.engines.send(view, Command::Hide(engine::Hide::At(place)));
+                        }
+                    }
+                    EngineEvent::Hiding { parts, wider } => {
+                        // Not unless the user is at it.
+                        if let Some(h) = &mut tab.hiding {
+                            let mut all = h.before.clone();
+                            all.extend(parts.into_iter().filter(|p| parts::is_one(p) && !h.before.contains(p)));
+                            all.truncate(parts::MOST.max(h.before.len()));
+                            (h.parts, h.wider) = (parts::count(&all[h.before.len()..]), wider);
+                            let site = h.site.clone();
+                            if all.is_empty() {
+                                app.settings.hidden.remove(&site);
+                            } else {
+                                app.settings.hidden.insert(site, all);
+                            }
+                            app.save();
+                        }
+                    }
+                    EngineEvent::HideOver => {
+                        if tab.hiding.take().is_some() {
+                            // Its page may still be there.
+                            app.engines.send(view, Command::Hide(engine::Hide::Done));
+                        }
+                    }
                     EngineEvent::Find { matches, active } => {
                         if let Some(find) = &mut self.find {
                             (find.matches, find.active) = (matches, active);
@@ -2856,7 +2918,7 @@ impl Browser {
                     EngineEvent::Crashed(why) => {
                         (tab.menu, tab.dialog, tab.progress, tab.painted) = (None, None, None, None);
                         tab.asks.clear();
-                        (tab.recording, tab.fetching) = (false, false);
+                        (tab.recording, tab.fetching, tab.hiding) = (false, false, None);
                         tab.crashed = Some(why);
                     }
                     EngineEvent::Closed => return self.page_closed(app, view),
@@ -3442,6 +3504,26 @@ impl Browser {
                     self.send_active(app, Command::Reload);
                 }
             }
+            Message::Hide(step) => {
+                self.popup = None;
+                let tab = self.tab_mut();
+                let on = match step {
+                    engine::Hide::Choose | engine::Hide::At(_) => tab.hide(&app.settings),
+                    engine::Hide::Done => tab.hiding.take().is_some(),
+                    engine::Hide::Wider | engine::Hide::Back => tab.hiding.is_some(),
+                };
+                if on {
+                    self.send_active(app, Command::Hide(step));
+                }
+            }
+            Message::ShowHidden(site) => {
+                app.settings.hidden.remove(&site);
+                app.save();
+                if self.tab().site() == Some(site) {
+                    self.popup = None;
+                    self.send_active(app, Command::Reload);
+                }
+            }
             Message::OpenPopup(url) => {
                 chromium::privacy::open_anyway(&url);
                 app.configure_engines();
@@ -3860,6 +3942,8 @@ impl Browser {
                     Some(Message::ToggleFullscreen)
                 } else if self.popup.is_some() {
                     Some(Message::ClosePopup)
+                } else if self.tab().hiding.is_some() && self.tab().menu.is_none() && self.editing.is_none() {
+                    Some(Message::Hide(engine::Hide::Done))
                 } else if let Some(menu) = &self.tab().menu {
                     Some(Message::MenuPick(menu.id, None))
                 } else if let Some(dialog) = &self.tab().dialog {

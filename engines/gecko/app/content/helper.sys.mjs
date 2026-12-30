@@ -8,6 +8,7 @@ import * as pipe from "chrome://nivium/content/pipe.sys.mjs";
 import { tabs } from "chrome://nivium/content/tabs.sys.mjs";
 import * as extensions from "chrome://nivium/content/extensions.sys.mjs";
 import * as logins from "chrome://nivium/content/logins.sys.mjs";
+import * as parts from "chrome://nivium/content/parts.sys.mjs";
 import * as protectedMedia from "chrome://nivium/content/protected.sys.mjs";
 import { print } from "chrome://nivium/content/print.sys.mjs";
 import { cancel as cancelSave, save, saving } from "chrome://nivium/content/save.sys.mjs";
@@ -187,6 +188,9 @@ function receive(message) {
       break;
     case "StopFind":
       view.stopFind();
+      break;
+    case "Hide":
+      parts.hide(view, value);
       break;
     case "ExitFullscreen":
       view.exitFullscreen();

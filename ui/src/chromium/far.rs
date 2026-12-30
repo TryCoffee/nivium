@@ -131,7 +131,7 @@ pub fn run() -> Result<(), String> {
     blocker::follow(filters.clone());
     privacy::prepare(&root);
     let Start { socket, number, widevine, blocker: block, privacy: wanted, search, plain, opened, protected: ask, window } = start;
-    blocker::configure(block.on, &block.allowed);
+    blocker::configure(block.on, &block.allowed, &block.parts);
     privacy::set_search_name(search);
     plain.iter().for_each(|url| privacy::allow_plain(url));
     opened.iter().for_each(|url| privacy::open_anyway(url));
@@ -174,7 +174,7 @@ fn handle(c: &'static Chromium, message: ToChromium, filters: &std::path::Path) 
         ToChromium::CancelDownload(id) => c.cancel_download(id),
         ToChromium::WhoAsks(others) => c.who_asks(others),
         ToChromium::Privacy(wanted) => c.configure(wanted),
-        ToChromium::Blocker(b) => blocker::configure(b.on, &b.allowed),
+        ToChromium::Blocker(b) => blocker::configure(b.on, &b.allowed, &b.parts),
         ToChromium::Rules => {
             let filters = filters.to_owned();
             std::thread::spawn(move || blocker::renewed(&filters));

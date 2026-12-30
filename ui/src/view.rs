@@ -2,7 +2,7 @@
 
 use crate::content::{Hole, Page as PageProgram};
 use crate::downloads::State;
-use crate::engine::{Answer, Ask, DialogKind, EngineKind, ExtensionIcon, Instead, MenuItem, Permission};
+use crate::engine::{Answer, Ask, DialogKind, EngineKind, ExtensionIcon, Hide, Instead, MenuItem, Permission};
 use crate::remote::protocol::Manage;
 use crate::field::field;
 use crate::glass::{self, Glass, Opening};
@@ -12,8 +12,8 @@ use crate::settings::{self, Drm, GlassChoice, SearchEngine, StartPicture, ThemeC
 use crate::style::Look;
 use crate::updates::{INSTALL, Installed, Release, installed};
 use crate::updating::State as Updating;
-use crate::{ImportState, LoginMenu, Offer, SaveLogin, TabAction, TabMenu, passwords, places, sync};
-use crate::{ADDRESS, Browser, Shared, Category, DIALOG, DIALOG_SECRET, FIND, Message, NEW_TAB_SEARCH, Page, PageDialog, PageMenu, Popup, Held, SETTINGS, SettingChange, Tab, address, blocker, certificate, clock, lists, motion, scene};
+use crate::{Hiding, ImportState, LoginMenu, Offer, SaveLogin, TabAction, TabMenu, passwords, places, sync};
+use crate::{ADDRESS, Browser, Shared, Category, DIALOG, DIALOG_SECRET, FIND, Message, NEW_TAB_SEARCH, Page, PageDialog, PageMenu, Popup, Held, SETTINGS, SettingChange, Tab, address, blocker, certificate, clock, lists, motion, parts, scene};
 use iced::widget::{
     button, center, checkbox, column, container, hover, image, mouse_area, opaque, pick_list, popover, row, rule, scrollable, shader, space,
     stack, svg, text, text_input, transition,
@@ -608,26 +608,26 @@ impl Browser {
             let line = row![checkbox(on).size(16).on_toggle_maybe(change.clone().map(|m| move |_: bool| m.clone())), words, text(count.unwrap_or_default()).size(12).color(look.muted)].spacing(12).align_y(Alignment::Center);
             Part::Line(format!("{name} {about}"), button(line).padding(Padding::from([7, 12])).width(Fill).style(look.row(false)).on_press_maybe(change).boxed())
         };
-        let mut parts = vec![];
+        let mut lines = vec![];
         let heading = |name: &'static str| Part::Other(container(text(name).size(12).color(look.muted)).padding(Padding { top: 12.0, right: 0.0, bottom: 4.0, left: 12.0 }).boxed());
         if fits(["always in use", "easylist easyprivacy ublock origin"]) {
-            parts.push(entry(s.block_trackers, "Ads and trackers", "Always in use. EasyList, EasyPrivacy, uBlock Origin", None, None));
+            lines.push(entry(s.block_trackers, "Ads and trackers", "Always in use. EasyList, EasyPrivacy, uBlock Origin", None, None));
         }
         for group in lists::Group::ALL {
             let some: Vec<_> = lists::ALL.iter().filter(|l| l.group == group && fits([l.name, l.about])).collect();
             if some.is_empty() {
                 continue;
             }
-            parts.push(heading(group.name()));
+            lines.push(heading(group.name()));
             for l in some {
                 let on = l.is_on(&s.filter_lists);
-                parts.push(entry(on, l.name, l.about, (on && s.block_trackers).then(|| rules(l.from)), Some(Message::ChooseList(l.id, !on))));
+                lines.push(entry(on, l.name, l.about, (on && s.block_trackers).then(|| rules(l.from)), Some(Message::ChooseList(l.id, !on))));
             }
         }
-        parts.push(heading("Your own"));
+        lines.push(heading("Your own"));
         for own in s.own_lists.iter().chain(&s.own_rules) {
             let count = s.own_lists.contains(own).then(|| rules(&[own]));
-            parts.push(Part::Other(
+            lines.push(Part::Other(
                 row![
                     text(own.clone()).size(13).width(Fill).wrapping(text::Wrapping::WordOrGlyph),
                     text(count.unwrap_or_default()).size(12).color(look.muted),
@@ -642,8 +642,28 @@ impl Browser {
         let typed = text_input("Address of a list (https://...), or a rule such as  example.com##.banner", &self.filter_typed).on_input(Message::FilterEdited).on_submit(Message::AddFilter).size(13).padding(9).style(look.input());
         let typed = self.with_menu("filter", &self.filter_typed, typed, look);
         let add = button(text("Add").size(13)).padding(Padding::from([8, 14])).style(look.row(false)).on_press(Message::AddFilter);
-        parts.push(Part::Other(container(row![typed, add].spacing(8).align_y(Alignment::Center)).padding(Padding::from([4, 12])).boxed()));
-        parts
+        lines.push(Part::Other(container(row![typed, add].spacing(8).align_y(Alignment::Center)).padding(Padding::from([4, 12])).boxed()));
+        if !s.hidden.is_empty() && fits(["hidden by you", "hide parts of pages"]) {
+            lines.push(heading("Hidden by you"));
+            for (site, hidden) in &s.hidden {
+                let count = match parts::count(hidden) {
+                    1 => "1 part".to_owned(),
+                    n => format!("{n} parts"),
+                };
+                lines.push(Part::Other(
+                    row![
+                        text(site.clone()).size(13).width(Fill).wrapping(text::Wrapping::WordOrGlyph),
+                        text(count).size(12).color(look.muted),
+                        button(text("Show again").size(12)).padding(Padding::from([4, 8])).style(look.row(false)).on_press(Message::ShowHidden(site.clone())),
+                    ]
+                    .spacing(12)
+                    .align_y(Alignment::Center)
+                    .padding(Padding::from([3, 12]))
+                    .boxed(),
+                ));
+            }
+        }
+        lines
     }
 
     fn progress(&self, look: Look) -> Element<'_, Message> {
@@ -687,6 +707,9 @@ impl Browser {
                 };
                 if self.find.is_some() {
                     layers = layers.push(container(self.find_bar(look)).align_right(Fill).padding(12).boxed());
+                }
+                if let Some(hiding) = &tab.hiding {
+                    layers = layers.push(container(self.hide_bar(look, hiding)).center_x(Fill).padding(12).boxed());
                 }
                 if let Some(save) = &tab.save_login {
                     layers = layers.push(container(self.save_login_box(look, save)).align_left(Fill).padding(12).boxed());
@@ -770,6 +793,36 @@ impl Browser {
         let top = if y + h + height <= self.page_size.1 { y + h + 2.0 } else { (y - height - 2.0).max(0.0) };
         let list = motion::drop_in(look, container(list).padding(4).width(width).style(look.popup()).boxed(), look.popup_radius());
         container(list).padding(Padding { top, right: 0.0, bottom: 0.0, left }).boxed()
+    }
+
+    /// Above the page while the user hides parts of it.
+    fn hide_bar<'a>(&self, look: Look, hiding: &'a Hiding) -> Element<'a, Message> {
+        let words = match hiding.parts {
+            0 => format!("Click what you want to hide on {}", hiding.site),
+            1 => format!("Hidden on {} from now on", hiding.site),
+            n => format!("{n} parts hidden on {} from now on", hiding.site),
+        };
+        // Where there is no room for all of it beside each other, the buttons go below.
+        let wide = self.page_size.0 > words.chars().count() as f32 * 8.0 + 380.0;
+        let choice = |label: &'static str, step: Hide| button(text(label).size(13).wrapping(text::Wrapping::None)).padding(Padding::from([6, 12])).on_press(Message::Hide(step));
+        let words = row![icon(Icon::Hide, look.muted, 16.0), text(words).size(13).wrapping(text::Wrapping::None).ellipsis(text::Ellipsis::Middle)].spacing(10).align_y(Alignment::Center);
+        let mut choices = row![].spacing(10).align_y(Alignment::Center);
+        if hiding.parts > 0 {
+            choices = choices.push(choice("Undo", Hide::Back).style(look.row(false)).boxed());
+            if hiding.wider {
+                choices = choices.push(choice("Hide more around it", Hide::Wider).style(look.row(false)).boxed());
+            }
+            choices = choices.push(choice("Done", Hide::Done).style(look.primary()).boxed());
+        } else {
+            choices = choices.push(choice("Cancel", Hide::Done).style(look.row(false)).boxed());
+        }
+        let bar = if wide {
+            row![words, choices].spacing(10).align_y(Alignment::Center).boxed()
+        } else {
+            column![container(words).padding(Padding { top: 4.0, ..Padding::ZERO }), choices].spacing(6).align_x(Alignment::End).boxed()
+        };
+        let bar = container(bar).padding(Padding { top: 6.0, right: 8.0, bottom: 6.0, left: 14.0 }).style(look.popup());
+        opaque(motion::drop_in(look, bar.boxed(), look.popup_radius())).boxed()
     }
 
     fn save_login_box<'a>(&self, look: Look, save: &'a SaveLogin) -> Element<'a, Message> {
@@ -1279,7 +1332,19 @@ impl Browser {
                 labelled(look, s.resist_fingerprinting && !s.fingerprinting_allowed.contains(&site), "Protect from fingerprinting on this site".into(), s.resist_fingerprinting, |on| Message::AllowFingerprinting(!on)),
             );
         }
-        popup_box(look, column![header, rule::horizontal(1), switches].spacing(10), 320.0)
+        let mut body = column![header, rule::horizontal(1), switches].spacing(10);
+        let hidden = app.settings.hidden.get(&site).map_or(0, |h| parts::count(h));
+        if tab.hides(&app.settings) {
+            let hide = button(row![icon(Icon::Hide, look.text, 16.0), text("Hide something on this page").size(13)].spacing(10).align_y(Alignment::Center));
+            let hide = hide.padding(Padding::from([7, 8])).width(Fill).style(look.row(false)).on_press(Message::Hide(Hide::Choose));
+            body = body.push(rule::horizontal(1).boxed()).push(hide.boxed());
+            if hidden > 0 {
+                let words = text(if hidden == 1 { "You have hidden 1 part".to_owned() } else { format!("You have hidden {hidden} parts") }).size(12).color(look.muted);
+                let show = button(text("Show again").size(12)).padding(Padding::from([3, 8])).style(look.row(false)).on_press(Message::ShowHidden(site));
+                body = body.push(row![container(words).width(Fill), show].spacing(8).align_y(Alignment::Center).padding(Padding { left: 8.0, ..Padding::ZERO }).boxed());
+            }
+        }
+        popup_box(look, body, 320.0)
     }
 
     fn downloads_popup<'a>(&'a self, app: &'a Shared, look: Look) -> Element<'a, Message> {

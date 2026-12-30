@@ -9,6 +9,7 @@
 //! often as they ask (EasyList: every four days, uBlock's quick fixes: every eight hours).
 
 use crate::pages::{Pages, Sorter, Source};
+use crate::parts::Parts;
 use adblock::Engine;
 use adblock::lists::{ExpiresInterval, FilterSet, ParseOptions, read_list_metadata};
 use adblock::request::Request;
@@ -143,6 +144,8 @@ struct State {
     on: bool,
     /// Sites (as in `address::site`) where trackers are allowed.
     allowed: Vec<String>,
+    /// What the user has hidden.
+    parts: Parts,
     rules: Option<Arc<Rules>>,
     /// Until when requests may be held back for the rules.
     patience: Option<Instant>,
@@ -157,7 +160,7 @@ impl State {
     }
 }
 
-static STATE: RwLock<State> = RwLock::new(State { on: false, allowed: vec![], rules: None, patience: None, reading: false });
+static STATE: RwLock<State> = RwLock::new(State { on: false, allowed: vec![], parts: Parts::new(), rules: None, patience: None, reading: false });
 static WAITING: Mutex<Vec<Box<dyn FnOnce() + Send>>> = Mutex::new(vec![]);
 /// Whole pages, until the lists are read.
 static PAGES: Mutex<Vec<Box<dyn FnOnce() + Send>>> = Mutex::new(vec![]);
@@ -166,11 +169,12 @@ static WAKE: Mutex<Option<Sender<()>>> = Mutex::new(None);
 static OPENED: Mutex<Vec<String>> = Mutex::new(vec![]);
 
 /// Takes over the settings; needed at start and after each change.
-pub fn configure(on: bool, allowed: &[String]) {
+pub fn configure(on: bool, allowed: &[String], parts: &Parts) {
     {
         let mut s = STATE.write().unwrap();
         s.on = on;
         s.allowed = allowed.to_vec();
+        s.parts.clone_from(parts);
     }
     // Switched on for the first time: the lists may have to be fetched.
     if let Some(wake) = WAKE.lock().unwrap().as_ref() {
@@ -180,9 +184,15 @@ pub fn configure(on: bool, allowed: &[String]) {
 
 /// What it was told last.
 #[allow(dead_code)] // not in engine helpers
-pub fn settings() -> (bool, Vec<String>) {
+pub fn settings() -> (bool, Vec<String>, Parts) {
     let s = STATE.read().unwrap();
-    (s.on, s.allowed.clone())
+    (s.on, s.allowed.clone(), s.parts.clone())
+}
+
+/// Whether the user can have parts of this page hidden.
+#[allow(dead_code)] // only Chromium asks
+pub fn hides(page: &str) -> bool {
+    crate::site::site(page).is_some() && page.starts_with("http") && STATE.read().unwrap().applies(page)
 }
 
 /// Whether there are rules to block by.
@@ -312,10 +322,15 @@ fn behind(engine: &Engine, url: &str, names: &[String], source: &str, kind: &str
 /// if nothing was seen yet, else those for the class names (by spaces) and ids (by lines) seen. Also
 /// whether it is worth reporting more of those. `None`: nothing is hidden there.
 pub fn hide(page: &str, url: &str, classes: &str, ids: &str) -> Option<Hidden> {
-    let engine = &rules_for(page)?.engine;
-    let site = engine.url_cosmetic_resources(url);
     let first = classes.is_empty() && ids.is_empty();
-    let special = if first { site.procedural_actions.into_iter().collect() } else { vec![] };
+    // In the page itself, not in frames.
+    let parts = if first && page == url { parts(page) } else { vec![] };
+    let Some(rules) = rules_for(page) else {
+        return (!parts.is_empty()).then(|| Hidden { selectors: vec![], special: dialogs(&parts), parts, watch: false });
+    };
+    let engine = &rules.engine;
+    let site = engine.url_cosmetic_resources(url);
+    let special = if first { site.procedural_actions.into_iter().chain(dialogs(&parts)).collect() } else { vec![] };
     let selectors = if first {
         site.hide_selectors.into_iter().collect()
     } else if site.generichide {
@@ -323,11 +338,24 @@ pub fn hide(page: &str, url: &str, classes: &str, ids: &str) -> Option<Hidden> {
     } else {
         engine.hidden_class_id_selectors(classes.split(' '), ids.lines(), &site.exceptions)
     };
-    Some(Hidden { selectors, special, watch: !site.generichide })
+    Some(Hidden { selectors, parts, special, watch: !site.generichide })
+}
+
+fn dialogs(parts: &[String]) -> Vec<String> {
+    parts.iter().filter_map(|p| crate::parts::removal(p)).collect()
+}
+
+/// What the user has hidden on the site of this page.
+fn parts(page: &str) -> Vec<String> {
+    let s = STATE.read().unwrap();
+    let parts = crate::site::site(page).filter(|_| s.applies(page)).and_then(|site| s.parts.get(&site));
+    parts.into_iter().flatten().filter(|p| crate::parts::is_one(p)).cloned().collect()
 }
 
 pub struct Hidden {
     pub selectors: Vec<String>,
+    /// What the user has hidden there. Only with the first answer.
+    pub parts: Vec<String>,
     /// Rules that CSS cannot express ("a box with this text"), as JSON: see `hide.js`. Only with the first
     /// answer.
     #[allow(dead_code)] // not in engine helpers
@@ -340,7 +368,8 @@ impl Hidden {
     /// One rule each, by lines: a selector the engine does not know spoils only its own.
     #[allow(dead_code)]
     pub fn css(&self) -> String {
-        self.selectors.iter().map(|s| format!("{s}{{display:none!important}}")).collect::<Vec<_>>().join("\n")
+        let rules = self.selectors.iter().map(|s| format!("{s}{{display:none!important}}"));
+        rules.chain(self.parts.iter().map(|p| crate::parts::css(p))).collect::<Vec<_>>().join("\n")
     }
 }
 
@@ -761,7 +790,7 @@ mod tests {
         let page = "https://www.news.test/a";
         let check = |url, source, kind| check(url, page, source, kind, "GET");
 
-        configure(true, &[]);
+        configure(true, &[], &Parts::new());
         assert_eq!(check("https://tracker.test/t.js", page, "script"), Verdict::Block);
         assert_eq!(check("https://tracker.test/ok.js", page, "script"), Verdict::Allow);
         assert_eq!(check("https://news.test/app.js", page, "script"), Verdict::Allow);
@@ -791,10 +820,18 @@ mod tests {
         assert!(script_in_chromium(page, page).unwrap().contains("globalPrivacyControl"));
         assert!(script_in_chromium("https://own.test/", "https://own.test/").unwrap().contains(r#"of ["script-src 'self'"]"#));
 
-        configure(true, &["news.test".into()]);
+        // What the user has hidden: in the page itself, at first; nothing that is no part.
+        let parts = Parts::from([("news.test".into(), ["div.a", "x{}", "body > dialog"].map(String::from).to_vec())]);
+        configure(true, &[], &parts);
+        let hidden = |page, url, classes| hide(page, url, classes, "").map(|h| (h.parts.len(), h.special.len(), h.css().contains("div.a:not(")));
+        assert_eq!([hidden(page, page, ""), hidden(page, page, "x"), hidden(page, "https://news.test/frame", ""), hidden("https://own.test/", "https://own.test/", "")], [Some((2, 1, true)), Some((0, 0, false)), Some((0, 0, false)), Some((0, 0, false))]);
+        assert!(hides(page) && !hides("chrome://settings/"));
+
+        configure(true, &["news.test".into()], &parts);
+        assert!(hide(page, page, "", "").is_none() && !hides(page));
         assert_eq!(check("https://tracker.test/t.js", page, "script"), Verdict::Allow);
         assert!(!popup("https://shop.test/", page));
-        configure(false, &[]);
+        configure(false, &[], &Parts::new());
         assert_eq!(check("https://tracker.test/t.js", page, "script"), Verdict::Allow);
         assert_eq!(script_in_chromium(page, page), None);
     }

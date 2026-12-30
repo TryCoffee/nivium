@@ -171,6 +171,7 @@ export class NiviumPageChild extends JSWindowActorChild {
     this.docShell.docViewer?.QueryInterface(Ci.nsIDocumentViewerEdit).setCommandNode(target);
     this.sendAsyncMessage("Menu", {
       at: [event.screenX * window.devicePixelRatio, event.screenY * window.devicePixelRatio],
+      place: [event.screenX, event.screenY],
       link: link && this.#may(link) ? link : null,
       image: image && this.#may(image) ? image : null,
       editable, selected: !!text, element: lazy.ContentDOMReference.get(target),

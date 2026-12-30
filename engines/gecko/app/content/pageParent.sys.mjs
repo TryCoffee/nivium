@@ -2,6 +2,8 @@
 
 import { ExtensionParent } from "resource://gre/modules/ExtensionParent.sys.mjs";
 import { inspect } from "./tools.sys.mjs";
+import { tell } from "./pipe.sys.mjs";
+import * as rules from "./rules.sys.mjs";
 import { FOLDER, REPOST } from "./questions.sys.mjs";
 import { save } from "./services.sys.mjs";
 
@@ -33,7 +35,7 @@ export class NiviumPageParent extends JSWindowActorParent {
     }
   }
 
-  #menu(view, { at, link, image, editable, selected, element, about }) {
+  #menu(view, { at, place, link, image, editable, selected, element, about }) {
     const command = (label, name, enabled = true) => ({ label, enabled, run: () => this.sendAsyncMessage("Command", name) });
     const copy = (label, text) => ({ label, run: () => Cc["@mozilla.org/widget/clipboardhelper;1"].getService(Ci.nsIClipboardHelper).copyString(text) });
     const open = (label, url) => ({ label, run: () => view.newTab(url, true) });
@@ -70,7 +72,8 @@ export class NiviumPageParent extends JSWindowActorParent {
       groups.push(theirs);
     }
     if (!popup) {
-      groups.push([{ label: "Inspect", run: () => inspect(view, element) }]);
+      const hide = { label: "Hide this part of the page", run: () => tell("HideHere", [view.id, place]) };
+      groups.push([...(rules.hides(view.url) ? [hide] : []), { label: "Inspect", run: () => inspect(view, element) }]);
     }
     view.menu([...at, 0, 0], groups.flatMap((g, i) => (i ? [null, ...g] : g)), global?.menusGone);
   }

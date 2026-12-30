@@ -68,6 +68,8 @@ pub struct Start {
 pub struct Blocker {
     pub on: bool,
     pub allowed: Vec<String>,
+    /// What the user has hidden.
+    pub parts: crate::parts::Parts,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

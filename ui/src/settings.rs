@@ -22,6 +22,8 @@ pub struct Settings {
     pub own_lists: Vec<String>,
     /// Rules of the user's own, in the form lists have.
     pub own_rules: Vec<String>,
+    /// Parts of pages that the user has hidden, by site.
+    pub hidden: crate::parts::Parts,
     /// Sites where trackers and foreign cookies are let through.
     pub trackers_allowed: Vec<String>,
     /// Cookies of other sites embedded in a page.
@@ -82,6 +84,7 @@ impl Default for Settings {
             filter_lists: BTreeMap::new(),
             own_lists: vec![],
             own_rules: vec![],
+            hidden: Default::default(),
             trackers_allowed: vec![],
             block_foreign_cookies: true,
             https_only: true,

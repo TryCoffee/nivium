@@ -45,6 +45,11 @@ impl EngineKind {
         matches!(self, EngineKind::Chromium | EngineKind::Gecko)
     }
 
+    /// Whether the user can hide parts of its pages.
+    pub fn hides(self) -> bool {
+        matches!(self, EngineKind::Chromium | EngineKind::Gecko)
+    }
+
     /// Whether it can search in the page.
     pub fn finds(self) -> bool {
         matches!(self, EngineKind::Chromium | EngineKind::Gecko)
@@ -275,6 +280,8 @@ pub enum Command {
     Input(Input),
     Find { query: String, forward: bool },
     StopFind,
+    /// The user hides parts of the page: answered by [`Event::Hiding`].
+    Hide(Hide),
     /// Shown in this window of ours, or hidden: hidden views may throttle or sleep.
     #[serde(skip)]
     Visible(Option<iced::window::Id>),
@@ -298,6 +305,32 @@ pub enum Command {
     Close,
     /// Close unless the page has unsaved changes: [`Event::Closed`], or a question to the user first.
     AskClose,
+}
+
+/// What the user does to hide parts of a page for good (`parts.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum Hide {
+    /// They are about to point at something: the page marks what is under the pointer, and a click hides it.
+    Choose,
+    /// The same, beginning with what is at this place, as [`Event::HideHere`] has told it.
+    At([f32; 2]),
+    /// What was hidden last is to take the box around it along.
+    Wider,
+    Back,
+    Done,
+}
+
+impl Hide {
+    /// As `parts.js` calls it.
+    pub fn step(self) -> (&'static str, [f32; 2]) {
+        match self {
+            Hide::Choose => ("choose", [0.0; 2]),
+            Hide::At(place) => ("at", place),
+            Hide::Wider => ("wider", [0.0; 2]),
+            Hide::Back => ("back", [0.0; 2]),
+            Hide::Done => ("done", [0.0; 2]),
+        }
+    }
 }
 
 /// Input for the page, in logical pixels relative to the page's top left corner.
@@ -353,6 +386,12 @@ pub enum Event {
     /// How many trackers (distinct hosts) were blocked on the page so far.
     Blocked(u32),
     Find { matches: u32, active: u32 },
+    /// The user wants to hide what is at this place, says the page's menu: a [`Command::Hide`] is to follow.
+    HideHere([f32; 2]),
+    /// All that has been hidden since then, as selectors (`parts::is_one`), and whether the last one can take more along.
+    Hiding { parts: Vec<String>, wider: bool },
+    /// The user is done with it, or the page is gone.
+    HideOver,
     /// The page wants a new window (a link with target=_blank, window.open), or the user wants a link
     /// in one (middle click, Ctrl+click: behind the tab on screen): open it as a tab.
     NewTab { url: String, behind: bool },

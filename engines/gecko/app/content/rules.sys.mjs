@@ -67,6 +67,9 @@ export function trackers(block, sites) {
   refresh();
 }
 
+/** Whether the user can have parts of this page hidden: that goes with the rest that blocking does. */
+export const hides = url => on && /^https?:/.test(url) && !allowed.trackers.includes(URL.parse(url)?.host.replace(/^www\./, ""));
+
 export function foreignCookies(block, sites) {
   allowed.cookies = sites;
   allow();

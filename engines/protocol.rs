@@ -36,6 +36,8 @@ pub enum ToHelper {
     /// Searches in the page; answered by [`FromHelper::Found`].
     Find { view: u64, query: String, forward: bool },
     StopFind(u64),
+    /// The user hides parts of the page; `step` as in `parts.js`, `at` from a [`FromHelper::HideHere`].
+    Hide { view: u64, step: String, at: [f32; 2] },
     /// Close the page, unless it objects and the user stays: [`FromHelper::Closed`] once it may go.
     AskClose(u64),
     /// Which pages may object to that? For a [`FromHelper::WouldAsk`].
@@ -229,6 +231,11 @@ pub enum FromHelper {
     /// The page went fullscreen (a video), or left it.
     Fullscreen(u64, bool),
     Found { view: u64, matches: u32, active: u32 },
+    /// The user wants to hide what is at this place on the screen, says the page's menu.
+    HideHere(u64, [f32; 2]),
+    /// What has been hidden since then, and whether the last one can take more along.
+    Hiding { view: u64, parts: Vec<String>, wider: bool },
+    HideOver(u64),
     /// What to hide in the document at `url`, inside the tab's `page`: nothing seen in it yet, or these class
     /// names (by spaces) and ids (by lines). Answered by [`ToHelper::Page`].
     Page { ask: u64, page: String, url: String, classes: String, ids: String },
