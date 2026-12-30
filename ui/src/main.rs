@@ -2550,6 +2550,7 @@ impl Browser {
         app.engines.send(view, kept.take().map_or(Command::Navigate(url), Command::Restore));
         if !shown {
             app.engines.send(view, Command::Visible(None));
+                tab.moves_to(&url, &app.settings.site_zoom);
         }
     }
 
