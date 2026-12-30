@@ -11,7 +11,7 @@ sockets() {
   go a sockets "wait 4000" $U/ok.js; go a sockets "$seen" $U/sockets.html
   check "sockets to trackers blocked: page, frame, workers" "$(count '^socket from .*=blocked$') $(times 'server got socket')" "5 1"; check "own socket opens" "$(has 'own socket=open')" yes
   check "tracker behind another name blocked, other scripts not" "$(has 'picture by another name=blocked') $(has 'other script=LOADED')" "yes yes"
-  config sockets_named "${rules/%]\\n/, \"@@||www.wikipedia.org^\$cname\"]\\n}"; go a sockets_named "$seen" $U/sockets.html; check "a list may say that another name does not matter" "$(has 'picture by another name=LOADED') $(count '^socket from .*=blocked$')" "yes 5"
+  config sockets_named "${rules/%]\\n/, \"@@||www.wikipedia.org^\$cname\"]\\n}"; go a sockets_named "wait 4000" $U/ok.js; go a sockets_named "$seen" $U/sockets.html; check "a list may say that another name does not matter" "$(has 'picture by another name=LOADED') $(count '^socket from .*=blocked$')" "yes 5"
   go a sockets_off "$seen" $U/sockets.html; check "sockets and names: nothing blocked where trackers are allowed" "$(count '=open$') $(count '=LOADED$') $(count '=blocked$')" "6 2 0"
 }
 boxes="until 15 5x ^(at load|added later|class changed later|normal text|in a frame)=; wait 500"

@@ -2,7 +2,7 @@
 //! WebSockets of pages, and the real names of servers. A tracker may stand behind a name of the site
 //! itself (metrics.shop.com): DNS gives it away, with an alias (CNAME) such as shop.tracker.net.
 
-use super::{count_blocked, own, page_of, with_tab};
+use super::{Event, count_blocked, own, page_of, with_tab};
 use crate::blocker::{self, Verdict};
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -25,7 +25,7 @@ impl Asked {
     /// What the rules say; `Wait` also while the names of the server are looked up.
     pub fn now(&self) -> Verdict {
         let mut verdict = blocker::check(&self.url, &self.page, &self.source, self.kind, &self.method);
-        // The tab's own page always loads, and without delay.
+        // The tab's own page always loads.
         if verdict == Verdict::Allow && self.kind != "document" && let Some(host) = self.host_to_look_up() {
             verdict = match known(&host) {
                 Some(names) => self.by_names(&names),
@@ -36,6 +36,16 @@ impl Asked {
             count_blocked(self.tab, &self.page, &self.url);
         }
         verdict
+    }
+
+    /// The tab is to show a warning in place of this page.
+    pub fn warn(&self) {
+        if let Some(tab) = self.tab {
+            with_tab(tab, |shared, id, view| {
+                view.hoping = None;
+                shared.send(id, Event::Barred(self.url.clone()));
+            });
+        }
     }
 
     /// After `Wait`: calls `answer` once it is known what becomes of the request.

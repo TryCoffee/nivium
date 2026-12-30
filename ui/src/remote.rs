@@ -662,7 +662,7 @@ fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe
             return pick::pick(wanted, move |paths| send(&to, &ToHelper::Files { view, id, paths: hand_over(paths, &uploads, id) }));
         }
         FromHelper::Address { ask, view, page, url, source, kind, method } => {
-            use crate::blocker::{Verdict, check, limits, when_ready};
+            use crate::blocker::{Verdict, check, limits, when_read, when_ready};
             let (to, events) = (to.clone(), events.clone());
             let itself = kind == "document";
             let answer = move || {
@@ -677,8 +677,7 @@ fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe
                     let _ = events.unbounded_send((ViewId(view), Event::Barred(url)));
                 }
             };
-            // A page itself is not kept waiting at the start, all it asks for is.
-            return if itself { answer() } else { when_ready(answer) };
+            return if itself { when_read(answer) } else { when_ready(answer) };
         }
         FromHelper::Page { ask, page, url, classes, ids } => {
             let to = to.clone();

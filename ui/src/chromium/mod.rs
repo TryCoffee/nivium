@@ -798,18 +798,22 @@ wrap_resource_request_handler! {
                     ReturnValue::CONTINUE
                 }
                 Verdict::Barred => {
-                    if let Some(tab) = asked.tab {
-                        with_tab(tab, |shared, id, view| {
-                            view.hoping = None;
-                            shared.send(id, Event::Barred(asked.url.clone()));
-                        });
-                    }
+                    asked.warn();
                     ReturnValue::CANCEL
                 }
-                // A page itself does not wait for the rules.
-                Verdict::Wait if kind == "document" => ReturnValue::CONTINUE,
                 Verdict::Wait => {
                     let Some(callback) = callback.map(|c| c.clone()) else { return ReturnValue::CONTINUE };
+                    if kind == "document" {
+                        blocker::when_read(move || {
+                            if asked.now() == Verdict::Barred {
+                                asked.warn();
+                                callback.cancel();
+                            } else {
+                                callback.cont();
+                            }
+                        });
+                        return ReturnValue::CONTINUE_ASYNC;
+                    }
                     let stand_in = self.stand_in.clone();
                     asked.later(move |verdict| match verdict {
                         Verdict::Block => callback.cancel(),

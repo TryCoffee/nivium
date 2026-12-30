@@ -37,8 +37,10 @@ harm() {
   check "a harmful page: a warning, and back to the page before" "$(sed '/^mark back/,$d' "$WORK/log" | grep -c '^here scam')" 0
   [ "$1" = Ladybird ] || check "its server is not asked before" "$(grep -ac 'here.html?page' "$WORK/log.served")" 1
   check "it opens when asked for" "$(has 'here scam.localhost?page')" yes
-  go a shields "wait 3000; shot @/given.raw; $back; shot @/none.raw; $bye" http://scam.localhost:$PORT/here.html?given; check "nor does it open at the start" "$(times 'here scam')" 0
   go a shields "wait 3000; shot @/hop.raw; $bye" http://hop.localhost:$PORT/here.html?hop; check "a mere tracker is called that" "$(python3 "$K/screen.py" text "$WORK/hop.raw" 800 600 960 200 | grep -o 'on a list of trackers') $(times 'here hop')" "on a list of trackers 0"
+  # With so many rules more, the page would be quicker than they are, if it did not wait.
+  seq -f '||x%.0f.invalid^' 400000 >> "$WORK/data-a/browser/filters/easylist.txt"
+  go a shields "wait 3000; shot @/given.raw; $back; shot @/none.raw; $bye" http://scam.localhost:$PORT/here.html?given; check "nor does it open at the start" "$(times 'here scam')" 0
 }
 shield='move 2476 64; click'
 cr_popads() { popads Chromium; }

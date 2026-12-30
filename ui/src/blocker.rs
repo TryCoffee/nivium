@@ -146,6 +146,8 @@ struct State {
     rules: Option<Arc<Rules>>,
     /// Until when requests may be held back for the rules.
     patience: Option<Instant>,
+    /// The lists are being read from the disk, for the first time.
+    reading: bool,
 }
 
 impl State {
@@ -155,8 +157,10 @@ impl State {
     }
 }
 
-static STATE: RwLock<State> = RwLock::new(State { on: false, allowed: vec![], rules: None, patience: None });
+static STATE: RwLock<State> = RwLock::new(State { on: false, allowed: vec![], rules: None, patience: None, reading: false });
 static WAITING: Mutex<Vec<Box<dyn FnOnce() + Send>>> = Mutex::new(vec![]);
+/// Whole pages, until the lists are read.
+static PAGES: Mutex<Vec<Box<dyn FnOnce() + Send>>> = Mutex::new(vec![]);
 static WAKE: Mutex<Option<Sender<()>>> = Mutex::new(None);
 /// Sites the user went to although warned: until the browser closes.
 static OPENED: Mutex<Vec<String>> = Mutex::new(vec![]);
@@ -384,6 +388,33 @@ pub fn when_ready(f: impl FnOnce() + Send + 'static) {
     waiting.push(Box::new(f));
 }
 
+/// Runs `f` once the lists have been read from the disk. A whole page waits for that: a harmful one is not to open because it was
+/// quicker. It does not wait for lists that have yet to be fetched.
+pub fn when_read(f: impl FnOnce() + Send + 'static) {
+    let mut pages = PAGES.lock().unwrap();
+    if STATE.read().unwrap().reading {
+        return pages.push(Box::new(f));
+    }
+    drop(pages);
+    f();
+}
+
+fn expect_rules() {
+    let mut s = STATE.write().unwrap();
+    (s.patience, s.reading) = (Some(Instant::now() + PATIENCE), true);
+}
+
+fn read_first(dir: &Path) {
+    // Whatever is in the lists: without this no page would ever open.
+    let _ = std::panic::catch_unwind(|| load(dir));
+    let pages = {
+        let mut pages = PAGES.lock().unwrap();
+        STATE.write().unwrap().reading = false;
+        std::mem::take(&mut *pages)
+    };
+    pages.into_iter().for_each(|f| f());
+}
+
 /// The rules are there, or nobody waits for them any longer.
 fn release() {
     if let Some(f) = ON_LOAD.lock().unwrap().as_ref() {
@@ -424,11 +455,11 @@ pub fn fetch_all(fetch: Fetch, urls: &[&str]) -> Vec<Option<Vec<u8>>> {
 pub fn start(dir: PathBuf, fetch: impl Fn(&str) -> Option<Vec<u8>> + Send + Sync + 'static, scripts: RenewScripts) {
     let (tx, rx) = channel();
     *WAKE.lock().unwrap() = Some(tx);
-    STATE.write().unwrap().patience = Some(Instant::now() + PATIENCE);
+    expect_rules();
     std::thread::Builder::new()
         .name("blocklists".into())
         .spawn(move || {
-            load(&dir);
+            read_first(&dir);
             keep_fresh(&dir, &fetch, scripts, rx);
         })
         .expect("blocklist thread");
@@ -544,9 +575,9 @@ pub fn reload(dir: &Path) {
 /// The same when such a process starts, on a thread of its own: pages wait for the rules, as in [`start`].
 #[allow(dead_code)] // only Chromium's program does
 pub fn follow(dir: PathBuf) {
-    STATE.write().unwrap().patience = Some(Instant::now() + PATIENCE);
+    expect_rules();
     std::thread::spawn(move || {
-        load(&dir);
+        read_first(&dir);
         if !ready() {
             // The browser is fetching them, and will say when they are there.
             std::thread::sleep(PATIENCE);
@@ -596,8 +627,11 @@ fn load(dir: &Path) {
     }
     let [mut lists, trusted] = [lists, trusted].map(|all| all.into_iter().map(|list| sorter.without_shown(list)).collect::<Vec<_>>());
     lists.extend([own, ours()]);
-    let _ = save(&dir.join(GECKO), for_gecko(lists.iter().chain(&trusted)).as_bytes());
-    let _ = save(&dir.join(COMBINED), [lists.join("\n"), trusted.join("\n")].join("\n").as_bytes());
+    // Only the browser itself writes them: two at once could leave half a list.
+    if WAKE.lock().unwrap().is_some() {
+        let _ = save(&dir.join(GECKO), for_gecko(lists.iter().chain(&trusted)).as_bytes());
+        let _ = save(&dir.join(COMBINED), [lists.join("\n"), trusted.join("\n")].join("\n").as_bytes());
+    }
     let mut engine = build(lists, trusted);
     if let Some(scripts) = read(SCRIPTS).and_then(|s| serde_json::from_str::<Vec<Resource>>(&s).ok()) {
         engine.use_resources(scripts);
