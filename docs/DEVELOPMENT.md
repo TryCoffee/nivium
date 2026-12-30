@@ -741,8 +741,8 @@ In a real page, after that fix, runs interleaved:
 
 - Protected media in Chromium tabs on macOS and Windows: services want the browser signed for Widevine, by Google or castLabs.
   Ladybird has nothing for it.
-- Trackers in WebSockets and behind a site's own subdomain (CNAME) are blocked in Chromium tabs only, not in the
-  others'. WebTransport is not checked.
+- Trackers behind a site's own subdomain (CNAME) are blocked in Chromium tabs only, those in WebSockets not in Ladybird's.
+  WebTransport is not checked.
   Ad boxes with scrambled class names stay (wp.pl).
 - Ladybird has its own reading of the lists: some stand-ins, limits, no Global Privacy Control, and harmful pages
   (it refuses them itself; `load_now` and its `Url` event show our warning instead).
