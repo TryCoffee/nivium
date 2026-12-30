@@ -145,7 +145,7 @@ gk_tools() {
   local F12="key 88" ESC="key 1" ENTER="key 28" menu="move 2520 654; wait 300; click; wait 1200"
   go a gecko "until 20 ^tools loaded; wait 900; $F12; until 15 ^tools is part; wait 2500; move 170 654; click; wait 1500; type rep(document.title+6*7); $ENTER; until 5 tools42
     ; $menu; shot @/menu.raw; $ESC; wait 600; shot @/closed.raw; $F12; until 8 ^tools is whole; wait 500
-    ; move 200 200; rclick; wait 700; move 251 347; click; until 12 2x ^tools is part; wait 2500; $ESC; wait 1500; type rep(\$0.id); $ENTER; until 8 ^tools me
+    ; move 200 200; rclick; wait 700; tap 200 200 400 300 Inspect; until 12 2x ^tools is part; wait 2500; $ESC; wait 1500; type rep(\$0.id); $ENTER; until 8 ^tools me
     ; ctrl 38; wait 300; type ${U#http://}/tools.html?2; $ENTER; until 12 loaded part; wait 1500; ctrl 19; until 12 2x loaded part; wait 1500
     ; ctrl 20; wait 900; type ${U#http://}/tools.html?3; $ENTER; until 12 2x loaded whole; wait 900; $F12; until 12 3x ^tools is part; wait 2000; ctrl 17; wait 1500
     ; $F12; until 8 2x ^tools is whole; wait 500; $F12; until 12 4x ^tools is part; wait 1500; $menu; move 2400 723; click; wait 2000; shot @/right.raw; $bye" "$U/tools.html"
