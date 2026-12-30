@@ -20,7 +20,7 @@ go.onclick=async()=>{
   await ask('passkey',()=>navigator.credentials.get({mediation:'conditional',publicKey:{challenge:new Uint8Array(16),timeout:2000}}));
   await ask('place',()=>new Promise((a,b)=>navigator.geolocation.getCurrentPosition(()=>a('got'),e=>a('refused '+e.code))));
   await ask('speech',()=>new Promise(a=>{const u=new SpeechSynthesisUtterance('eins');u.onend=()=>a('said');u.onerror=e=>a(e.error);speechSynthesis.speak(u)}));
-  await ask('push',async()=>{const r=await navigator.serviceWorker.register('/notify.js');await navigator.serviceWorker.ready;return r.pushManager.permissionState({userVisibleOnly:true})});
+  await ask('push',async()=>{const r=await navigator.serviceWorker.register('/notify.js');await navigator.serviceWorker.ready;return 'PushManager' in window||'pushManager' in r?'there':'not there'});
   rep('asks done')};
 addEventListener('load',()=>setTimeout(()=>rep('asks page'),500));
 </script>

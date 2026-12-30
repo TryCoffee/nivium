@@ -82,7 +82,7 @@ speech() {
 # Whatever in Chromium might turn to Google: a page in another language, its own AI, menus over all sorts of things. at_home judges.
 asks() {
   go a plain "until 20 ^asks page; wait 700; move 270 145; click; until 50 ^asks done; wait 500; shot @/asks.raw; move 120 230; rclick; wait 700; shot @/asks1.raw; key 1; wait 300; move 300 240; click; wait 300; rclick; wait 700; shot @/asks2.raw; key 1; wait 300; move 100 420; click; click; wait 300; rclick; wait 700; shot @/asks3.raw; key 1; wait 6000; $bye" $U/asks.html
-  check "it was asked for everything" "$(count '^asks (done|page|place: refused|push: )')" 4
+  check "it was asked for everything" "$(count '^asks (done|page|place: refused|push: not there)')" 4
 }
 traffic() {
   mkdir -p "$WORK/data-g/browser"; cp -r "$WORK/data-a/browser/filters" "$WORK/data-g/browser/"

@@ -294,8 +294,9 @@ wrap_app! {
                 cl.append_switch_with_value(Some(&"remote-debugging-io-pipes".into()), Some(&devtools::ends().as_str().into()));
             }
             // Pages are not told that a program drives the browser, which is what that usually means.
-            // Nor do they get speech recognition: Chromium does it by sending the sound to Google.
-            cl.append_switch_with_value(Some(&"disable-blink-features".into()), Some(&"AutomationControlled,ScriptedSpeechRecognition,UnprefixedSpeechRecognition".into()));
+            // Nor do they get speech recognition: Chromium does it by sending the sound to Google. Push messages go through
+            // Google, too, and never arrive here: without this a page that asks for them waits for good.
+            cl.append_switch_with_value(Some(&"disable-blink-features".into()), Some(&"AutomationControlled,ScriptedSpeechRecognition,UnprefixedSpeechRecognition,PushMessaging".into()));
             for switch in QUIET {
                 cl.append_switch(Some(&switch.into()));
             }
