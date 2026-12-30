@@ -1,6 +1,7 @@
 // Pages on Windows: a page's window becomes a child of the browser's own, below what the browser draws, and gets its
 // input from the system (../../../../ui/src/chromium/win.rs). The browser says where it goes and whether it has the
-// keyboard. All of it is done here, by the thread the window belongs to: the browser never waits for this process.
+// keyboard. All of it is done here, by the thread the window belongs to: the browser never waits for this process. In
+// between lies a frame of the browser's, which it can move and switch off by itself.
 
 import { ctypes } from "resource://gre/modules/ctypes.sys.mjs";
 
@@ -8,7 +9,6 @@ const [number, flags, signed, HWND] = [ctypes.int, ctypes.uint32_t, ctypes.intpt
 const user = ctypes.open("user32.dll");
 const call = (name, result, ...args) => user.declare(name, ctypes.winapi_abi, result, ...args);
 const CreateWindowEx = call("CreateWindowExW", HWND, flags, ctypes.char16_t.ptr, ctypes.char16_t.ptr, flags, number, number, number, number, HWND, HWND, HWND, HWND);
-const EnableWindow = call("EnableWindow", number, HWND, number);
 const GetDpiForWindow = call("GetDpiForWindow", flags, HWND);
 const GetFocus = call("GetFocus", HWND);
 const GetParent = call("GetParent", HWND, HWND);
@@ -34,6 +34,8 @@ const plain = value => Number(value);
 let parked = 0;
 const park = () => (parked ||= plain(CreateWindowEx(0x80, "STATIC", "", WS_POPUP, -32000, -32000, 1, 1, 0, 0, 0, 0)));
 
+/** The browser's window each page is in, or was in last. */
+const windows = new Map();
 /** The scale each page's engine reckons with, in dots per inch. */
 const scales = new Map();
 
@@ -49,7 +51,7 @@ export function take(window) {
 }
 
 /** `Put` in ../../../protocol.rs. */
-export function put(page, { on, at: [x, y, width, height], under }) {
+export function put(page, { on, window, at: [x, y, width, height], under }) {
   const before = plain(GetParent(page));
   if (!on) {
     if (before !== park()) {
@@ -59,14 +61,14 @@ export function put(page, { on, at: [x, y, width, height], under }) {
     }
     return;
   }
+  windows.set(page, window);
   if (before !== on) {
     SetParent(page, on);
   }
   // The keys go to what is over it; to the engine the page stays in use.
   if (under && plain(GetFocus()) === page) {
-    SetFocus(on);
+    SetFocus(window);
   }
-  EnableWindow(page, under ? 0 : 1);
   // On a screen with another scale, or the user has changed it: Windows says so to whole windows only.
   const scale = GetDpiForWindow(page);
   if (scale && scale !== scales.get(page)) {
@@ -96,7 +98,7 @@ export function focus(page, on) {
   } else {
     active.delete(page);
     if (has) {
-      SetFocus(GetParent(page));
+      SetFocus(windows.get(page) ?? 0);
     }
   }
 }
@@ -104,6 +106,7 @@ export function focus(page, on) {
 export function gone(page) {
   active.delete(page);
   scales.delete(page);
+  windows.delete(page);
 }
 
 // The names of keys that are not single signs, or that the engine numbers in its own way.

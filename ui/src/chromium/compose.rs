@@ -71,6 +71,12 @@ impl Chromium {
         self.compositor.send(ToCompositor::Pressed(view));
     }
 
+    /// Whether the helper with this page has stopped answering, and whether something of ours is in the page's place for that.
+    #[cfg(windows)]
+    pub fn stuck(&self, view: ViewId, stuck: bool, away: bool) {
+        self.compositor.send(ToCompositor::Stuck(view, stuck, away));
+    }
+
     /// Where the page area begins in the window, in pixels.
     pub fn place(&self, id: iced::window::Id, x: i32, y: i32) {
         self.compositor.send(ToCompositor::Place(id, x, y));

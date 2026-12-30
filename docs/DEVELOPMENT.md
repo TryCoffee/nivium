@@ -660,7 +660,12 @@ ISCC.exe /DVersion=X nivium.iss                                       # in OUT, 
   our layer as its application. Widevine only trusts programs with Mozilla's signature files beside them. Its processes
   are in a job of ours (`windows::Leash`) and end with the browser, however that ends.
   - Its page is a window of its own process, which becomes a child of ours: `Layer` names it, `Put` says where it belongs. The
-    layer moves it itself (`win.sys.mjs`, by js-ctypes), so that none of our threads waits for Gecko.
+    layer moves it itself (`win.sys.mjs`, by js-ctypes), so that none of our threads waits for Gecko. Around it lies a frame of
+    ours (`frame` in `chromium/win.rs`), which we can move, switch off and take away whatever Gecko does.
+  - When Gecko hangs, a message takes the page's place (`stuck_page`) instead of a bar above it. Windows hands a click to the
+    thread of the lowest window there, also if that is switched off, and leaves it to that thread to pass it on. And a window
+    shares its queue for input with its child: the two are taken apart until Gecko answers again (`Stuck`), or the click
+    somebody made in the page would hold up all that follow.
   - Alt+F4 pressed in a page is ours to handle (`Shortcut::CloseWindow`). Chromium would close its own window with it: one tab.
   - Keys go to the page's window as Windows gives them. So the layer knows our shortcuts (`Chords`), and hands them back
     (`Chord`). Gecko goes by whether its window is the active one, which a child never is: it is told so (`focus`).

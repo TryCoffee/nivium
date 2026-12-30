@@ -5,7 +5,8 @@
 //! Takes the same orders as the Linux compositor (`compositor.rs`).
 //!
 //! A helper's page (`remote.rs`) is a window of its process: that one is told where it belongs and whether it has the
-//! keyboard, and does it itself (`win.sys.mjs` in `engines/gecko`), so that nothing here ever waits for a helper.
+//! keyboard, and does it itself (`win.sys.mjs` in `engines/gecko`), so that nothing here ever waits for a helper. Around it
+//! lies a frame of ours, which is what we move, switch off and take away: that works whatever the helper does.
 //!
 //! All of it happens on CEF's UI thread, to which the pages' windows belong. Our own windows belong to another, which
 //! must never wait for this one: the system carries messages between a window and its child.
@@ -19,10 +20,10 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::MapWindowPoints;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId, OpenThread, THREAD_QUERY_LIMITED_INFORMATION};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, GetKeyState, MAPVK_VSC_TO_VK_EX, MapVirtualKeyW, SetFocus, VK_CONTROL, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_SHIFT};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
@@ -67,6 +68,8 @@ pub enum ToCompositor {
     Layer(ViewId, u32),
     /// The user has pressed a mouse button there.
     Pressed(ViewId),
+    /// Whether the helper with this page has stopped answering, and whether the page is to go away for that.
+    Stuck(ViewId, bool, bool),
 }
 
 /// A window of the UI's. What it shows and where may be told before the window itself is there.
@@ -86,6 +89,13 @@ struct Page {
     window: Option<cef::Window>,
     /// Instead of that: a helper's window.
     theirs: Option<HWND>,
+    /// Ours around it.
+    frame: HWND,
+    /// The helper does not answer.
+    stuck: bool,
+    /// So the UI has something in its place. Over it would not do: the system hands a click to the thread of the lowest window
+    /// there, also if that is switched off, and leaves it to that thread to pass it on.
+    away: bool,
     /// The helper has been told that it has the keyboard.
     keyboard: bool,
     /// Of the page area, in pixels.
@@ -111,6 +121,10 @@ struct State {
     pointer: Option<(ViewId, f64, f64)>,
     /// The last press handed on, for double clicks: when, where, which button.
     press: Option<(Instant, f64, f64, u32)>,
+    /// Frames of pages that are gone.
+    frames: Vec<HWND>,
+    /// Which threads take their input apart from each other for now, and how often they had been joined.
+    apart: HashMap<(u32, u32), u32>,
 }
 
 thread_local! {
@@ -194,6 +208,42 @@ fn park() -> HWND {
     made
 }
 
+/// A new frame for a helper's page.
+fn frame() -> HWND {
+    const CLASS: windows::core::PCWSTR = w!("NiviumPage");
+    // SAFETY: a class with a function that lives as long as the program (the second time it is there already), and a window of it.
+    unsafe {
+        let instance = GetModuleHandleW(None).ok().map(Into::into);
+        RegisterClassExW(&WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(framed), hInstance: instance.unwrap_or_default(), lpszClassName: CLASS, ..Default::default() });
+        CreateWindowExW(WINDOW_EX_STYLE(0), CLASS, w!(""), WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 1, 1, Some(park()), None, instance, None).unwrap_or_default()
+    }
+}
+
+/// It draws nothing, and has no use for the keyboard.
+unsafe extern "system" fn framed(window: HWND, message: u32, more: WPARAM, details: LPARAM) -> LRESULT {
+    // SAFETY: a window of this thread, and the one it is in.
+    unsafe {
+        match message {
+            WM_ERASEBKGND => return LRESULT(1),
+            WM_SETFOCUS => {
+                if let Ok(around) = GetParent(window)
+                    && around != park()
+                {
+                    let _ = SetFocus(Some(around));
+                }
+            }
+            _ => return DefWindowProcW(window, message, more, details),
+        }
+    }
+    LRESULT(0)
+}
+
+/// Those that nothing lies in any more. (With a page still in it, this would wait for the helper.)
+fn sweep(frames: &mut Vec<HWND>) {
+    // SAFETY: windows of this thread.
+    frames.retain(|f| unsafe { GetWindow(*f, GW_CHILD).is_ok_and(|child| !child.is_invalid()) || DestroyWindow(*f).is_err() && IsWindow(Some(*f)).as_bool() });
+}
+
 /// Chromium has just made the window for this page (on this thread): it becomes a child window before anybody sees it.
 pub fn adopt(view: ViewId, window: &mut cef::Window) {
     let handle = HWND(window.window_handle().0.cast());
@@ -261,13 +311,48 @@ fn carry_out(s: &mut State, message: ToCompositor) {
         }
         C::Layer(view, window) => {
             let page = s.pages.entry(view).or_default();
-            (page.theirs, page.on, page.painted, page.keyboard) = (Some(HWND(window as usize as *mut _)), None, (0, 0), false);
+            (page.theirs, page.on, page.painted) = (Some(HWND(window as usize as *mut _)), None, (0, 0));
+            (page.keyboard, page.stuck, page.away) = (false, false, false);
+            if page.frame.is_invalid() {
+                page.frame = frame();
+            }
             if let Some(id) = showing(s, view) {
                 arrange(s, id);
                 keyboard(s, id);
             }
         }
         C::Pressed(view) => clicked(s, view),
+        C::Stuck(view, stuck, away) => {
+            let id = showing(s, view);
+            let window = id.and_then(|id| s.screens.get(&id)).map(|screen| screen.window);
+            let Some(page) = s.pages.get_mut(&view) else { return };
+            let Some(theirs) = page.theirs.filter(|_| (page.stuck, page.away) != (stuck, away)) else { return };
+            (page.stuck, page.away, page.keyboard) = (stuck, away, false);
+            // A window and its child take their input from one queue: a click that the helper never takes out of it would
+            // keep all that follow from our windows.
+            // SAFETY: questions about windows and threads, and orders about these threads' input.
+            unsafe {
+                // Of helpers that are gone.
+                s.apart.retain(|(its, _), _| OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, *its).is_ok_and(|t| CloseHandle(t).is_ok()));
+                let its = GetWindowThreadProcessId(theirs, None);
+                for ours in [Some(GetCurrentThreadId()), window.map(|w| GetWindowThreadProcessId(w, None))].into_iter().flatten() {
+                    let joined = s.apart.entry((its, ours)).or_default();
+                    if stuck {
+                        while *joined < 100 && AttachThreadInput(its, ours, false).as_bool() {
+                            *joined += 1;
+                        }
+                    } else {
+                        for _ in 0..std::mem::take(joined) {
+                            let _ = AttachThreadInput(its, ours, true);
+                        }
+                    }
+                }
+            }
+            if let Some(id) = id {
+                arrange(s, id);
+                keyboard(s, id);
+            }
+        }
         C::Size(view, width, height) => {
             s.pages.entry(view).or_default().size = (width, height);
             if let Some(id) = showing(s, view) {
@@ -372,11 +457,7 @@ fn carry_out(s: &mut State, message: ToCompositor) {
             if let Some(screen) = s.screens.remove(&id)
                 && let Some((view, page)) = screen.view.and_then(|v| Some((v, s.pages.get_mut(&v)?)))
             {
-                // Our window is about to be gone, and what is in it goes with it: this cannot wait for the helper to do it.
-                if let Some(theirs) = page.theirs.filter(|_| page.on.is_some()) {
-                    // SAFETY: a window of a helper's, or none any more, and one of this thread.
-                    let _ = unsafe { SetParent(theirs, Some(park())) };
-                }
+                // Our window is about to be gone, and what is in it goes with it.
                 detach(view, page);
             }
             let _ = done.send(());
@@ -385,7 +466,9 @@ fn carry_out(s: &mut State, message: ToCompositor) {
             EXTENSION_POPUPS.lock().unwrap().retain(|v| *v != view);
             if let Some(mut page) = s.pages.remove(&view) {
                 detach(view, &mut page);
+                s.frames.extend(Some(page.frame).filter(|f| !f.is_invalid()));
             }
+            sweep(&mut s.frames);
             for screen in s.screens.values_mut().filter(|screen| screen.view == Some(view)) {
                 screen.view = None;
             }
@@ -418,7 +501,7 @@ fn scan_code(code: u32) -> (u32, bool) {
 /// Hands on to the page what our window got in its place: a message of the mouse's, at the pointer.
 fn pass(s: &State, message: u32, more: usize) {
     let Some((view, x, y)) = s.pointer else { return };
-    let Some(page) = s.pages.get(&view).and_then(Page::handle) else { return };
+    let Some(page) = s.pages.get(&view).filter(|p| !p.stuck).and_then(Page::handle) else { return };
     let mut at = POINT { x: x as i32, y: y as i32 };
     // SAFETY: messages of the mouse's, to a window of this thread.
     unsafe {
@@ -440,6 +523,13 @@ fn keyboard(s: &mut State, id: WindowId) {
     let used = unsafe { GetForegroundWindow() } == screen.window;
     let ours = screen.typing || screen.beneath;
     if let Some((view, page)) = screen.view.and_then(|v| Some((v, s.pages.get_mut(&v)?))).filter(|(_, p)| p.theirs.is_some() && p.on == Some(id)) {
+        if page.stuck {
+            if used {
+                // SAFETY: a window of ours.
+                let _ = unsafe { SetFocus(Some(screen.window)) };
+            }
+            return;
+        }
         let in_use = used && !screen.typing;
         // While something of ours is over the page, we get the keys (it knows: `Put`), but it is still the page in use: a
         // dropdown would close, and scripts would hear that the user has left. Also if it has them already: the system may
@@ -469,7 +559,9 @@ fn detach(view: ViewId, page: &mut Page) {
     if page.theirs.is_some() {
         page.keyboard = false;
         if page.on.take().is_some() {
-            remote::tell(view, |view| ToHelper::Put { view, on: None, at: [0; 4], under: false });
+            // SAFETY: two windows of this thread.
+            let _ = unsafe { SetParent(page.frame, Some(park())) };
+            remote::tell(view, |view| ToHelper::Put { view, on: None, window: 0, at: [0; 4], under: false });
         }
         return;
     }
@@ -491,9 +583,19 @@ fn arrange(s: &mut State, id: WindowId) {
     let ((x, y), (w, h)) = (screen.place, page.size);
     let Some(handle) = page.handle().filter(|_| w > 0 && h > 0) else { return };
     if page.theirs.is_some() {
-        page.on = Some(id);
-        let (on, under) = (Some(screen.window.0 as usize as u64), screen.beneath);
-        remote::tell(view, |view| ToHelper::Put { view, on, at: [x, y, w as i32, h as i32], under });
+        // SAFETY: a frame of this thread, and a live window.
+        unsafe {
+            page.on = Some(id);
+            let around = if page.away { park() } else { screen.window };
+            if GetParent(page.frame).ok() != Some(around) {
+                let _ = SetParent(page.frame, Some(around));
+            }
+            let _ = SetWindowPos(page.frame, Some(HWND_TOP), x, y, w as i32, h as i32, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            let _ = EnableWindow(page.frame, !screen.beneath);
+        }
+        let number = |window: HWND| window.0 as usize as u64;
+        let (on, window, under) = (Some(number(page.frame)), number(screen.window), screen.beneath);
+        remote::tell(view, |view| ToHelper::Put { view, on, window, at: [0, 0, w as i32, h as i32], under });
     } else {
         // SAFETY: two live windows, one of them of this thread.
         unsafe {

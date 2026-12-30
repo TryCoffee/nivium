@@ -109,7 +109,8 @@ pub enum ToHelper {
     Input { view: u64, input: Input },
     /// Windows: the page belongs into this window of the browser's, there (x, y, width, height; pixels); none: into none.
     /// `under`: something of the browser's is over it, so that the system must give it no input.
-    Put { view: u64, on: Option<u64>, at: [i32; 4], under: bool },
+    /// `on` is a frame of the browser's for this page alone, `window` the one that frame is in.
+    Put { view: u64, on: Option<u64>, window: u64, at: [i32; 4], under: bool },
     /// Windows: the browser's own shortcuts, which are not for the page: a [`FromHelper::Chord`] tells of each.
     Chords(Vec<Chord>),
 }

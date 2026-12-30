@@ -1319,7 +1319,10 @@ impl App {
                 return self.quit_now();
             }
             // (And the windows are drawn again: the lists' page shows them.)
-            Message::Engine(_, EngineEvent::Stuck) => {}
+            Message::Engine(_, EngineEvent::Stuck) => {
+                #[cfg(windows)]
+                self.shared.engines.tell_stuck();
+            }
             Message::Engine(_, EngineEvent::Rules) => self.windows.values_mut().for_each(|w| w.wake(&mut self.shared)),
             Message::Engine(_, EngineEvent::Widevine(there)) => {
                 let ready = there && widevine_ready();

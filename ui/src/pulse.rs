@@ -24,6 +24,8 @@ struct Inner {
     state: Mutex<State>,
     changed: Condvar,
     stuck: AtomicBool,
+    /// It was stuck, and has not answered since, also if the user would rather wait.
+    silent: AtomicBool,
     events: UnboundedSender<(ViewId, Event)>,
 }
 
@@ -44,7 +46,7 @@ impl Pulse {
 
     fn every(time: Duration, events: UnboundedSender<(ViewId, Event)>, ask: impl Fn() + Send + 'static) -> Self {
         let state = State { shown: HashSet::new(), asked: false, left: MORE, over: false };
-        let inner = Arc::new(Inner { state: Mutex::new(state), changed: Condvar::new(), stuck: AtomicBool::new(false), events });
+        let inner = Arc::new(Inner { state: Mutex::new(state), changed: Condvar::new(), stuck: AtomicBool::new(false), silent: AtomicBool::new(false), events });
         let its = inner.clone();
         if let Err(e) = std::thread::Builder::new().name("pulse".into()).spawn(move || its.watch(time, ask)) {
             eprintln!("nobody will notice an engine that hangs: {e}");
@@ -59,6 +61,11 @@ impl Pulse {
 
     pub fn is_stuck(&self) -> bool {
         self.0.stuck.load(Relaxed)
+    }
+
+    #[cfg(windows)]
+    pub fn is_silent(&self) -> bool {
+        self.0.silent.load(Relaxed)
     }
 
     /// Whether this page of its is on screen.
@@ -88,7 +95,10 @@ impl Beat {
         let mut state = self.0.state.lock().unwrap();
         (state.asked, state.left) = (false, PATIENCE);
         drop(state);
-        self.0.turn(false);
+        if self.0.silent.swap(false, Relaxed) {
+            self.0.stuck.store(false, Relaxed);
+            self.0.tell();
+        }
     }
 
     /// It has ended: that is noticed by itself.
@@ -121,6 +131,7 @@ impl Inner {
             if state.asked && state.left > 0 {
                 state.left -= 1;
                 if state.left == 0 {
+                    self.silent.store(true, Relaxed);
                     self.turn(true);
                 }
             }
@@ -129,8 +140,12 @@ impl Inner {
 
     fn turn(&self, stuck: bool) {
         if self.stuck.swap(stuck, Relaxed) != stuck {
-            let _ = self.events.unbounded_send((ViewId(0), Event::Stuck));
+            self.tell();
         }
+    }
+
+    fn tell(&self) {
+        let _ = self.events.unbounded_send((ViewId(0), Event::Stuck));
     }
 }
 
@@ -193,7 +208,7 @@ mod tests {
 
     #[test]
     fn it_has_longer_to_start_and_when_the_user_waits() {
-        let (events, _news) = unbounded();
+        let (events, mut news) = unbounded();
         let pulse = Pulse::every(ROUND, events, || {});
         let since = std::time::Instant::now();
         pulse.shows(ViewId(1), true);
@@ -204,5 +219,10 @@ mod tests {
         assert!(!pulse.is_stuck());
         assert!(soon(|| pulse.is_stuck()));
         assert!(since.elapsed() >= ROUND * (MORE - 1));
+        // It answers while the user waits: the news is worth telling, too.
+        pulse.wait();
+        while news.try_recv().is_ok() {}
+        pulse.beat().answered();
+        assert!(news.try_recv().is_ok());
     }
 }

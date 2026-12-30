@@ -153,6 +153,11 @@ impl Engines {
         self.remotes.is_stuck(view)
     }
 
+    #[cfg(windows)]
+    pub fn tell_stuck(&self) {
+        self.remotes.tell_stuck();
+    }
+
     /// The user would rather wait for it.
     pub fn wait_for(&mut self, view: ViewId) {
         #[cfg(target_os = "linux")]

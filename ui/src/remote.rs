@@ -884,6 +884,16 @@ impl Remotes {
         self.pulse(view).is_some_and(Pulse::is_stuck)
     }
 
+    /// Tells the windows of the pages which of them belong to a helper that does not answer.
+    #[cfg(windows)]
+    pub fn tell_stuck(&self) {
+        let Some(chromium) = crate::chromium::get() else { return };
+        for helper in self.helpers.values() {
+            let (silent, stuck) = (helper.pulse.is_silent(), helper.pulse.is_stuck());
+            helper.views.lock().unwrap().iter().for_each(|view| chromium.stuck(*view, silent, stuck));
+        }
+    }
+
     pub fn wait_for(&self, view: ViewId) {
         self.pulse(view).iter().for_each(|p| p.wait());
     }

@@ -689,6 +689,10 @@ impl Browser {
                     return self.held_page(look, held);
                 }
                 let Some(view) = tab.view else { return space().boxed() };
+                // Not over the page there: the system would leave it to the engine that hangs to pass our clicks on.
+                if cfg!(windows) && app.engines.is_stuck(view) {
+                    return self.stuck_page(look, tab.engine);
+                }
                 let page = shader(PageProgram {
                     view,
                     cursor: tab.cursor,
@@ -822,15 +826,24 @@ impl Browser {
 
     /// Above the page while its engine does not answer.
     fn stuck_bar(&self, look: Look, engine: EngineKind) -> Element<'_, Message> {
-        let name = engine.name();
         let words = column![
-            text(format!("{name} is not responding")).size(13),
-            text("After a restart its tabs load again, without what you typed in them.").size(12).color(look.muted),
+            text(format!("{} is not responding", engine.name())).size(13),
+            text(AFTER_RESTART).size(12).color(look.muted),
         ]
         .spacing(3);
-        let choice = |label: String, message| button(text(label).size(13).wrapping(text::Wrapping::None)).padding(Padding::from([6, 12])).on_press(message);
-        let choices = row![choice("Wait".into(), Message::WaitForEngine).style(look.row(false)), choice(format!("Restart {name}"), Message::RestartEngine).style(look.primary())].spacing(10);
-        self.bar_over(look, words.boxed(), choices.boxed(), 720.0)
+        self.bar_over(look, words.boxed(), stuck_choices(look, engine), 720.0)
+    }
+
+    /// Windows: in the page's place.
+    fn stuck_page(&self, look: Look, engine: EngineKind) -> Element<'_, Message> {
+        let body = column![
+            text(format!("{} is not responding", engine.name())).size(20),
+            text(AFTER_RESTART).size(13).color(look.muted),
+            stuck_choices(look, engine),
+        ]
+        .spacing(14)
+        .align_x(Alignment::Center);
+        center(body).style(look.page()).boxed()
     }
 
     /// The buttons beside the words where the page is wider than `room`, else below them.
@@ -1943,6 +1956,14 @@ fn window_button<'a>(look: Look, which: Icon, message: Message, close: bool) -> 
 fn popup_box<'a>(look: Look, content: impl Widget<Message> + 'a, width: f32) -> Element<'a, Message> {
     // A click on its background is not one on the page beneath.
     opaque(motion::drop_in(look, container(content).padding(12).width(width).style(look.popup()).boxed(), look.popup_radius())).boxed()
+}
+
+const AFTER_RESTART: &str = "After a restart its tabs load again, without what you typed in them.";
+
+/// What to do about an engine that does not answer.
+fn stuck_choices<'a>(look: Look, engine: EngineKind) -> Element<'a, Message> {
+    let choice = |label: String, message| button(text(label).size(13).wrapping(text::Wrapping::None)).padding(Padding::from([6, 12])).on_press(message);
+    row![choice("Wait".into(), Message::WaitForEngine).style(look.row(false)), choice(format!("Restart {}", engine.name()), Message::RestartEngine).style(look.primary())].spacing(10).boxed()
 }
 
 /// Room at the top left for the window buttons macOS draws itself.
