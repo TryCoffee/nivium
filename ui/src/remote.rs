@@ -12,6 +12,7 @@ use crate::downloads::{Download, State};
 use crate::engine::{Answer, Ask, Command, DialogKind, EngineKind, Event, Extension, ExtensionButton, ExtensionIcon, ExtensionMore, MenuItem, PageKey, Permission, ViewId};
 use crate::passwords;
 use crate::pick::{self, Kind, Wanted};
+use crate::pulse::Pulse;
 use iced::futures::channel::mpsc;
 use protocol::{FromHelper, Manage, Printout, ToHelper, Wish};
 use std::collections::{HashMap, HashSet};
@@ -74,7 +75,8 @@ pub struct Remotes {
     helpers: HashMap<(EngineKind, bool), Helper>,
     views: HashMap<ViewId, (EngineKind, bool)>,
     rules: Rules,
-    /// It ends without the browser ending: nobody needed it any more. The next one waits for it, as it has the data.
+    /// It ends without the browser ending: nobody needed it any more, or it did not answer. The next one waits for it, as it
+    /// has the data.
     resting: Option<std::thread::JoinHandle<()>>,
     /// What that one had only in its memory.
     cookies: Option<String>,
@@ -119,6 +121,8 @@ struct Desk {
     notes: HashMap<u64, crate::notify::Hold>,
     /// Who waits for a PDF or a saved page, by the view and the question.
     made: HashMap<(u64, u64), std::sync::mpsc::Sender<bool>>,
+    /// The downloads under way.
+    downloads: HashMap<u64, Download>,
 }
 
 struct Helper {
@@ -133,6 +137,7 @@ struct Helper {
     objections: Objections,
     /// It has been asked for Widevine, and has not answered.
     fetching: Arc<AtomicBool>,
+    pulse: Pulse,
     _folders: Folders,
 }
 
@@ -301,6 +306,11 @@ impl Helper {
         let logins = LoginFields::default();
         let objections = Objections::default();
         let fetching = Arc::new(AtomicBool::new(false));
+        let pulse = Pulse::start(events.clone(), {
+            let to = to.clone();
+            move || send(&to, &ToHelper::Ping)
+        });
+        let beat = pulse.beat();
         let from = BufReader::new(child.stdout.take().unwrap());
         #[cfg(target_os = "macos")]
         let group = child.id() as i32;
@@ -313,6 +323,7 @@ impl Helper {
                     let mut desk = Desk::default();
                     for line in from.lines().map_while(Result::ok) {
                         match serde_json::from_str(&line) {
+                            Ok(FromHelper::Pong) => beat.answered(),
                             Ok(FromHelper::WouldAsk(pages)) => {
                                 if let Some(asked) = objections.lock().unwrap().take() {
                                     let _ = asked.send(pages.into_iter().map(ViewId).collect());
@@ -332,11 +343,17 @@ impl Helper {
                     unsafe {
                         libc::kill(-group, libc::SIGKILL);
                     }
+                    beat.over();
                     if fetching.load(Relaxed) {
                         let _ = events.unbounded_send((ViewId(0), Event::Widevine(false)));
                     }
+                    let why = format!("{} has stopped working", engine.name());
+                    for mut download in desk.downloads.into_values() {
+                        download.state = State::Failed(why.clone());
+                        let _ = events.unbounded_send((ViewId(0), Event::Download(download)));
+                    }
                     for view in views.lock().unwrap().drain() {
-                        let _ = events.unbounded_send((view, Event::Crashed(format!("{} has stopped working", engine.name()))));
+                        let _ = events.unbounded_send((view, Event::Crashed(why.clone())));
                     }
                 }
             })
@@ -350,6 +367,7 @@ impl Helper {
             logins,
             objections,
             fetching,
+            pulse,
             _folders: folders,
         };
         helper.configure(engine, rules);
@@ -505,6 +523,7 @@ fn hex(text: &str) -> Vec<u8> {
 fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe, events: &mpsc::UnboundedSender<(ViewId, Event)>, (uploads, temp): (&Path, &Path), logins: &LoginFields, desk: &mut Desk) {
     let number = |id| REMOTE | if private { PRIVATE } else { 0 } | if engine == EngineKind::Gecko { GECKO } else { 0 } | id;
     let (view, event) = match message {
+        FromHelper::Pong => return,
         FromHelper::Url(v, url) => (v, Event::Url(url)),
         FromHelper::Title(v, title) => (v, Event::Title(title)),
         FromHelper::Progress(v, p) => (v, Event::Progress(p)),
@@ -518,9 +537,14 @@ fn receive(message: FromHelper, (engine, private): (EngineKind, bool), to: &Pipe
                 "cancelled" => State::Cancelled,
                 _ => State::Failed("the download did not finish".into()),
             };
-            let id = number(id);
+            let download = Download { id: number(id), path, received, total, state };
+            if download.state == State::Running {
+                desk.downloads.insert(download.id, download.clone());
+            } else {
+                desk.downloads.remove(&download.id);
+            }
             // Of no tab: it also goes on after its tab is closed.
-            (0, Event::Download(Download { id, path, received, total, state }))
+            (0, Event::Download(download))
         }
         FromHelper::Connection { view, protocol, chain, mixed, problem } => {
             let problem = problem.map(|p| match p {
@@ -779,8 +803,13 @@ impl Remotes {
         }
         if !self.helpers.contains_key(&key) {
             let again = key == GECKO_ITSELF;
-            if let Some(before) = self.resting.take_if(|_| again) {
-                let _ = before.join();
+            // It may hang in the graphics driver, where nothing ends it.
+            let patience = Instant::now() + Duration::from_secs(5);
+            while again && self.resting.as_ref().is_some_and(|before| !before.is_finished()) {
+                if Instant::now() > patience {
+                    return Err(format!("The {} from before has not ended yet", key.0.name()));
+                }
+                std::thread::sleep(Duration::from_millis(5));
             }
             let helper = Helper::start(key.0, key.1, &self.rules, self.events.clone())?;
             if let Some(cookies) = self.cookies.take_if(|_| again) {
@@ -847,6 +876,41 @@ impl Remotes {
         }
     }
 
+    fn pulse(&self, view: ViewId) -> Option<&Pulse> {
+        self.views.get(&view).and_then(|key| self.helpers.get(key)).map(|h| &h.pulse)
+    }
+
+    pub fn is_stuck(&self, view: ViewId) -> bool {
+        self.pulse(view).is_some_and(Pulse::is_stuck)
+    }
+
+    pub fn wait_for(&self, view: ViewId) {
+        self.pulse(view).iter().for_each(|p| p.wait());
+    }
+
+    pub fn restart(&mut self, view: ViewId) {
+        if let Some(key) = self.views.get(&view).copied() {
+            self.end(key);
+        }
+    }
+
+    /// Ends a helper that does not answer: at once, and with all it had.
+    fn end(&mut self, key: (EngineKind, bool)) {
+        let Some(mut helper) = self.helpers.remove(&key) else { return };
+        // From here on its end is no news for them.
+        for view in std::mem::take(&mut *helper.views.lock().unwrap()) {
+            self.views.remove(&view);
+            #[cfg(not(target_os = "linux"))]
+            PIPES.lock().unwrap().remove(&view);
+            crate::chromium::get().iter().for_each(|c| c.forget(view));
+            let _ = self.events.unbounded_send((view, Event::Restarted));
+        }
+        let ended = std::thread::spawn(move || helper.wait(Instant::now()));
+        if key == GECKO_ITSELF {
+            self.resting = Some(ended);
+        }
+    }
+
     pub fn manage(&mut self, id: String, what: Manage) {
         match self.helper((EngineKind::Gecko, false)) {
             Ok(helper) => helper.send(&ToHelper::Manage { id, what }),
@@ -857,6 +921,9 @@ impl Remotes {
     pub fn send(&mut self, view: ViewId, command: Command) {
         let key = if matches!(command, Command::Close) { self.views.remove(&view) } else { self.views.get(&view).copied() };
         let Some(helper) = key.and_then(|key| self.helpers.get(&key)) else { return };
+        if let Command::Visible(_) | Command::Close = command {
+            helper.pulse.shows(view, matches!(command, Command::Visible(Some(_))));
+        }
         // Size, input and what is on screen are the compositor's business.
         if let Some(chromium) = crate::chromium::get() {
             chromium.compose(view, &command);
@@ -928,6 +995,10 @@ impl Remotes {
                 if let Some(chromium) = crate::chromium::get() {
                     chromium.forget(view);
                 }
+                // The user has given up on it.
+                if helper.pulse.is_stuck() && helper.views.lock().unwrap().is_empty() {
+                    return self.end(key.unwrap());
+                }
                 ToHelper::Close(v)
             }
             _ => return,
@@ -943,7 +1014,7 @@ impl Remotes {
             helper.send(&ToHelper::WhoAsks);
             from
         };
-        let answers: Vec<_> = self.helpers.iter().filter(|((engine, _), _)| *engine == EngineKind::Gecko).map(|(_, h)| ask(h)).collect();
+        let answers: Vec<_> = self.helpers.iter().filter(|((engine, _), h)| *engine == EngineKind::Gecko && !h.pulse.is_stuck()).map(|(_, h)| ask(h)).collect();
         let until = std::time::Instant::now() + std::time::Duration::from_millis(700);
         (!answers.is_empty()).then_some(move || {
             let left = || until.saturating_duration_since(std::time::Instant::now());
@@ -961,7 +1032,7 @@ impl Remotes {
         helpers.iter().for_each(|h| h.send(&ToHelper::Quit));
         let patience = Instant::now() + Duration::from_secs(3);
         move || {
-            helpers.iter_mut().for_each(|h| h.wait(patience));
+            helpers.iter_mut().for_each(|h| h.wait(if h.pulse.is_stuck() { Instant::now() } else { patience }));
             resting.map(|r| r.join());
         }
     }

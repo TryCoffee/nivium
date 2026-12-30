@@ -110,7 +110,7 @@ impl Engines {
         let can = match self.views.get(&view) {
             Some(EngineKind::Chromium) => self.chromium.is_some(),
             engine => engine == Some(&EngineKind::Gecko),
-        };
+        } && !self.is_stuck(view);
         if can {
             self.send(view, Command::AskClose);
         }
@@ -142,6 +142,33 @@ impl Engines {
                 chromium.cancel_download(id);
             }
         }
+    }
+
+    /// Whether the engine of this page has stopped answering (`pulse.rs`).
+    pub fn is_stuck(&self, view: ViewId) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.views.get(&view) == Some(&EngineKind::Chromium) {
+            return self.chromium.is_some_and(|c| c.is_stuck());
+        }
+        self.remotes.is_stuck(view)
+    }
+
+    /// The user would rather wait for it.
+    pub fn wait_for(&mut self, view: ViewId) {
+        #[cfg(target_os = "linux")]
+        if self.views.get(&view) == Some(&EngineKind::Chromium) {
+            return self.chromium.iter().for_each(|c| c.wait_for());
+        }
+        self.remotes.wait_for(view);
+    }
+
+    /// Ends the engine of this page, without asking it. An [`Event::Restarted`] tells each of its pages.
+    pub fn restart(&mut self, view: ViewId) {
+        #[cfg(target_os = "linux")]
+        if self.views.get(&view) == Some(&EngineKind::Chromium) {
+            return self.chromium.iter().for_each(|c| c.restart());
+        }
+        self.remotes.restart(view);
     }
 
     /// Passes settings on to the engines in helper processes.

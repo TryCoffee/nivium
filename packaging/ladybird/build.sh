@@ -5,7 +5,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$here/../..
 # The one of the fork's commits that goes into this version of the browser.
-commit=198bfd90ae2fc385154914d15ba508140279e6fa
+commit=edaee6f00a579257a9d5ffeea228e7cfc2e95aab
 work=$(mkdir -p "$root/target-pkg/ladybird/work" && cd "$root/target-pkg/ladybird/work" && pwd)
 out=$(mkdir -p "${1:-$root/target-pkg/ladybird/out}" && cd "${1:-$root/target-pkg/ladybird/out}" && pwd)
 docker build -q --network host -t nivium-ladybird "$here" > /dev/null

@@ -447,6 +447,10 @@ pub enum Event {
     WouldAsk(Vec<ViewId>),
     /// The blocker has read its rules anew (not from a view).
     Rules,
+    /// An engine does not answer any more, or does again (not from a view): see `Engines::is_stuck`.
+    Stuck,
+    /// The user has had the page's engine ended, and its view is gone: the page loads again, in a new one.
+    Restarted,
     /// The browser was started once more, with this address (not from a view).
     OpenedAgain(Option<String>),
     /// The system asks the browser to quit: Cmd+Q, the Dock, logging out (not from a view).

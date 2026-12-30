@@ -16,6 +16,7 @@ use crate::downloads::{self, Download, State};
 use crate::engine::{Command, Event, Privacy, ViewId};
 use crate::http::{Answer, Part, Request};
 use crate::profile::{self, data_dir};
+use crate::pulse::Pulse;
 use crate::{blocker, passwords, pick};
 use compositor::ToCompositor;
 use iced::futures::channel::mpsc::UnboundedSender;
@@ -66,6 +67,8 @@ struct Link {
     to: Option<Sender<ToChromium>>,
     /// It has said that it is there.
     up: bool,
+    /// Of the one that runs.
+    pulse: Option<Pulse>,
     /// How many times it has been started.
     count: u64,
     /// Those that may still be there.
@@ -96,6 +99,8 @@ struct Page {
     made: bool,
     /// What came before that.
     pending: Vec<Command>,
+    /// It is on screen.
+    shown: bool,
     /// Of the login field that had the keyboard last.
     origin: Option<String>,
 }
@@ -189,6 +194,7 @@ pub fn start(clear: bool, at_once: bool) -> Result<Started, String> {
         events: None,
         to: None,
         up: false,
+        pulse: None,
         count: 0,
         processes: vec![],
         pages: HashMap::new(),
@@ -228,16 +234,18 @@ pub fn shutdown(clear: bool) {
     if let Some(lock) = &mut lock {
         lock.closing();
     }
+    let patience;
     let processes = {
         let mut link = c.link();
         link.ended = true;
         link.post(ToChromium::Quit);
         link.to = None;
         link.waiting.clear();
+        // It ends itself after about ten seconds, whatever happens; but not if it hangs.
+        patience = Duration::from_secs(if link.pulse.take().is_some_and(|p| p.is_stuck()) { 0 } else { 13 });
         std::mem::take(&mut link.processes)
     };
-    // It ends itself after about ten seconds, whatever happens.
-    processes.into_iter().for_each(|p| p.wait(Duration::from_secs(13)));
+    processes.into_iter().for_each(|p| p.wait(patience));
     c.compositor.quit();
     profile::forget_visits(&data_dir());
     if clear {
@@ -338,8 +346,17 @@ impl Link {
         let ((to, orders), (sender, over), child) = (channel(), channel(), Arc::new(Mutex::new(None)));
         self.to = Some(to);
         self.processes.push(Process { child: child.clone(), over });
+        self.watch(c);
         let number = self.count;
         std::thread::Builder::new().name("to-chromium".into()).spawn(move || run(number, first, orders, child, sender)).expect("Chromium's thread");
+    }
+
+    /// It may run before there is anybody to tell.
+    fn watch(&mut self, c: &'static Chromium) {
+        let Some(events) = self.events.clone().filter(|_| self.to.is_some()) else { return };
+        let pulse = Pulse::start(events, || c.link().post(ToChromium::Ping));
+        self.pages.iter().filter(|(_, p)| p.shown).for_each(|(view, _)| pulse.shows(*view, true));
+        self.pulse = Some(pulse);
     }
 
     /// Tells it something, if it runs: it is not started for this.
@@ -379,6 +396,11 @@ impl Chromium {
             FromChromium::Up(resists) => {
                 privacy::CAN_RESIST.store(resists, Relaxed);
                 self.link().up = true;
+            }
+            FromChromium::Pong => {
+                if let Some(pulse) = &self.link().pulse {
+                    pulse.beat().answered();
+                }
             }
             FromChromium::Event(view, event) => {
                 let mut link = self.link();
@@ -433,7 +455,7 @@ impl Chromium {
                 // Unless there is something again by now.
                 if link.is_idle() {
                     link.post(ToChromium::Quit);
-                    link.to = None;
+                    (link.to, link.pulse) = (None, None);
                 }
             }
         }
@@ -446,13 +468,18 @@ impl Chromium {
         if link.count != number {
             return;
         }
-        link.to = None;
-        self.compositor.send(ToCompositor::ChromiumGone);
         let why = if link.up { DIED } else { "Chromium did not start" };
+        self.lost(&mut link, Event::Crashed(why.into()));
+    }
+
+    /// All that goes with it, however it has ended; its pages are told of it with `news`.
+    fn lost(&self, link: &mut Link, news: Event) {
+        (link.to, link.pulse) = (None, None);
+        self.compositor.send(ToCompositor::ChromiumGone);
         let views: Vec<ViewId> = link.pages.extract_if(|_, p| p.made).map(|(view, _)| view).collect();
         for view in views {
             self.compositor.send(ToCompositor::Forget(view));
-            link.tell(view, Event::Crashed(why.into()));
+            link.tell(view, news.clone());
         }
         for (view, mut download) in std::mem::take(&mut link.downloads).into_values() {
             let _ = std::fs::remove_file(downloads::part(&download.path));
@@ -463,6 +490,28 @@ impl Chromium {
         if let Some(others) = link.asked.take() {
             link.tell(ViewId(0), Event::WouldAsk(others));
         }
+    }
+
+    /// Whether it has stopped answering.
+    pub fn is_stuck(&self) -> bool {
+        self.link().pulse.as_ref().is_some_and(Pulse::is_stuck)
+    }
+
+    /// The user would rather wait for it.
+    pub fn wait_for(&self) {
+        self.link().pulse.iter().for_each(|p| p.wait());
+    }
+
+    /// Ends one that does not answer: at once, and with all it had. The next page starts another.
+    pub fn restart(&self) {
+        self.end(&mut self.link());
+    }
+
+    fn end(&self, link: &mut Link) {
+        if let Some(process) = link.processes.pop() {
+            std::thread::spawn(move || process.wait(Duration::ZERO));
+        }
+        self.lost(link, Event::Restarted);
     }
 
     /// Whether it runs without anything to do.
@@ -488,9 +537,11 @@ impl Chromium {
         }
     }
 
-    pub fn set_events(&self, events: UnboundedSender<(ViewId, Event)>) {
+    pub fn set_events(&'static self, events: UnboundedSender<(ViewId, Event)>) {
         *self.events.lock().unwrap() = Some(events.clone());
-        self.link().events = Some(events);
+        let mut link = self.link();
+        link.events = Some(events);
+        link.watch(self);
     }
 
     pub fn configure(&self, privacy: Privacy) {
@@ -514,7 +565,7 @@ impl Chromium {
     /// Which pages may object to being closed, with those of the `others`: the answer is [`Event::WouldAsk`].
     pub fn who_asks(&self, others: Vec<ViewId>) {
         let mut link = self.link();
-        if link.up && link.to.is_some() && link.pages.values().any(|p| p.made) {
+        if link.up && link.to.is_some() && !link.pulse.as_ref().is_some_and(Pulse::is_stuck) && link.pages.values().any(|p| p.made) {
             link.asked = Some(others.clone());
             link.post(ToChromium::WhoAsks(others));
         } else {
@@ -528,6 +579,11 @@ impl Chromium {
         let made = link.pages.get(&view).is_some_and(|p| p.made);
         if made && matches!(command, Command::Visible(Some(_))) {
             link.post(ToChromium::Shown(view));
+        }
+        if let Command::Visible(_) | Command::Close = command {
+            let on = matches!(command, Command::Visible(Some(_)));
+            link.pages.get_mut(&view).iter_mut().for_each(|p| p.shown = on);
+            link.pulse.iter().for_each(|p| p.shows(view, on));
         }
         if self.compose(view, &command) {
             return;
@@ -545,6 +601,10 @@ impl Chromium {
                 }
                 if made {
                     link.post(ToChromium::Do(view, Command::Close));
+                }
+                // The user has given up on it.
+                if link.pulse.as_ref().is_some_and(Pulse::is_stuck) && !link.pages.values().any(|p| p.made) {
+                    self.end(&mut link);
                 }
             }
             // There is nothing yet that could object.

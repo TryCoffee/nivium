@@ -50,6 +50,7 @@ mod places;
 mod pick;
 mod print;
 mod profile;
+mod pulse;
 mod remote;
 mod settings;
 mod site;
@@ -462,6 +463,18 @@ impl Tab {
         self.page == Page::Web && !self.private
     }
 
+    /// Its view is gone, or about to go, and with it all that the page has said and asked.
+    fn forget_page(&mut self) {
+        (self.view, self.there) = (None, None);
+        (self.menu, self.dialog, self.crashed, self.painted, self.login_menu, self.hiding) = (None, None, None, None, None, None);
+        (self.recording, self.fetching, self.back, self.forward) = (false, false, false, false);
+        self.popups.clear();
+        self.buttons.clear();
+        self.asks.clear();
+        self.permissions.clear();
+        self.cursor = iced::mouse::Interaction::Idle;
+    }
+
     /// A page at `url` is coming. If its site is another one, nothing stays of the last, and the zoom kept for it applies.
     /// Whether that is another zoom.
     fn moves_to(&mut self, url: &str, zooms: &std::collections::BTreeMap<String, f32>) -> bool {
@@ -823,6 +836,9 @@ pub enum Message {
     Hide(engine::Hide),
     /// All that was hidden on this site is to be seen again.
     ShowHidden(String),
+    /// The page's engine does not answer: end it, or give it more time.
+    RestartEngine,
+    WaitForEngine,
 
     /// Opens the page without encryption, or gives up.
     OpenHeld(bool),
@@ -1303,6 +1319,7 @@ impl App {
                 return self.quit_now();
             }
             // (And the windows are drawn again: the lists' page shows them.)
+            Message::Engine(_, EngineEvent::Stuck) => {}
             Message::Engine(_, EngineEvent::Rules) => self.windows.values_mut().for_each(|w| w.wake(&mut self.shared)),
             Message::Engine(_, EngineEvent::Widevine(there)) => {
                 let ready = there && widevine_ready();
@@ -2538,14 +2555,7 @@ impl Browser {
                 app.engines.send(old, Command::Close);
             }
             tab.engine = engine;
-            tab.there = None;
-            (tab.menu, tab.dialog, tab.crashed, tab.painted) = (None, None, None, None);
-            (tab.recording, tab.fetching, tab.back, tab.forward) = (false, false, false, false);
-            tab.popups.clear();
-            tab.buttons.clear();
-            tab.asks.clear();
-            tab.permissions.clear();
-            tab.cursor = iced::mouse::Interaction::Idle;
+            tab.forget_page();
             // On the very first start the filter lists are still on their way: the page is loaded once they are there
             // (`wake`), or nothing on it would be blocked. (Chromium itself holds back its requests until then.)
             if engine != EngineKind::Chromium && blocker::pending(&url) {
@@ -2700,7 +2710,7 @@ impl Browser {
         // The page lies on top of our window only while it is there and nothing of ours is over it.
         // Fullscreen: a page over all of our window would leave it unseen, and the desktop then stops
         // giving it frames (seen with sway): beneath it, the page still shows through the hole.
-        let covered = page.is_none_or(|_| tab.painted.is_none()) || drawn || offering || self.tab_menu.is_some() || self.field_menu.is_some() || self.fullscreen && !cfg!(windows) || self.update_open && app.update.is_some() || tab.login_menu.is_some() || tab.save_login.is_some() || tab.hiding.is_some() || self.popup.is_some() || self.find.is_some() || tab.question().is_some() || self.side_over
+        let covered = page.is_none_or(|_| tab.painted.is_none()) || drawn || offering || self.tab_menu.is_some() || self.field_menu.is_some() || self.fullscreen && !cfg!(windows) || self.update_open && app.update.is_some() || tab.login_menu.is_some() || tab.save_login.is_some() || tab.hiding.is_some() || page.is_some_and(|v| app.engines.is_stuck(v)) || self.popup.is_some() || self.find.is_some() || tab.question().is_some() || self.side_over
             // Glass: our window draws the page's round corners (the Mac: the page's own window has them; Windows: ours
             // is always above).
             || app.settings.glass && cfg!(target_os = "linux");
@@ -2743,7 +2753,7 @@ impl Browser {
                 }
             }
             Message::Engine(view, event) if self.leaving.iter().any(|l| l.tab.view == Some(view)) => match event {
-                EngineEvent::Closed | EngineEvent::Crashed(_) => return self.page_closed(app, view),
+                EngineEvent::Closed | EngineEvent::Crashed(_) | EngineEvent::Restarted => return self.page_closed(app, view),
                 EngineEvent::Dialog { id, kind, message } => {
                     let which = self.leaving.iter().position(|l| l.tab.view == Some(view)).unwrap();
                     self.bring_back(app, which, PageDialog { id, kind, message, text: String::new(), secret: String::new(), since: Instant::now(), link: None });
@@ -2921,6 +2931,16 @@ impl Browser {
                         (tab.recording, tab.fetching, tab.hiding) = (false, false, None);
                         tab.crashed = Some(why);
                     }
+                    EngineEvent::Restarted if tab.leaving => return self.page_closed(app, view),
+                    EngineEvent::Restarted => {
+                        app.engines.send(view, Command::Close);
+                        // The one on screen wakes at once (`settle`), the others when they are looked at.
+                        tab.forget_page();
+                        (tab.asleep, tab.progress) = (true, None);
+                        if shown && self.fullscreen {
+                            return self.set_fullscreen(false);
+                        }
+                    }
                     EngineEvent::Closed => return self.page_closed(app, view),
                     EngineEvent::Ask(mut ask) => {
                         if ask.wishes.contains(&engine::Permission::Protected) {
@@ -2951,7 +2971,7 @@ impl Browser {
                     EngineEvent::Recording(on) => tab.recording = on,
                     EngineEvent::Fetching(on) => tab.fetching = on,
                     EngineEvent::Permissions(list) => tab.permissions = list,
-                    EngineEvent::Widevine(_) | EngineEvent::Rested(_) | EngineEvent::Download(_) | EngineEvent::OpenedAgain(_) | EngineEvent::Extensions(..) | EngineEvent::Opened { .. } | EngineEvent::Rules | EngineEvent::WouldAsk(_) | EngineEvent::NewWindow(_) => {}
+                    EngineEvent::Widevine(_) | EngineEvent::Rested(_) | EngineEvent::Download(_) | EngineEvent::OpenedAgain(_) | EngineEvent::Extensions(..) | EngineEvent::Opened { .. } | EngineEvent::Rules | EngineEvent::Stuck | EngineEvent::WouldAsk(_) | EngineEvent::NewWindow(_) => {}
                     #[cfg(target_os = "macos")]
                     EngineEvent::Quit => {}
                     #[cfg(not(target_os = "linux"))]
@@ -3514,6 +3534,14 @@ impl Browser {
                 };
                 if on {
                     self.send_active(app, Command::Hide(step));
+                }
+            }
+            Message::RestartEngine | Message::WaitForEngine => {
+                if let Some(view) = self.tab().view {
+                    match message {
+                        Message::RestartEngine => app.engines.restart(view),
+                        _ => app.engines.wait_for(view),
+                    }
                 }
             }
             Message::ShowHidden(site) => {
@@ -4322,6 +4350,26 @@ mod tests {
         assert_eq!((loaded(&app), app.windows[&a].tabs[0].progress), (vec![false, true, false], None));
         send(&mut app, a, Message::TabPress(first));
         assert_eq!((app.windows[&a].tab().view, loaded(&app)), (Some(view), vec![true, true, false]));
+    }
+
+    #[test]
+    fn after_a_restart_of_the_engine_only_the_tab_on_screen_loads() {
+        let mut app = browser();
+        let a = window(&mut app, &["https://a.example/", "https://b.example/", "https://c.example/"]);
+        let views: Vec<_> = app.windows[&a].tabs.iter().map(|t| t.view.unwrap()).collect();
+        let other = window(&mut app, &["https://d.example/"]);
+        let there = app.windows[&other].tab().view;
+        app.windows.get_mut(&a).unwrap().tabs[2].hiding = Some(Hiding { site: "c.example".into(), before: vec![], parts: 0, wider: false });
+        // One is closing meanwhile, and nobody answers for its page any more.
+        app.windows.get_mut(&a).unwrap().tabs[1].leaving = true;
+        for view in &views {
+            let _ = app.update(Message::Engine(*view, EngineEvent::Restarted));
+        }
+        let tabs = &app.windows[&a].tabs;
+        assert_eq!(tabs.iter().map(|t| t.url.as_str()).collect::<Vec<_>>(), ["https://a.example/", "https://c.example/"]);
+        assert_eq!((tabs[0].view, tabs[0].asleep, tabs[0].progress), (None, true, None));
+        assert!(tabs[1].view.is_some_and(|v| !views.contains(&v)) && !tabs[1].asleep && tabs[1].hiding.is_none());
+        assert_eq!(app.windows[&other].tab().view, there);
     }
 
     #[test]

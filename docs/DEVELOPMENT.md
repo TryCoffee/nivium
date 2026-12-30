@@ -272,6 +272,12 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
 - `ui/src/remote.rs`: the helper processes, over `engines/protocol.rs` (JSON lines). Each view is a window in our compositor,
   like Chromium's. One process for normal tabs, one for private ones, started when needed; a crash takes down only that
   engine's tabs. Dropdowns, context menus and alert() are drawn by our UI.
+  - **An engine that hangs** (`pulse.rs`; Chromium's program on Linux, too): while one of its pages is on screen it is asked every 4 s
+    whether it is there (`Ping`), and the thread that all its pages need answers. Three rounds without an answer (15 after its
+    start): a bar over the page offers to restart it or to wait. A restart kills it (`Event::Restarted`): the tab on screen loads
+    again at once, the others when they are looked at. Closing its last tab, or the browser, ends it as well, without waiting. A page
+    that is busy forever is not meant: its engine answers. On macOS and Windows Chromium is part of the browser: not there.
+    Tests: `testing/kit/stuck.sh`, which stops the engine with a signal.
   - `confine.rs` locks them in with Landlock: system files, fonts, their own data, the compositor and sound;
     not the user's files, nor D-Bus. Uploads are handed over as copies. So they open no local files.
   - Chromium leaves its files open for child processes: start programs with `downloads::program`.
@@ -715,6 +721,7 @@ published (yet).
 - `menus.sh`: modifier keys that must not stay down for pages, in all engines, and the menus of tabs and text fields.
 - `engines.sh`: what the helper engines Gecko and Ladybird can do, in normal and private tabs; in every engine the size of
   pages, and everyday use of several tabs.
+- `stuck.sh`: an engine that stops answering.
 - `fingerprint.sh`: what sites can tell this computer by (`ENGINE=Gecko` or `Ladybird` for those; Ladybird needs a short path as `WORK`). `foreign.sh ENGINE`:
   cookies and storage of sites embedded in a page. `quit.sh`: how long quitting takes. `speedometer.sh ROUNDS NAME=BROWSER...`: scores, taking turns.
 

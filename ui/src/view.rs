@@ -708,7 +708,9 @@ impl Browser {
                 if self.find.is_some() {
                     layers = layers.push(container(self.find_bar(look)).align_right(Fill).padding(12).boxed());
                 }
-                if let Some(hiding) = &tab.hiding {
+                if app.engines.is_stuck(view) {
+                    layers = layers.push(container(self.stuck_bar(look, tab.engine)).center_x(Fill).padding(12).boxed());
+                } else if let Some(hiding) = &tab.hiding {
                     layers = layers.push(container(self.hide_bar(look, hiding)).center_x(Fill).padding(12).boxed());
                 }
                 if let Some(save) = &tab.save_login {
@@ -802,8 +804,7 @@ impl Browser {
             1 => format!("Hidden on {} from now on", hiding.site),
             n => format!("{n} parts hidden on {} from now on", hiding.site),
         };
-        // Where there is no room for all of it beside each other, the buttons go below.
-        let wide = self.page_size.0 > words.chars().count() as f32 * 8.0 + 380.0;
+        let room = words.chars().count() as f32 * 8.0 + 380.0;
         let choice = |label: &'static str, step: Hide| button(text(label).size(13).wrapping(text::Wrapping::None)).padding(Padding::from([6, 12])).on_press(Message::Hide(step));
         let words = row![icon(Icon::Hide, look.muted, 16.0), text(words).size(13).wrapping(text::Wrapping::None).ellipsis(text::Ellipsis::Middle)].spacing(10).align_y(Alignment::Center);
         let mut choices = row![].spacing(10).align_y(Alignment::Center);
@@ -816,8 +817,26 @@ impl Browser {
         } else {
             choices = choices.push(choice("Cancel", Hide::Done).style(look.row(false)).boxed());
         }
-        let bar = if wide {
-            row![words, choices].spacing(10).align_y(Alignment::Center).boxed()
+        self.bar_over(look, words.boxed(), choices.boxed(), room)
+    }
+
+    /// Above the page while its engine does not answer.
+    fn stuck_bar(&self, look: Look, engine: EngineKind) -> Element<'_, Message> {
+        let name = engine.name();
+        let words = column![
+            text(format!("{name} is not responding")).size(13),
+            text("After a restart its tabs load again, without what you typed in them.").size(12).color(look.muted),
+        ]
+        .spacing(3);
+        let choice = |label: String, message| button(text(label).size(13).wrapping(text::Wrapping::None)).padding(Padding::from([6, 12])).on_press(message);
+        let choices = row![choice("Wait".into(), Message::WaitForEngine).style(look.row(false)), choice(format!("Restart {name}"), Message::RestartEngine).style(look.primary())].spacing(10);
+        self.bar_over(look, words.boxed(), choices.boxed(), 720.0)
+    }
+
+    /// The buttons beside the words where the page is wider than `room`, else below them.
+    fn bar_over<'a>(&self, look: Look, words: Element<'a, Message>, choices: Element<'a, Message>, room: f32) -> Element<'a, Message> {
+        let bar = if self.page_size.0 > room {
+            row![words, choices].spacing(14).align_y(Alignment::Center).boxed()
         } else {
             column![container(words).padding(Padding { top: 4.0, ..Padding::ZERO }), choices].spacing(6).align_x(Alignment::End).boxed()
         };

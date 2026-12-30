@@ -42,6 +42,8 @@ pub enum ToChromium {
     Enough(u64),
     /// Answers [`FromChromium::Tools`].
     Ready,
+    /// Answered with [`FromChromium::Pong`], by the thread that all pages need.
+    Ping,
     /// Is anything still going on? If not: [`FromChromium::Rested`].
     Rest,
     Quit,
@@ -92,4 +94,6 @@ pub enum FromChromium {
     Answered { number: u64, answer: Result<Answer, String> },
     Part { number: u64, part: Part },
     Rested,
+    /// See [`ToChromium::Ping`].
+    Pong,
 }

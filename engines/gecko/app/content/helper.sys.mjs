@@ -46,6 +46,10 @@ function receive(message) {
     quit();
     return;
   }
+  if (message === "Ping") {
+    pipe.tell("Pong", null);
+    return;
+  }
   if (message === "FetchWidevine") {
     protectedMedia.get().then(there => pipe.tell("Widevine", there));
     return;

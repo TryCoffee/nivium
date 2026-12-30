@@ -203,6 +203,7 @@ fn handle(c: &'static Chromium, message: ToChromium, filters: &std::path::Path) 
             });
         }
         ToChromium::Enough(number) => WANTED.lock().unwrap().retain(|n| *n != number),
+        ToChromium::Ping => on_ui(|| tell(FromChromium::Pong)),
         ToChromium::Ready => drop(READY.lock().unwrap().take().map(|ready| ready.send(()))),
         ToChromium::Rest => {
             if c.shared.rests() {

@@ -14,6 +14,8 @@ pub const APP_ID_PREFIX: &str = "browser-view-";
 pub enum ToHelper {
     /// Save everything and end.
     Quit,
+    /// Answered with [`FromHelper::Pong`], by the thread that all pages need.
+    Ping,
     /// Makes the view. Its window appears with the first address.
     Open(u64),
     Navigate(u64, String),
@@ -160,6 +162,8 @@ pub enum Input {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum FromHelper {
+    /// See [`ToHelper::Ping`].
+    Pong,
     Url(u64, String),
     Title(u64, String),
     /// `None`: loaded.
