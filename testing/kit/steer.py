@@ -10,6 +10,7 @@
 #                            of them (for words OCR cannot read: white on blue)
 #   gone N                   the same, once nothing of the browser is left
 # At the end it notes what is left of the browser (WORK/left) and stops it. WORK/late: what did not happen in time.
+# WORK/threads: what the browser and its engines were doing when something was late for the first time (needs gdb, and root).
 # How: the probe writes a screenshot into a pipe, which blocks until somebody reads it.
 import os, re, signal, subprocess, sys, time
 work, data, shell, commands = sys.argv[1:]
@@ -45,6 +46,16 @@ def tap(how, picture, box, words):
     if place: place = [str(int(place[0]) + shift), place[1]]
     if place and how == 'flip': place = ask('toggle', picture, place[1], box[0], box[2])
     return bool(place) and env is not None and subprocess.run([sys.executable, kit + '/pointer.py', *place, *TAPS[how]], env=env).returncode == 0
+def threads():   # an engine that hangs is gone once the run is over, and may take a hundred runs to hang again
+    with open(work + '/threads', 'w') as out:
+        for p in left():
+            try: args = open(f'/proc/{p}/cmdline', 'rb').read().split(b'\0')
+            except OSError: continue
+            # The browser and each engine's main process, not the ones they start for pages.
+            if not re.search(rb'/(browser[^/]*|firefox-bin)$', args[0]) or any(re.match(rb'--?(type=|contentproc)', a) for a in args): continue
+            print(f'\n===== {p}', os.fsdecode(b' '.join(args))[:300], file=out, flush=True)
+            subprocess.run(['sudo', '-n', '-u', 'claude', 'sudo', '-n', 'timeout', '20', 'gdb', '-p', str(p), '-batch', '-ex', 'set pagination off',
+                            '-ex', 'thread apply 1 bt 60', '-ex', 'thread apply all bt 25'], stdin=subprocess.DEVNULL, stdout=out, stderr=out)
 gates, script = [], []
 for c in (c.strip().replace('@/', work + '/') for c in (commands + '; end').split(';')):
     word, _, rest = c.partition(' ')
@@ -68,7 +79,7 @@ for c in (c.strip().replace('@/', work + '/') for c in (commands + '; end').spli
         os.mkfifo(p); script.append('shot ' + p)
     if first: script.append(f'shot {work}/first.raw')   # what the page looked like then: lib.sh checks that it is not all black
     gates.append((c, seconds, met, pipes))
-for f in 'left', 'late', 'pid':
+for f in 'left', 'late', 'pid', 'threads':
     if os.path.exists(f'{work}/{f}'): os.remove(f'{work}/{f}')
 open(work + '/script', 'w').write('\n'.join(script) + '\n')
 if child := os.fork(): print(child); sys.exit()
@@ -88,5 +99,7 @@ for what, seconds, met, (here, go_on) in gates:
         except (OSError, ValueError): pass
     until = time.monotonic() + seconds
     while not (done := met()) and time.monotonic() < until: time.sleep(.05)
-    if not done and what != 'end': open(work + '/late', 'a').write(f'{what}\n')
+    if not done and what != 'end':
+        first = not os.path.exists(work + '/late'); open(work + '/late', 'a').write(f'{what}\n')
+        if first: threads()
     drain(go_on)
