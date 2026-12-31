@@ -9,6 +9,14 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/TryCoffee/nivium/releases/latest"><img src="https://img.shields.io/github/v/release/TryCoffee/nivium?label=release&amp;labelColor=0c2a2e&amp;color=256a66" alt="Latest release"></a>
+  <a href="https://github.com/TryCoffee/nivium/releases"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fnivium.org%2Fdownloads.json" alt="Downloads"></a>
+  <a href="#install"><img src="https://img.shields.io/badge/runs_on-Linux_%7C_macOS_%7C_Windows-256a66?labelColor=0c2a2e" alt="Runs on Linux, macOS and Windows"></a>
+  <a href="docs/DEVELOPMENT.md"><img src="https://img.shields.io/badge/engines-Chromium_%7C_Gecko_%7C_Ladybird-256a66?labelColor=0c2a2e" alt="Engines: Chromium, Gecko and Ladybird"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-256a66?labelColor=0c2a2e" alt="License: GPL-3.0-only"></a>
+</p>
+
+<p align="center">
   <a href="https://nivium.org/"><b>Website</b></a> ·
   <a href="https://github.com/TryCoffee/nivium/releases/latest">Download</a> ·
   <a href="docs/DEVELOPMENT.md">How it works</a>
