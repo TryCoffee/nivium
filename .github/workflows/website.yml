@@ -6,6 +6,8 @@ on:
   push:
     branches: [master]
     paths: ['website/**', '.github/workflows/website.yml']
+  schedule:
+    - cron: '23 5 * * *' # the number of downloads
   workflow_dispatch:
 
 permissions:
@@ -31,6 +33,19 @@ jobs:
           sed -i "s/@VERSION@/${tag#v}/" website/index.html
           ! grep -n '@VERSION@' website/index.html
           sh -n website/install.sh
+      # The README's badge reads it. GitHub's own total also counts checksums, sources and our engine builds.
+      - name: The number of downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          count=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[]
+            | select(.tag_name != "cef").assets[]
+            | select(.name | test("^(nivium|the-browser)[-_].*(x86_64[.](pkg[.]tar[.]zst|rpm|zip)|x86_64-setup[.]exe|_amd64[.]deb)$|^(Nivium|The_Browser)-.*[.](AppImage|dmg)$"))
+            | .download_count' | awk '{ n += $1 } END { print n + 0 }')
+          [ "$count" -gt 0 ]
+          printf '{"schemaVersion":1,"label":"downloads","message":"%s","color":"256a66","labelColor":"0c2a2e"}\n' \
+            "$count" > website/downloads.json
+          cat website/downloads.json
       - uses: actions/upload-pages-artifact@v3
         with:
           path: website

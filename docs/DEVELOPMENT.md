@@ -552,7 +552,8 @@ everything else.
    website, in a fresh container.
 
 `website/` is the page, `install.sh` and the public key; `.github/workflows/website.yml` puts it on GitHub Pages at every
-change. Its mountains are the browser's own (`ui/src/scene.rs`, views 0, 2, 9, 11, 12, 13, 15 and 19).
+change and once a day, with `downloads.json` for the README's badge: how often the browser's own files were downloaded
+(GitHub's total counts checksums, sources and our engine builds too). Its mountains are the browser's own (`ui/src/scene.rs`, views 0, 2, 9, 11, 12, 13, 15 and 19).
 What containers cannot show: they have this computer's kernel. Ubuntu's forbids Chromium's sandbox to programs without
 an AppArmor profile; that was tried in virtual machines (24.04 with the AppImage and the profile `install.sh` adds, 26.04
 with the package, whose setuid helper needs none).
