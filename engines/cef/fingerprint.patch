@@ -2136,3 +2136,35 @@ diff -urN a/third_party/blink/renderer/platform/graphics/image_data_buffer.h b/t
   private:
    ImageDataBuffer(const SkPixmap&, const gfx::HDRMetadata&);
    ImageDataBuffer(scoped_refptr<StaticBitmapImage>);
+diff -urN a/ui/views/widget/desktop_aura/desktop_window_tree_host_win.cc b/ui/views/widget/desktop_aura/desktop_window_tree_host_win.cc
+--- a/ui/views/widget/desktop_aura/desktop_window_tree_host_win.cc
++++ b/ui/views/widget/desktop_aura/desktop_window_tree_host_win.cc
+@@ -1481,16 +1481,26 @@
+   }
+ }
+ 
++namespace {
++
++// A window that was made on its own and put into another program window later
++// gets no WM_ACTIVATE either: the keyboard is all that tells it.
++bool IsInsideAnother(HWND window) {
++  return ::GetWindowLong(window, GWL_STYLE) & WS_CHILD;
++}
++
++}  // namespace
++
+ void DesktopWindowTreeHostWin::HandleNativeFocus(HWND last_focused_window) {
+   // See comments in CefBrowserPlatformDelegateNativeWin::SetFocus.
+-  if (has_external_parent_ && CanActivate()) {
++  if ((has_external_parent_ || IsInsideAnother(GetHWND())) && CanActivate()) {
+     HandleActivationChanged(true);
+   }
+ }
+ 
+ void DesktopWindowTreeHostWin::HandleNativeBlur(HWND focused_window) {
+   // See comments in CefBrowserPlatformDelegateNativeWin::SetFocus.
+-  if (has_external_parent_ && CanActivate()) {
++  if ((has_external_parent_ || IsInsideAnother(GetHWND())) && CanActivate()) {
+     HandleActivationChanged(false);
+   }
+ }
