@@ -33,8 +33,10 @@ async function look() {
   if (now === null || least === null || now < least) {
     least = now;
   } else if (now > least + GROWN) {
+    // Measured from where it began to grow: the extensions' own rubbish goes at once, and would hide what pages still hold.
+    const began = least;
     least = await ours();
-    if (least !== null && least > now - GROWN / 2) {
+    if (least !== null && least > began + GROWN / 2) {
       clean("web");
       await wait(1000);
       least = await ours();

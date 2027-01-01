@@ -11,6 +11,9 @@
 ChromeUtils.defineESModuleGetters(this, {
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
 });
+// The channels between the engine's processes, extensions' among them. They must be known before the first extension's page
+// opens (this file is always read before that): one that opened too early never ended its start, and had no part in pages.
+ChromeUtils.importESModule("resource://gre/modules/ActorManagerParent.sys.mjs");
 var { tabs: pages } = ChromeUtils.importESModule("chrome://nivium/content/tabs.sys.mjs");
 var { ExtensionCommon } = ChromeUtils.importESModule("resource://gre/modules/ExtensionCommon.sys.mjs");
 var { ExtensionUtils } = ChromeUtils.importESModule("resource://gre/modules/ExtensionUtils.sys.mjs");
