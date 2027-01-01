@@ -58,6 +58,8 @@ pub struct Settings {
     pub side_width: f32,
     /// Only the tabs' marks, until the pointer is on them.
     pub side_slim: bool,
+    /// Not even those (with `side_slim`, which older versions know): nothing, until the pointer is at the window's edge.
+    pub side_hidden: bool,
     /// The start page: its picture, the user's own one, and how often another one was asked for.
     pub start_picture: StartPicture,
     pub start_own: PathBuf,
@@ -105,6 +107,7 @@ impl Default for Settings {
             side_tabs: false,
             side_width: 240.0,
             side_slim: false,
+            side_hidden: false,
             start_picture: StartPicture::Mountains,
             start_own: PathBuf::new(),
             start_next: 0,
@@ -177,6 +180,14 @@ impl Settings {
             }
         }
         Self::deserialize(Value::Object(all)).unwrap_or_else(|_| self.clone())
+    }
+
+    pub fn side_rest(&self) -> SideRest {
+        match (self.side_slim, self.side_hidden) {
+            (false, _) => SideRest::Open,
+            (true, false) => SideRest::Icons,
+            (true, true) => SideRest::Hidden,
+        }
     }
 
     pub fn glass_choice(&self) -> GlassChoice {
@@ -302,6 +313,28 @@ pub enum GlassKind {
     True,
     /// Smoked and still. It was called "True glass" up to 0.7.
     Frosted,
+}
+
+/// What is seen of the side tabs while the pointer is elsewhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SideRest {
+    Open,
+    Icons,
+    Hidden,
+}
+
+impl SideRest {
+    pub const ALL: [SideRest; 3] = [SideRest::Open, SideRest::Icons, SideRest::Hidden];
+}
+
+impl std::fmt::Display for SideRest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            SideRest::Open => "Always open",
+            SideRest::Icons => "Only icons",
+            SideRest::Hidden => "Hidden",
+        })
+    }
 }
 
 /// What the user chooses from: none, or one of these.

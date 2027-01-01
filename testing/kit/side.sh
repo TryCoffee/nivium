@@ -79,10 +79,36 @@ side_wide() {   # side_slim off: as it always was
   check "not slim: the page's width" "$(grep 'Charlie width' "$WORK/log" | tail -1 | cut -d' ' -f4)" $((2560 - SIDE_OPEN))
   check "not slim: the pointer changes nothing" "$(S begins "$WORK/open.raw" 1100 b6c6f4) $(between hover end | grep -c ' width ')" "$x 0"
 }
-long="side_close $long"; side_jobs="side_hover side_click side_close side_menu side_drag side_tap side_still side_wide"
+hidden='side_slim = true\nside_hidden = true\n'
+side_from() { local c x; for c in $SIDE_COLOURS; do x=$(S begins "$WORK/$1.raw" 1100 "${c#*:}"); [ -n "$x" ] && break; done; echo "${x:-none}"; }
+side_gone() {   # side_hidden: nothing beside the page until the pointer is at the edge
+  side_go "$hidden" "Bravo Charlie" "move 800 300; click; wait 300; shot @/rest.raw; $(mark hover); move 60 300; wait 600; shot @/near.raw; move 7 300; wait 600; shot @/open.raw; move 150 ${SIDE_Y[0]}; wait 200; click; wait 900; shot @/tab.raw; $SIDE_AWAY; wait 600; shot @/shut.raw; $(mark end); move 60 1100; wait 300; click; wait 500"
+  check "hidden: the page begins at the edge, no titles" "$(side_from rest) '$(side_names rest)'" "0 ''"
+  check "hidden: the page's width" "$(sed '/^mark hover$/,$d' "$WORK/log" | grep 'Charlie width' | tail -1 | cut -d' ' -f4)" 2560
+  check "hidden: the pointer near the edge changes nothing" "$(side_from near)" 0
+  check "hidden: at the edge they open over the page" "$(side_bar open) $(side_names open)" "open Alpha|Bravo|Charlie"
+  check "hidden: a click on a tab selects it, and they stay" "$(side_page tab) $(side_bar tab)" "Alpha open"
+  check "hidden: the pointer away: all gone" "$(side_from shut) '$(side_names shut)'" "0 ''"
+  check "hidden: the page's size never changed" "$(between hover end | grep 'Charlie width' | grep -c .)" 0
+  check "hidden: clicks beside the edge are the page's" "$(sed '1,/^mark end$/d' "$WORK/log" | grep -oE 'Alpha mousedown [0-9]+')" "Alpha mousedown 60"
+}
+side_gone_still() {   # and without animations
+  side_go "${hidden}animations = false\n" "Bravo Charlie" "move 7 300; wait 200; shot @/open.raw; $SIDE_AWAY; wait 200; shot @/shut.raw"
+  check "hidden, without animations: open, gone" "$(side_bar open) $(side_names open), $(side_from shut)" "open Alpha|Bravo|Charlie, 0"
+}
+side_gone_glass() {   # glass: for the eye, nothing of the pane or its shadow at rest
+  side_go "${hidden}glass = true\n" "Bravo Charlie" "shot @/rest.raw; move 7 300; wait 600; shot @/open.raw; $SIDE_AWAY; wait 600; shot @/shut.raw"
+  check "hidden, glass: open, and gone again" "$(side_names rest) $(side_names open) $(side_names shut)" " Alpha|Bravo|Charlie "
+}
+side_choose() {   # in the settings, at once
+  local list="move 1500 1100; wait 200; tap 1500 300 260 110"
+  side_go "$slim" "Bravo" "ctrl 51; wait 1200; tap 0 60 400 700 Appearance; wait 1200; shot @/before.raw; $list Only icons; wait 700; shot @/list.raw; tap 1500 340 260 200 Hidden; wait 1200; shot @/settings.raw; ctrl 17; wait 1000; shot @/after.raw"
+  check "chosen in the settings: hidden at once, and kept" "$(side_from after) $(grep -E '^side_(slim|hidden)' "$WORK/cfg-side/browser/settings.toml" | sort | xargs)" "0 side_hidden = true side_slim = true"
+}
+long="side_close $long"; side_jobs="side_hover side_click side_close side_menu side_drag side_tap side_still side_wide side_gone side_gone_still side_gone_glass side_choose"
 side_sheet() {
-  sheet 1100 side_hover/rest side_hover/open side_hover/shut side_click/tab side_close/four side_close/one side_menu/on-menu side_menu/no-menu side_drag/drag side_drag/order side_still/open side_wide/rest; mv "$WORK/sheet.png" "$WORK/side.png"
-  echo "Look at $WORK/side.png: at rest; open; shut; Alpha selected; Bravo closed; three more closed; tab menu; menu gone; dragging; new order; without animations; not slim."
+  sheet 1100 side_hover/rest side_hover/open side_hover/shut side_click/tab side_close/four side_close/one side_menu/on-menu side_menu/no-menu side_drag/drag side_drag/order side_still/open side_wide/rest side_gone/rest side_gone/open side_gone_glass/rest side_gone_glass/open; mv "$WORK/sheet.png" "$WORK/side.png"
+  echo "Look at $WORK/side.png: at rest; open; shut; Alpha selected; Bravo closed; three more closed; tab menu; menu gone; dragging; new order; without animations; not slim; hidden: at rest, open; the same with glass."
 }
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 together $side_jobs; side_sheet; echo "$fails failed."; exit "$fails"

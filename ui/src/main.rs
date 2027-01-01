@@ -1022,7 +1022,7 @@ pub enum SettingChange {
     Animations(bool),
     Glass(settings::GlassChoice),
     SideTabs(bool),
-    SideSlim(bool),
+    SideRest(settings::SideRest),
     SearchSuggestions(bool),
     RestoreTabs(bool),
     CheckUpdates(bool),
@@ -3870,7 +3870,7 @@ impl Browser {
                         s.glass_kind = kind.unwrap_or(s.glass_kind);
                     }
                     SettingChange::SideTabs(on) => s.side_tabs = on,
-                    SettingChange::SideSlim(on) => s.side_slim = on,
+                    SettingChange::SideRest(rest) => (s.side_slim, s.side_hidden) = (rest != settings::SideRest::Open, rest == settings::SideRest::Hidden),
                     SettingChange::SearchSuggestions(on) => s.search_suggestions = on,
                     SettingChange::RestoreTabs(on) => s.restore_tabs = on,
                     SettingChange::SleepAfter(minutes) => s.sleep_after = minutes,

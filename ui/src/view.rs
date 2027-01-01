@@ -8,14 +8,14 @@ use crate::field::field;
 use crate::glass::{self, Glass, Opening};
 use crate::icons::Icon;
 use crate::sleep::Sleep;
-use crate::settings::{self, Drm, GlassChoice, SearchEngine, StartPicture, ThemeChoice, WebsiteTheme};
+use crate::settings::{self, Drm, GlassChoice, SearchEngine, SideRest, StartPicture, ThemeChoice, WebsiteTheme};
 use crate::style::Look;
 use crate::updates::{INSTALL, Installed, Release, installed};
 use crate::updating::State as Updating;
 use crate::{Hiding, ImportState, LoginMenu, Offer, SaveLogin, TabAction, TabMenu, passwords, places, sync};
 use crate::{ADDRESS, Browser, Shared, Category, DIALOG, DIALOG_SECRET, FIND, Message, NEW_TAB_SEARCH, Page, PageDialog, PageMenu, Popup, Held, SETTINGS, SettingChange, Tab, address, blocker, certificate, clock, lists, motion, parts, scene};
 use iced::widget::{
-    button, center, checkbox, column, container, hover, image, mouse_area, opaque, pick_list, popover, row, rule, scrollable, shader, space,
+    button, center, checkbox, column, container, hover, image, mouse_area, opaque, pick_list, pin, popover, row, rule, scrollable, shader, space,
     stack, svg, text, text_input, transition,
 };
 use iced::animation::{Animation, Easing};
@@ -43,8 +43,9 @@ fn outside<'a>(close: Message) -> Element<'a, Message> {
 impl Browser {
     pub fn view<'a>(&'a self, app: &'a Shared) -> Element<'a, Message> {
         let look = app.look();
+        let hidden = app.settings.side_rest() == SideRest::Hidden;
         // Glass: the page lies in the window like everything else. The side tabs' edge is a gap, too.
-        let inset = if look.glass && !self.fullscreen { Padding { top: 2.0, right: GAP, bottom: GAP, left: if app.settings.side_tabs { GAP - EDGE } else { GAP } } } else { Padding::ZERO };
+        let inset = if look.glass && !self.fullscreen { Padding { top: 2.0, right: GAP, bottom: GAP, left: if app.settings.side_tabs && !hidden { GAP - EDGE } else { GAP } } } else { Padding::ZERO };
         let page = self.page(app, look);
         let page = match self.update_box(app, look).filter(|_| !self.fullscreen) {
             Some(update) => stack![page, update].boxed(),
@@ -56,7 +57,8 @@ impl Browser {
         } else if app.settings.side_tabs {
             let top = container(column![self.toolbar(app, look), self.bookmarks_bar(app, look), self.progress(look)]).style(look.chrome());
             if app.settings.side_slim {
-                let resting = space().width(settings::NARROW + EDGE).height(Fill);
+                let resting = space().width(if hidden { self.side_strip(look) } else { settings::NARROW + EDGE }).height(Fill);
+                let resting = if hidden { container(resting).style(look.chrome()).boxed() } else { resting.boxed() };
                 column![top, stack![row![resting, page], self.slim_tabs(app, look)]].boxed()
             } else {
                 column![top, row![self.side_tabs(app, look, app.settings.side_width, 1.0), page]].boxed()
@@ -161,9 +163,32 @@ impl Browser {
         row![container(column).width(width).height(Fill).style(look.chrome()), edge].boxed()
     }
 
-    /// The side tabs where they rest as a strip of marks: they open over the page, which stays as it is.
+    /// Hidden side tabs: what stays of our window beside the page, to notice the pointer. On Linux it passes through the
+    /// page to us, and glass has a gap there. Elsewhere the page's window takes it; on Windows the first pixels of a
+    /// window that is not maximized resize it.
+    fn side_strip(&self, look: Look) -> f32 {
+        if cfg!(target_os = "linux") || look.glass {
+            0.0
+        } else if cfg!(windows) && !self.maximized {
+            8.0
+        } else {
+            4.0
+        }
+    }
+
+    /// The side tabs where they rest as a strip of marks, or hidden: they open over the page, which stays as it is.
     fn slim_tabs<'a>(&'a self, app: &'a Shared, look: Look) -> Element<'a, Message> {
+        let hidden = app.settings.side_rest() == SideRest::Hidden;
+        // Where the pointer opens hidden ones: beyond the edge that resizes the window.
+        let edge = if self.maximized { 8.0 } else { 10.0 };
         let bar = move |open: f32| {
+            if hidden {
+                // They slide in whole. Further out than they are wide, for their shadow.
+                let width = settings::open_width(app.settings.side_width);
+                let all = container(self.side_tabs(app, look, width, 1.0)).height(Fill).style(look.over_page(open));
+                let away = ((width + EDGE + 40.0) * (1.0 - open)).round();
+                return pin(all).x(-away).width((width + EDGE - away).max(edge)).height(Fill).boxed();
+            }
             let width = settings::NARROW + (settings::open_width(app.settings.side_width) - settings::NARROW) * open;
             container(self.side_tabs(app, look, width.round(), open)).height(Fill).style(look.over_page(open)).boxed()
         };
@@ -1018,7 +1043,7 @@ impl Browser {
     fn new_tab_page<'a>(&'a self, app: &'a Shared, look: Look) -> Element<'a, Message> {
         let s = &app.settings;
         let private = self.tab().private;
-        let (width, height) = (self.size.width - if s.side_tabs { if s.side_slim { settings::NARROW } else { s.side_width } } else { 0.0 }, self.size.height);
+        let (width, height) = (self.size.width - if s.side_tabs { match s.side_rest() { SideRest::Hidden => 0.0, SideRest::Icons => settings::NARROW, SideRest::Open => s.side_width } } else { 0.0 }, self.size.height);
         let search = text_input(s.search.placeholder(), self.editing.as_deref().unwrap_or(""))
             .on_input(Message::AddressEdited)
             .on_submit(Message::AddressSubmitted)
@@ -1674,8 +1699,8 @@ impl Browser {
                         pick_list(Some(s.website_theme), WebsiteTheme::ALL, WebsiteTheme::to_string).on_select(|t| Message::Set(SettingChange::WebsiteTheme(t))).text_size(13).style(look.list()).menu_style(look.list_menu()).boxed()),
                     setting(look, "Tabs on the side", "A column on the left. Drag its edge to make it wider, or narrow down to icons.",
                         motion::switch(look, s.side_tabs).on_toggle(|on| Message::Set(SettingChange::SideTabs(on))).boxed()),
-                    setting(look, "Slim side tabs", "With tabs on the side: only their icons, until the pointer is on them.",
-                        motion::switch(look, s.side_slim).on_toggle(|on| Message::Set(SettingChange::SideSlim(on))).boxed()),
+                    setting(look, "Side tabs at rest", "With tabs on the side. Only icons: they open when the pointer is on them. Hidden: nothing is there until the pointer is at the window's left edge.",
+                        pick_list(Some(s.side_rest()), SideRest::ALL, SideRest::to_string).on_select(|r| Message::Set(SettingChange::SideRest(r))).text_size(13).style(look.list()).menu_style(look.list_menu()).boxed()),
                     setting(look, "Glass", "Over a soft background, made from the start page's picture. True glass is clear, bends what is behind it and moves like a liquid. Frosted glass is smoked and still.",
                         pick_list(Some(s.glass_choice()), GlassChoice::ALL, GlassChoice::to_string).on_select(|g| Message::Set(SettingChange::Glass(g))).text_size(13).style(look.list()).menu_style(look.list_menu()).boxed()),
                     setting(look, "Bookmarks bar", keys_here("Under the toolbar. Ctrl+Shift+B shows or hides it."),

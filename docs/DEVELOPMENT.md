@@ -123,6 +123,8 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
   taken, so importing again adds only newer visits. Needs the system's SQLite. Test: `testing/kit/import.sh`.
 - Slim side tabs (`Settings::side_slim`, `Browser::slim_tabs` in `view.rs`): a strip of marks that opens over
   the page under the pointer; the page keeps its size, and lies beneath our window meanwhile (`side_over`).
+  Hidden ones (`side_hidden`, `SideRest`) leave nothing beside the page and slide in when the pointer is at the window's
+  edge; on macOS and Windows a few pixels stay (`side_strip`), as the pointer over a page is the page's window's there.
   Test: `testing/kit/side.sh`.
 - `ui/src/motion.rs`: animations, 0.13 to 0.45 s. They change only how things are drawn: layout and clicks
   are at the end of a movement from its first frame. Off by the setting, or when the desktop asks for less
