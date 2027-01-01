@@ -16,6 +16,7 @@ import { register } from "chrome://nivium/content/services.sys.mjs";
 import * as tools from "chrome://nivium/content/tools.sys.mjs";
 import * as sleep from "chrome://nivium/content/sleep.sys.mjs";
 import * as rules from "chrome://nivium/content/rules.sys.mjs";
+import * as tidy from "chrome://nivium/content/tidy.sys.mjs";
 
 /** The browser numbers downloads and saved pages in one list (`SAVED` in ui/src/remote.rs). */
 const SAVED = 2 ** 40;
@@ -265,5 +266,6 @@ export function start(threads) {
   services = register(pipe.tell);
   extensions.start();
   protectedMedia.start();
+  tidy.start();
   listen();
 }

@@ -214,6 +214,11 @@ How Nivium is built, why it is built that way, and how to test it. For what it i
     the starting list of harmful extensions. `extensions.sys.mjs`: buttons, questions before installing, what the settings
     page does. `popup.sys.mjs`: popups lie in the page's own window, over the page. Only signed ones from
     addons.mozilla.org are installed. Private tabs have none: theirs is another process with a profile that is thrown away.
+    - `tidy.sys.mjs`: an extension's message to a page that never answers is kept in three processes (the extension's, the
+      main one, the page's) until each has cleaned up fully, which the engine does not do by itself: 7 GB in half an hour
+      with a coupon extension that sends its state every 15 seconds. Firefox's main process grows the same way. Once a
+      minute, if there are extensions and those two processes grew by 256 MB, both clean up (15 to 40 ms); pages only if
+      that gave less than half of it back.
     - The engine holds extensions back until it is told of a first window (`tabs.started`). From the second start on
       an ad blocker is ready before the first page asks for anything.
     - The layer must give the engine's version as its own (`number` in `parts.sh`): the store offers updates by it. The
