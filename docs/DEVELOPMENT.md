@@ -572,7 +572,7 @@ match the patch), `start.sh compile`, wait until `progress.log` says `compile ex
 ours that Chromium calls through a pointer need `NO_SANITIZE("cfi-icall")` at the call, else it stops with
 SIGILL.
 
-160.0.8195.88 (CEF itself still names an older release; three of its patch hunks are redone for it) with H.264/AAC, our protection from fingerprinting (below) and Chrome's own speed profiles
+160.0.8195.92 (CEF itself still names an older release; three of its patch hunks are redone for it) with H.264/AAC, our protection from fingerprinting (below) and Chrome's own speed profiles
 (PGO), which Arch leaves out. Together with the newer version that is worth 29 % in Speedometer 3.1: 12.7
 against 9.8 with Arch's 158 (2026-12-15, three runs each in turns).
 
@@ -587,7 +587,9 @@ A full build takes 2 h 42 min on 16 threads and 130 GB of disk. `libcef.so` keep
 
 A newer patch release of the same branch (160.0.8195.86 to .88) needs no `fetch`, after which everything would be compiled
 anew: take only the difference and apply it to the source as it stands, with our changes in it. Then `compile`,
-`compile-win` and `compile-mac` take three to five minutes each. Look first that `DEPS` is not in it.
+`compile-win` and `compile-mac` take three to five minutes each. If `DEPS` is in it with new versions of Skia, Dawn
+or ANGLE only (.88 to .92): in each of `third_party/{skia,dawn,angle}` `git fetch --depth=1 origin COMMIT` and `git checkout COMMIT`,
+and leave them out of the patch (`git apply --exclude=third_party/skia ...`); then it takes about a quarter of an hour.
 
 ```
 curl -sS 'https://chromium.googlesource.com/chromium/src/+/refs/tags/OLD..refs/tags/NEW/?format=TEXT' | base64 -d > new.patch

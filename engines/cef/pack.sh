@@ -22,5 +22,6 @@ if [ "${1:-}" = win ]; then
   strings -n 8 win-dist/*/Release/libcef.dll | grep cef_set_page_script_source | head -c 200   # ours, not an official one
   echo "$PWD"/win-dist/*; ls -la win-dist/*/Release; exit
 fi
+rm -rf dist-fp   # a new version has another name; then setup-cef.sh has to be told (the links in cef/)
 (cd chromium/src/cef/tools && python3 make_distrib.py --output-dir="$OLDPWD/dist-fp" --ninja-build --x64-build --minimal --no-symbols --no-docs --no-archive) > distrib.log 2>&1
 echo "$PWD"/dist-fp/*; ls -la dist-fp/*/Release/libcef.so; cmp chromium/src/out/Release_GN_x64/libcef.so dist-fp/*/Release/libcef.so && echo "the packed one is the built one"
