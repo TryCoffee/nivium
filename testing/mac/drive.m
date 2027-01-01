@@ -1,5 +1,5 @@
 // Drives a running browser from the inside, as buttons.m does: DRIVE is a list of steps, one per ";".
-//   wait SECONDS | move X Y | click X Y | right X Y | back X Y | forward X Y | wheel X Y DY | drag X Y X2 Y2 | type TEXT | key CODE [MODIFIERS] [TEXT] | shot FILE | mini | unmini | title | pointer | draws | quit
+//   wait SECONDS | move X Y | click X Y | right X Y | back X Y | forward X Y | wheel X Y DY | drag X Y X2 Y2 | type TEXT | key CODE [MODIFIERS] [TEXT] | pagetype TEXT | pageenter (both: into a Chromium page) | windows | shot FILE | mini | unmini | title | pointer | draws | quit
 // X and Y are points from the window's upper left corner. MODIFIERS: any of s, c, a, m (shift, ctrl, option, command).
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
@@ -85,6 +85,31 @@ static void key(unsigned short code, NSUInteger f, NSString *text, NSString *pla
   }
   modifiers(f, NO);
 }
+// A Chromium page has a window of its own, over ours: the keys meant for the page go to what has the keyboard there.
+static NSView *pageIn(NSView *v) {
+  if (v.hidden) return nil;
+  if ([v.className containsString:@"RenderWidgetHost"]) return v;
+  for (NSView *in in v.subviews.reverseObjectEnumerator) { NSView *found = pageIn(in); if (found) return found; }
+  return nil;
+}
+static NSResponder *page(void) {
+  for (NSWindow *w in NSApp.orderedWindows) {
+    NSView *v = w != ours() && w.visible ? pageIn(w.contentView) : nil;
+    if (v) { if (w.firstResponder != v) [w makeFirstResponder:v]; return v; }
+  }
+  return nil;
+}
+static void pageKey(unsigned short code, NSString *text) {
+  for (int up = 0; up < 2; up++) {
+    onMain(^{
+      NSResponder *to = page(); if (!to) { if (!up) say(@"no page on screen"); return; }
+      NSEvent *e = [NSEvent keyEventWithType:up ? NSEventTypeKeyUp : NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+                                windowNumber:((NSView *)to).window.windowNumber context:nil characters:text charactersIgnoringModifiers:text isARepeat:NO keyCode:code];
+      up ? [to keyUp:e] : [to keyDown:e];
+    });
+    usleep(15000);
+  }
+}
 static unsigned short codeOf(unichar c) {
   static const char *rows = "asdfhgzxcv\0bqweryt123465=97-80]ou[ip\0lj'k;\\,/nm.\0 `";
   for (unsigned short i = 0; i < 51; i++) if (rows[i] && rows[i] == c) return i;
@@ -141,7 +166,11 @@ static void step(NSString *line) {
       NSString *c = [text substringWithRange:NSMakeRange(i, 1)], *plain = c.lowercaseString;
       key(codeOf([plain characterAtIndex:0]), [plain isEqual:c] ? 0 : NSEventModifierFlagShift, c, c);
     }
-  } else if ([what isEqual:@"key"]) {
+  } else if ([what isEqual:@"pagetype"]) {
+    for (NSUInteger i = 9; i < line.length; i++) pageKey(codeOf([line characterAtIndex:i]), [line substringWithRange:NSMakeRange(i, 1)]);
+  } else if ([what isEqual:@"pageenter"]) pageKey(36, @"\r");
+  else if ([what isEqual:@"windows"]) onMain(^{ for (NSWindow *w in NSApp.windows) say([NSString stringWithFormat:@"window %@ %@ visible %d, keys to %@", w.className, NSStringFromRect(w.frame), w.visible, w.firstResponder.className]); });
+  else if ([what isEqual:@"key"]) {
     static NSDictionary *own; own = @{ @36: @"\r", @48: @"\t", @51: @"\x7f", @53: @"\x1b", @123: @"\uf702", @124: @"\uf703", @125: @"\uf701", @126: @"\uf700" };
     NSString *text = w.count > 3 ? w[3] : own[@(w[1].intValue)] ?: @"";
     key(n(1), w.count > 2 ? flags(w[2]) : 0, text, text);
