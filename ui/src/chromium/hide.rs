@@ -31,7 +31,12 @@ wrap_render_process_handler! {
                 context.eval(Some(&include_str!("background.js").into()), None, 0, Some(&mut result), Some(&mut error));
                 context.exit();
             }
-            if !string(&frame.url()).starts_with("http") {
+            let url = string(&frame.url());
+            // Frames without an address of their own, too: many editors are in one.
+            if !url.starts_with("chrome") && !url.starts_with("devtools") {
+                super::typed::install(frame, context);
+            }
+            if !url.starts_with("http") {
                 return;
             }
             super::logins::install(frame, context);
@@ -48,6 +53,7 @@ wrap_render_process_handler! {
             super::logins::released(frame, context);
             super::protected::released(frame, context);
             super::parts::released(context);
+            super::typed::released(frame, context);
             let id = string(&frame.identifier());
             // The frame's next page may be there already.
             let gone = PAGES.with_borrow_mut(|p| {
@@ -59,7 +65,7 @@ wrap_render_process_handler! {
 
         fn on_process_message_received(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, _source: ProcessId, message: Option<&mut ProcessMessage>) -> ::std::os::raw::c_int {
             let (Some(frame), Some(message)) = (frame, message) else { return 0 };
-            if super::logins::fill(frame, message) || super::protected::told(frame, message) || super::parts::told(frame, message) {
+            if super::logins::fill(frame, message) || super::protected::told(frame, message) || super::parts::told(frame, message) || super::typed::told(frame, message) {
                 return 1;
             }
             if string(&message.name()) != CSS {

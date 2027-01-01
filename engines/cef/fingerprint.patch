@@ -38,7 +38,7 @@ diff -urN a/cef/libcef/browser/browser_host_base.cc b/cef/libcef/browser/browser
  #include "content/public/browser/navigation_entry.h"
  #include "content/public/browser/render_view_host.h"
  #include "content/public/browser/render_widget_host.h"
-@@ -83,6 +91,59 @@
+@@ -83,6 +91,72 @@
    CefRefPtr<CefBrowserHostBase> browser_;
  };
  
@@ -47,8 +47,11 @@ diff -urN a/cef/libcef/browser/browser_host_base.cc b/cef/libcef/browser/browser
 +// WakePage() loads the page again where it was. Returns -100 if the page sleeps
 +// (an engine without this would return the number of a message, above 0), 0 if
 +// it is not ready for that, or -1 minus the reason why it must not
-+// (CannotDiscardReason: something typed, sound, a camera, ...).
-+int SleepPage(content::WebContents* contents) {
++// (CannotDiscardReason: something typed, sound, a camera, ...). That something
++// was typed, Chromium remembers as long as the document is there, also once it
++// is sent or deleted: this reason comes only if there is no other, for the
++// application to look itself and to call again with `untyped`.
++int SleepPage(content::WebContents* contents, bool untyped) {
 +  namespace policies = performance_manager::policies;
 +  using performance_manager::PerformanceManager;
 +  using Reason = policies::CannotDiscardReason;
@@ -75,13 +78,23 @@ diff -urN a/cef/libcef/browser/browser_host_base.cc b/cef/libcef/browser/browser
 +  policy->CanDiscardWithCustomRecentVisibilityWindow(
 +      page.get(), policies::DiscardEligibilityPolicy::DiscardReason::PROACTIVE,
 +      base::TimeDelta(), &reasons);
++  bool typed = false;
 +  for (Reason reason : reasons) {
++    if (reason == Reason::kFormInteractions || reason == Reason::kUserEdits) {
++      typed = true;
++      continue;
++    }
 +    // Every tab is one in a window of its own here, and the browser knows
 +    // itself which of them is on screen. There are no enterprise policies.
++    // Whether the title has changed unseen, it knows, too: here that stays so
++    // after the user has looked at the tab.
 +    if (reason != Reason::kActiveTab && reason != Reason::kVisible &&
-+        reason != Reason::kOptedOut) {
++        reason != Reason::kOptedOut && reason != Reason::kBackgroundActivity) {
 +      return -1 - static_cast<int>(reason);
 +    }
++  }
++  if (typed && !untyped) {
++    return -1 - static_cast<int>(Reason::kUserEdits);
 +  }
 +  contents->Discard(base::DoNothing());
 +  return contents->WasDiscarded() ? -100 : 0;
@@ -98,7 +111,7 @@ diff -urN a/cef/libcef/browser/browser_host_base.cc b/cef/libcef/browser/browser
  }  // namespace
  
  // static
-@@ -459,6 +520,24 @@
+@@ -459,6 +533,24 @@
    return is_views_hosted_;
  }
  
@@ -123,13 +136,13 @@ diff -urN a/cef/libcef/browser/browser_host_base.cc b/cef/libcef/browser/browser
  bool CefBrowserHostBase::IsReadyToBeClosed() {
    if (!CEF_CURRENTLY_ON_UIT()) {
      DCHECK(false) << "called on invalid thread";
-@@ -752,6 +831,14 @@
+@@ -752,6 +844,14 @@
      return 0;
    }
  
 +  // Nivium's own.
-+  if (method == "Nivium.sleep") {
-+    return SleepPage(GetWebContents());
++  if (method == "Nivium.sleep" || method == "Nivium.sleep-untyped") {
++    return SleepPage(GetWebContents(), method == "Nivium.sleep-untyped");
 +  }
 +  if (method == "Nivium.wake") {
 +    return WakePage(GetWebContents());

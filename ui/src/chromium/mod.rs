@@ -48,6 +48,7 @@ mod parts;
 pub mod protected;
 pub mod privacy;
 mod stand_in;
+mod typed;
 mod uncover;
 #[cfg(target_os = "linux")]
 mod wire;
@@ -166,11 +167,25 @@ struct View {
     protected: bool,
     /// It has given its memory back.
     asleep: bool,
+    /// Its frames that have not said yet whether something typed is in them (`typed.rs`).
+    unsure: HashSet<String>,
     /// The user is about to hide parts of the page.
     hiding: bool,
 }
 
 impl Shared {
+    /// Has the page give its memory back, if Chromium lets it; what it says.
+    fn sleeps(&self, view: ViewId, browser: &Browser, how: &str) -> i32 {
+        let said = patched(browser, how);
+        if said == DONE {
+            if let Some(v) = self.views.lock().unwrap().get_mut(&view) {
+                v.asleep = true;
+            }
+            self.send(view, Event::Slept(None));
+        }
+        said
+    }
+
     #[cfg(target_os = "linux")]
     fn send(&self, view: ViewId, event: Event) {
         far::tell(wire::FromChromium::Event(view, event));
@@ -697,10 +712,15 @@ pub fn unavailable() -> Event {
     Event::Crashed(format!("Chromium is not available: {}", FAILURE.get().map_or("it did not start", String::as_str)))
 }
 
-/// Something that only our own build of CEF can do (`engines/cef/fingerprint.patch`: `SleepPage`); whether it did.
-fn patched(browser: &Browser, what: &str) -> bool {
-    browser.host().is_some_and(|h| h.execute_dev_tools_method(0, Some(&what.into()), None) == -100)
+/// Something that only our own build of CEF can do (`engines/cef/fingerprint.patch`: `SleepPage`), and what it says to it.
+fn patched(browser: &Browser, what: &str) -> i32 {
+    browser.host().map_or(0, |h| h.execute_dev_tools_method(0, Some(&what.into()), None))
 }
+
+/// It did it.
+const DONE: i32 = -100;
+/// The page could sleep, but something was typed in it at some time.
+const TYPED: i32 = -28;
 
 // ---------------------------------------------------------------- requests: tracker blocking
 
@@ -1012,7 +1032,7 @@ wrap_client! {
         }
         fn on_process_message_received(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, _source: ProcessId, message: Option<&mut ProcessMessage>) -> ::std::os::raw::c_int {
             if let (Some(b), Some(f), Some(m)) = (browser.as_deref(), frame.as_deref(), message.as_deref())
-                && (logins::answer(&self.shared, self.view, b, f, m) || protected::answer(&self.shared, self.view, b, f, m) || parts::answer(&self.shared, self.view, f, m))
+                && (logins::answer(&self.shared, self.view, b, f, m) || protected::answer(&self.shared, self.view, b, f, m) || parts::answer(&self.shared, self.view, f, m) || typed::answer(&self.shared, self.view, b, f, m))
             {
                 return 1;
             }
@@ -1783,11 +1803,8 @@ impl Chromium {
             Command::Sleep => {
                 let shared = self.shared.clone();
                 on_ui(move || {
-                    if patched(&browser, "Nivium.sleep") {
-                        if let Some(v) = shared.views.lock().unwrap().get_mut(&view) {
-                            v.asleep = true;
-                        }
-                        shared.send(view, Event::Slept(None));
+                    if shared.sleeps(view, &browser, "Nivium.sleep") == TYPED {
+                        typed::ask(&shared, view, &browser);
                     }
                 });
             }

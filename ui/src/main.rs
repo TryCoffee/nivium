@@ -399,6 +399,8 @@ pub struct Tab {
     kept: Option<String>,
     /// When it was last on screen, or refused to sleep.
     idle: Instant,
+    /// A new tab: what was typed there, until it is on screen again.
+    draft: Option<String>,
     /// Its page has changed its title since: a message that came, an upload that is done. It stays, so as not to miss more.
     news: bool,
     pub engine: EngineKind,
@@ -673,6 +675,8 @@ pub struct Browser {
     /// A field was being edited when last looked.
     #[cfg(not(target_os = "linux"))]
     editing_was: bool,
+    /// A new tab is on screen again with what was typed there: its field gets the keyboard.
+    resumed: bool,
     /// A shortcut came from the page's own window, and the keys with it.
     #[cfg(windows)]
     chorded: bool,
@@ -1977,6 +1981,7 @@ impl Browser {
             entered: false,
             #[cfg(not(target_os = "linux"))]
             editing_was: false,
+            resumed: false,
             #[cfg(windows)]
             chorded: false,
             address_pending: None,
@@ -2068,6 +2073,9 @@ impl Browser {
     /// Takes a tab out of the window, page and all, to go on in another; never its last one.
     fn take_out(&mut self, app: &mut Shared, id: TabId) -> Option<Tab> {
         let index = self.tabs.iter().position(|t| t.id == id).filter(|_| self.tabs.len() > 1)?;
+        if index == self.active {
+            self.keep_draft(index);
+        }
         let tab = self.tabs.remove(index);
         self.select_after(app, index);
         Some(tab)
@@ -2234,6 +2242,7 @@ impl Browser {
             asleep: false,
             kept: None,
             idle: Instant::now(),
+            draft: None,
             news: false,
             engine: app.engine_for("", None),
             url: String::new(),
@@ -2341,19 +2350,35 @@ impl Browser {
         if let Some(left) = self.tabs.get_mut(self.active) {
             left.idle = Instant::now();
         }
+        self.keep_draft(self.active);
         self.active = index.min(self.tabs.len() - 1);
         self.tabs[self.active].news = false;
         if let Some(view) = self.tab().view {
             app.engines.send(view, Command::Visible(Some(self.id)));
         }
         self.editing = None;
+        (self.offers, self.offer) = (vec![], None);
         self.popup = None;
         self.find = None;
+        // What was typed there goes on.
+        let tab = &mut self.tabs[self.active];
+        if let Some(text) = tab.draft.take().filter(|_| tab.page == Page::NewTab) {
+            self.offer_for(&text, false);
+            self.editing = Some(text);
+            self.resumed = true;
+        }
         // Typing goes on in the tab shown now, without a click on its page.
         if self.tab().page == Page::Web {
             self.enter_page();
             // Ctrl, if it is still held from Ctrl+Tab, counts for the next key.
             self.lend_modifiers();
+        }
+    }
+
+    /// What is being typed stays with its tab, if that is a new one.
+    fn keep_draft(&mut self, index: usize) {
+        if let Some(tab) = self.tabs.get_mut(index).filter(|t| t.page == Page::NewTab) {
+            tab.draft = self.editing.take().filter(|t| !t.is_empty());
         }
     }
 
@@ -2420,6 +2445,9 @@ impl Browser {
     fn select_after(&mut self, app: &mut Shared, index: usize) {
         // Like other browsers: closing the active tab shows the one after it.
         let next = if index < self.active || self.active == self.tabs.len() { self.active.saturating_sub(1) } else { self.active };
+        if index != self.active {
+            self.keep_draft(next); // the same tab as before
+        }
         self.active = usize::MAX; // force select() to treat it as a change
         self.select(app, next.min(self.tabs.len() - 1));
     }
@@ -2743,6 +2771,9 @@ impl Browser {
             if let Some(c) = chromium::get() {
                 c.beneath(self.id, covered);
             }
+        }
+        if std::mem::take(&mut self.resumed) && self.editing.is_some() {
+            return Some(Task::batch([self.focus(NEW_TAB_SEARCH), self.cursor_to_end(NEW_TAB_SEARCH)]));
         }
         // Focusing no field takes the keyboard from ours.
         entered.then(|| self.focus("no-field"))
@@ -4394,6 +4425,40 @@ mod tests {
         send(&mut app, a, Message::TabPress(first));
         let (view, asleep, kept) = state(&app, 0);
         assert!(view.is_some_and(|v| v != behind) && !asleep && kept.is_none());
+    }
+
+    #[test]
+    fn what_is_typed_in_a_new_tab_stays_in_it() {
+        let mut app = browser();
+        let a = window(&mut app, &["https://a.example/", "https://b.example/"]);
+        let [page, behind] = [0, 1].map(|i| app.windows[&a].tabs[i].id);
+        let typed = |app: &App| app.windows[&a].editing.clone();
+        send(&mut app, a, Message::NewTab { private: false });
+        let first = app.windows[&a].tab().id;
+        send(&mut app, a, Message::AddressEdited("how to".into()));
+        // Another tab has none of it, and what is typed over its address does not stay.
+        send(&mut app, a, Message::TabPress(page));
+        assert_eq!(typed(&app), None);
+        send(&mut app, a, Message::AddressEdited("else".into()));
+        send(&mut app, a, Message::TabPress(first));
+        assert_eq!(typed(&app).as_deref(), Some("how to"));
+        send(&mut app, a, Message::TabPress(page));
+        assert_eq!(typed(&app), None);
+        // Two new tabs: each its own.
+        send(&mut app, a, Message::NewTab { private: false });
+        assert_eq!(typed(&app), None);
+        let second = app.windows[&a].tab().id;
+        send(&mut app, a, Message::AddressEdited("second".into()));
+        send(&mut app, a, Message::TabPress(first));
+        assert_eq!(typed(&app).as_deref(), Some("how to"));
+        // A tab behind it closes.
+        send(&mut app, a, Message::CloseTab(behind));
+        assert_eq!((app.windows[&a].tab().id, typed(&app).as_deref()), (first, Some("how to")));
+        // It closes itself: nothing of it is left.
+        send(&mut app, a, Message::CloseTab(first));
+        assert!(typed(&app).is_none_or(|t| t == "second"));
+        send(&mut app, a, Message::TabPress(second));
+        assert_eq!(typed(&app).as_deref(), Some("second"));
     }
 
     #[test]

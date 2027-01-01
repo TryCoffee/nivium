@@ -3,7 +3,7 @@
 # (sleep_after: here three seconds). What must not sleep, and that a page comes back where it was. Page: pages/nap.html.
 # usage: [WORK=dir] [B=browser] [JOBS=n] sleep.sh. Exit code: how many failed.
 . "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/lib.sh"
-sleep_jobs="shown_again gk_shown_again nap gk_nap nap_not gk_nap_not nap_load gk_nap_load late gk_late nap_never gk_ends gk_stays cr_ends cr_quick cr_dies"
+sleep_jobs="shown_again gk_shown_again nap gk_nap nap_not gk_nap_not nap_typed gk_nap_typed nap_title gk_nap_title nap_load gk_nap_load late gk_late nap_never gk_ends gk_stays cr_ends cr_quick cr_dies"
 bye="ctrl 16; gone 8"
 # nap_tab NAME: a command that loads the page of that name in a new tab.
 nap_tab() { echo "ctrl 20; wait 400; type ${U#http://}/nap.html?$1; key 28; until 15 ^nap $1 there; wait 300"; }
@@ -35,6 +35,18 @@ nap_not_in() {   # what must not sleep: typed text, a page that would ask, sound
   check "$1: asleep: only the page with nothing to lose" "$(for t in Z T O S P N C; do echo -n "$t $(alive $t asleep still) "; done)" "Z no T yes O yes S yes P yes N yes C yes "
 }
 nap_not() { nap_not_in Chromium; }; gk_nap_not() { nap_not_in Gecko; }
+nap_typed_in() {   # text that is gone again does not keep a page awake, text that still stands does, wherever it is: F, full of frames, searched, T has it in its field, E in an editor in a frame, H where nobody can look, L where no script runs
+  nap_config "$1"
+  go a nap "until 20 ^nap F there; key 50; until 9 ^nap frame there; key 23; wait 200; type hello; key 28; until 5 ^nap F searched; $(nap_tab T); key 23; wait 200; type hello; $(nap_tab E); key 18; wait 400; type hello; $(nap_tab H); key 46; wait 400; type hello; $(nap_tab L); key 38; until 5 ^nap L locked; move 150 380; click; wait 300; type hello; wait 300; shot @/locked.raw; $(nap_tab C); wait 7500; $(mark asleep); wait 2500; $(mark still); $bye" "$U/nap.html?F"
+  check "$1: a search does not keep a page awake, text still in it does" "$(for t in F T E H L; do echo -n "$t $(alive $t asleep still) "; done)" "F no T yes E yes H yes L yes "
+}
+nap_typed() { nap_typed_in Chromium; }; gk_nap_typed() { nap_typed_in Gecko; }
+nap_title_in() {   # a title changed unseen keeps it awake only until it is looked at
+  nap_config "$1" 0.2
+  go a nap "until 20 ^nap V there; key 22; until 5 ^nap V key u; $(nap_tab C); until 9 ^nap V retitled; wait 300; ctrl 15; until 5 ^nap V visible; wait 700; $(nap_tab D); wait 20500; $(mark asleep); wait 2500; $(mark still); $bye" "$U/nap.html?V"
+  check "$1: a tab whose title has changed unseen sleeps once it was looked at" "$(grep -ac '^nap V retitled' "$WORK/log") $(alive V asleep still)" "1 no"
+}
+nap_title() { nap_title_in Chromium; }; gk_nap_title() { nap_title_in Gecko; }
 nap_load_in() {   # a download goes on to its end: in Chromium the tab stays awake for it, in Gecko it does not need the tab
   nap_config "$1"
   go a nap "until 20 ^nap A there; key 32; until 5 ^nap A key d; wait 500; $(nap_tab C); wait 5500; $(mark asleep); wait 1500; $(mark still); wait 6000; $bye" "$U/nap.html?A"
