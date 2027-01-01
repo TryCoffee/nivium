@@ -80,21 +80,24 @@ echo "== uploading the indexes"
 gh release view repodata --repo "$repo" > /dev/null 2>&1 || gh release create repodata --repo "$repo" --prerelease --latest=false \
     --title "Package sources" --notes "What pacman, dnf and apt read to install and update Nivium. Nothing here is for downloading by hand: see https://nivium.org/ or the latest release."
 id=$(gh api "repos/$repo/releases/tags/repodata" --jq .id)
-assets() { gh api --paginate "repos/$repo/releases/$id/assets?per_page=100" --jq '.[] | "\(.id) \(.name)"'; }
+# Again when GitHub stumbles: stopping between an old index and its new one leaves that package source broken.
+again() { local n out; for n in 1 2 3 4 5; do out=$("$@") && { [ -z "$out" ] || printf '%s\n' "$out"; return 0; }; sleep $((n * ${PAUSE:-2})); done; return 1; }
+assets() { again gh api --paginate "repos/$repo/releases/$id/assets?per_page=100" --jq '.[] | "\(.id) \(.name)"'; }
+gone() { gh api -X DELETE "repos/$repo/releases/assets/$1" || { local left; left=$(assets) && ! grep -q "^$1 " <<< "$left"; }; }
 # A failed run's leftovers, then all of it under other names, then each in the place of the old one: an update that
 # runs meanwhile finds the old index or the new one, but for a moment.
-assets | awk '$2 ~ /^new-/{print $1}' | while read -r a; do gh api -X DELETE "repos/$repo/releases/assets/$a"; done
+assets | awk '$2 ~ /^new-/{print $1}' | while read -r a; do again gone "$a"; done
 mkdir "$work/up"; for f in "$i"/*; do ln "$f" "$work/up/new-$(basename "$f")"; done
-gh release upload repodata --repo "$repo" "$work"/up/new-*
+again gh release upload repodata --repo "$repo" --clobber "$work"/up/new-*
 old=$(assets | awk '$2 !~ /^new-/')
 # The packages and what the indexes name first, the indexes themselves last.
 for f in $(cd "$i" && ls | grep -vE '^(repomd\.xml|InRelease|(nivium|the-browser)\.db)'; cd "$i" && ls | grep -E '^(repomd\.xml|InRelease|(nivium|the-browser)\.db)'); do
     was=$(awk -v f="$f" '$2 == f{print $1}' <<< "$old"); new=$(assets | awk -v f="new-$f" '$2 == f{print $1}')
-    [ -z "$was" ] || gh api -X DELETE "repos/$repo/releases/assets/$was"
-    gh api -X PATCH "repos/$repo/releases/assets/$new" -f name="$f" > /dev/null
+    [ -z "$was" ] || again gone "$was"
+    again gh api -X PATCH "repos/$repo/releases/assets/$new" -f name="$f" > /dev/null
 done
 # What only the old indexes named.
-assets | while read -r a name; do [ -e "$i/$name" ] || gh api -X DELETE "repos/$repo/releases/assets/$a"; done
+assets | while read -r a name; do [ -e "$i/$name" ] || again gone "$a"; done
 
 echo "== as the world sees it"
 for f in repomd.xml repomd.xml.asc InRelease nivium.db nivium.db.sig "$pkg.sig"; do
